@@ -5,15 +5,17 @@
 # suffix such as v1.2.3-rc.1). Reuses this repo's scripts/ rather than
 # duplicating their logic here. Five jobs:
 #
-#   version  turns the tag into a package version; fails on a malformed tag.
+#   version  turns the tag into a package version; fails on a malformed tag,
+#            or one whose commit is not on main.
 #   build    build.yml, the same reusable workflow ci.yml runs: build, test,
 #            upload the UNSIGNED output. Holds no signing access at all.
 #   sign     one Windows x64 job, in the "release" environment: Authenticode-
 #            signs every assembly built from this repository with
 #            scripts/ArtifactSigning.ps1 (the same code as a local
 #            scripts\build-signed.bat), packs with --no-build so the packages
-#            carry the signed assemblies, opens every package to verify them,
-#            and attests provenance of the signed files.
+#            carry the signed assemblies, opens every package to verify each
+#            is signed by the HkdfGuard publisher, and attests provenance of
+#            the signed files.
 #   publish  creates the GitHub Release from the sign job's output.
 #   nuget    in the "nuget" environment: pushes the same .nupkg and .snupkg
 #            files to nuget.org, after the GitHub Release exists. Signs in
@@ -49,6 +51,14 @@
 #   - A "nuget" environment (Settings > Environments) restricted to tags
 #     matching v*. Add required reviewers to it to approve each push by hand:
 #     a version pushed to nuget.org can be unlisted but never replaced.
+#
+# Who can release (GitHub settings, not code):
+#   - A tag ruleset (Settings > Rules > Rulesets) for v* tags that restricts
+#     creating, updating and deleting them to the people who cut releases.
+#     Anyone who can push a v* tag starts this workflow from the tagged
+#     commit's own copy of this file, so the checks in it are theirs to edit;
+#     the ruleset, and required reviewers on the "release" and "nuget"
+#     environments, are the controls that hold against that.
 name: Release
 
 on:
@@ -83,6 +93,27 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0 # all branches, so the tagged commit can be placed on main
+
+      # A release is cut from main only. Every later job needs this one, so a
+      # tag on any other commit signs and publishes nothing. This guards
+      # against a tag pushed to the wrong commit by mistake; it runs from the
+      # tagged commit's own copy of this file, so it does not stop someone who
+      # can push tags and edits it out - the tag ruleset and the environments'
+      # required reviewers (see the header) are what stop that.
+      - name: Require the tagged commit to be on main
+        shell: powershell
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git rev-parse --verify --quiet "refs/remotes/origin/main^{commit}" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "origin/main was not fetched, so the tagged commit cannot be placed on it." }
+          git merge-base --is-ancestor $env:COMMIT refs/remotes/origin/main
+          if ($LASTEXITCODE -eq 1) { throw "Tag $env:TAG points at $env:COMMIT, which is not on main. Releases are cut from main only." }
+          if ($LASTEXITCODE -ne 0) { throw "git merge-base failed (exit $LASTEXITCODE)" }
+          Write-Host "Tag $env:TAG ($env:COMMIT) is on main."
 
       - name: Determine the release version
         id: version
@@ -197,8 +228,8 @@ jobs:
       # Same helpers and metadata (build/signing/metadata.json) as local
       # signing. Signs each project's own assembly in bin\ - the copy pack
       # takes - then packs and opens every package to verify the assemblies
-      # inside it. Fails unless every one is validly signed AND timestamped:
-      # there is no unsigned fallback for a release.
+      # inside it. Fails unless every one is validly signed by the HkdfGuard
+      # publisher AND timestamped: there is no unsigned fallback for a release.
       - name: Sign the assemblies, pack, and verify the packages
         shell: powershell
         run: |

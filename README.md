@@ -1329,7 +1329,8 @@ git tag v0.9.2
 git push origin v0.9.2
 ```
 
-The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
+The tagged commit must be on `main`; a tag anywhere else fails the workflow before anything is
+built or signed. The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
 version without the `v` is stamped into every assembly and package. `Version` in
 `Directory.Build.props` is only what a plain local build stamps in; keep it at the release being
 prepared, updating it alongside the tag. The **Release** workflow
@@ -1340,7 +1341,8 @@ prepared, updating it alongside the tag. The **Release** workflow
    access.
 2. **sign** (Windows x64, in the `release` environment): signs each project's assembly, packs with
    `--no-build` so the packages carry the signed assemblies, opens every package to verify each
-   assembly in it is validly signed and timestamped, and attests build provenance of the packages
+   assembly in it is validly signed by the publisher above (subject, Artifact Signing profile and
+   root) and timestamped, and attests build provenance of the packages
    and assemblies. Any failure fails the release; there is no unsigned fallback.
 3. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
    `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
@@ -1383,6 +1385,14 @@ Pushing to nuget.org needs three more:
 7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`. Add required
    reviewers to it if each push to nuget.org should be approved by hand.
 
+And one that decides who can release at all:
+
+8. **Tag ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `v*` tags that restricts
+   creating, updating and deleting them to the people who cut releases. A pushed tag runs the
+   tagged commit's own copy of `release.yml`, so the workflow's check that the commit is on `main`
+   catches a mistake but not someone who edits it out. The ruleset, and required reviewers on the
+   `release` and `nuget` environments, are what hold against that.
+
 ### Signing on a developer machine
 
 ```powershell
@@ -1393,7 +1403,8 @@ This checks the signing setup first, then cleans, builds, tests, signs, packs in
 `artifacts\packages`, and verifies the assemblies inside every package. It needs:
 
 - Windows x64, with the Windows SDK signing tools 10.0.22621 or newer (`signtool.exe`);
-- the Artifact Signing client tools: `winget install -e --id Microsoft.Azure.ArtifactSigningClientTools`;
+- the Artifact Signing client tools: `winget install -e --id Microsoft.Azure.ArtifactSigningClientTools`
+  (the script refuses a signing plugin that isn't validly signed by Microsoft);
 - the Azure CLI, signed in (`az login`) as an account holding the Signer role above.
 
 The signing helpers are `scripts/ArtifactSigning.ps1` (ported from `hkdfguard-native-windows`) and
