@@ -128,9 +128,10 @@ public sealed class VaultResponseException : HttpRequestException
 }
 
 /// <summary>
-/// Vault answered with a redirect (301, 302 or 307) the client wouldn't follow: redirects are off
-/// (<see cref="VaultClientOptions.FollowRedirects"/>), it was the request's second, it would go from
-/// https to http, or its location couldn't be read. vault-client-go's RedirectError.
+/// Vault answered with a redirect the client wouldn't follow. For a 301, 302, 307 or 308: redirects
+/// are off (<see cref="VaultClientOptions.FollowRedirects"/>), it was the request's second, it would
+/// go from https to http, or its location couldn't be read. Any other 3xx status (303, say) is never
+/// followed. vault-client-go's RedirectError.
 /// </summary>
 public sealed class VaultRedirectException : HttpRequestException
 {

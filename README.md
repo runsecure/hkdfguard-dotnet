@@ -925,7 +925,8 @@ every fetch fails with 403. The address must be https except on loopback, and th
 handler follows no redirects, which would carry the token elsewhere. To trust a private CA or
 present a client certificate, set `Tls` (`VaultTlsOptions`: PEM, or a password-protected PKCS#12
 key store whose password the key ring encrypts), the same options the transit key wrapper takes; to
-use a proxy, pass a handler in the options. A `SocketsHttpHandler` or `HttpClientHandler` follows
+use a proxy other than the system's, pass a handler in the options (the cache's own handler
+uses the system proxy or `HTTPS_PROXY`, but always reaches a loopback address directly). A `SocketsHttpHandler` or `HttpClientHandler` follows
 redirects by default, and .NET drops only the `Authorization` header when it does, so the cache
 refuses one with `AllowAutoRedirect` still on - set it to `false`, or set the cache's
 `AllowRedirects` if every redirect target may see the token. `Namespace` sets

@@ -69,23 +69,41 @@ public static class VaultHttp
     {
         ArgumentNullException.ThrowIfNull(address);
         if (!address.IsAbsoluteUri)
-            throw new ArgumentException($"Vault's address '{address}' isn't absolute, e.g. https://vault.example.com:8200.", nameof(address));
+            throw new ArgumentException($"Vault's address {Redacted(address)} isn't absolute, e.g. https://vault.example.com:8200.", nameof(address));
         if (address.Scheme != Uri.UriSchemeHttps && !(address.Scheme == Uri.UriSchemeHttp && address.IsLoopback))
             throw new ArgumentException(
-                $"Vault's address '{address}' must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), since every request carries a token.",
+                $"Vault's address {Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), since every request carries a token.",
                 nameof(address));
         if (address.UserInfo.Length > 0 || address.Query.Length > 0 || address.Fragment.Length > 0)
-            throw new ArgumentException($"Vault's address '{address}' must not hold credentials, a query or a fragment.", nameof(address));
+            throw new ArgumentException($"Vault's address {Redacted(address)} must not hold credentials, a query or a fragment.", nameof(address));
 
         return new Uri(address.GetLeftPart(UriPartial.Path).TrimEnd('/') + "/v1/");
     }
 
+    // address as an exception message may quote it: scheme, host, port and path only. Credentials, a
+    // query and a fragment can each hold a secret, and exception messages get logged; an address that
+    // isn't absolute can't be taken apart, so isn't quoted at all - and nor is one with any other
+    // scheme, whose path can be anything: "admin:password@host" reads as the scheme "admin".
+    internal static string Redacted(Uri address)
+    {
+        if (!address.IsAbsoluteUri)
+            return "(not shown: it can't be read as scheme://host)";
+        if (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp && address.Scheme != "unix")
+            return $"(not shown beyond its scheme, '{address.Scheme}')";
+        return $"'{address.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)}'";
+    }
+
     /// <summary>
     /// The handler to send requests to Vault through when the caller supplies none: TLS 1.2 or
-    /// later, no automatic redirects, no cookies, connections recycled every 5 minutes.
+    /// later, no automatic redirects, no cookies, connections recycled every 5 minutes, and no proxy
+    /// for a loopback address.
     /// </summary>
     public static SocketsHttpHandler CreateHandler() => new()
     {
+        // A loopback address is the one place plain http is allowed, and HTTP_PROXY or a system proxy
+        // would be handed that request whole - token, secrets and all. HttpClient.DefaultProxy is
+        // asked on each request, so one set later still applies to every other address.
+        Proxy = new LoopbackDirectProxy(static () => HttpClient.DefaultProxy),
         // A redirect would carry X-Vault-Token to wherever it points: HttpClient drops only the
         // Authorization header when following one. Vault's standbys forward requests to the active
         // node themselves, so a redirect is answered as an error unless the caller decides otherwise.

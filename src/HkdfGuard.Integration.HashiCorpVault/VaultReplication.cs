@@ -183,14 +183,31 @@ internal sealed class ReplicationStateCache
 
     public ReplicationStateCache(string[]? states = null) => _states = states ?? [];
 
-    /// <summary>Merges the state response carries, if any, into those seen.</summary>
+    // Vault's own are under 100 characters.
+    private const int MaxStateLength = 512;
+
+    /// <summary>
+    /// Merges the state response carries, if any, into those seen. One that isn't a replication
+    /// state is ignored: it would replace the states seen and go out on every later request, so a
+    /// single bad header - from a proxy, or an impostor - could have every request refused, or
+    /// unsendable, until the client is made again.
+    /// </summary>
     public void Record(HttpResponseMessage response)
     {
         if (!response.Headers.TryGetValues(VaultReplication.IndexHeader, out var values))
             return;
         var state = values.First();
-        if (state.Length == 0)
+        if (state.Length is 0 or > MaxStateLength)
             return;
+
+        try
+        {
+            VaultReplicationState.Parse(state);
+        }
+        catch (FormatException)
+        {
+            return;
+        }
 
         lock (_lock)
             _states = VaultReplication.MergeReplicationStates(_states, state);

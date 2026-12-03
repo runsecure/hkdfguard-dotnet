@@ -364,7 +364,9 @@ public static partial class VaultClientGenerator
     }
 
     // "/v1" + the path, its placeholders filled in - each escaped as one segment, the mount path with
-    // options' or the default - as vault-client-go's strings.Replace(..., url.PathEscape(...)).
+    // options' or the default - as vault-client-go's strings.Replace(..., url.PathEscape(...)). Only
+    // the mount path and a parameter named "path" (a secret's) may hold a '/'; any other names one
+    // thing, and a '/' in it would reach another endpoint, so it is refused (EscapeNameSegment).
     private static string PathExpression(OpenApiOperation operation, OpenApiParameter? mount, IReadOnlyDictionary<OpenApiParameter, string> names)
     {
         var parts = new List<string>();
@@ -383,7 +385,7 @@ public static partial class VaultClientGenerator
             if (mount is not null && name == mount.Name)
                 parts.Add($"VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, {CSharp.Literal(MountDefault(operation, mount))}))");
             else if (names.FirstOrDefault(n => n.Key.In == "path" && n.Key.Name == name).Value is { } parameter)
-                parts.Add($"VaultClient.EscapePathSegment({parameter})");
+                parts.Add($"VaultClient.{(name == "path" ? "EscapePathSegment" : "EscapeNameSegment")}({parameter})");
             else
                 throw new InvalidDataException($"Operation {operation.Id}'s path {operation.Path} has a placeholder {{{name}}} with no parameter.");
         }

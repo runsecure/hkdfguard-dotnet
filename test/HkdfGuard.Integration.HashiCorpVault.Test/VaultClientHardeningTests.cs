@@ -132,7 +132,7 @@ public class VaultClientHardeningTests
 
     [Theory]
     [InlineData("...", "/v1/kv-v2/data/...")]
-    [InlineData("../x", "/v1/kv-v2/data/..%2Fx")]
+    [InlineData("..x/x..", "/v1/kv-v2/data/..x%2Fx..")]
     public async Task TypedMethods_KeepAnyOtherParameterInOneSegment(string name, string expected)
     {
         using var t = await TestClient.CreateAsync();
