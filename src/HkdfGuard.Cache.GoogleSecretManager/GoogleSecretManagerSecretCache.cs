@@ -70,10 +70,8 @@ public sealed class GoogleSecretManagerSecretCache : RemoteSecretCache, IDisposa
         ILogger<GoogleSecretManagerSecretCache>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(credential);
-        var channel = GrpcChannel.ForAddress($"https://{SecretManagerServiceClient.DefaultEndpoint}", new GrpcChannelOptions
-        {
-            Credentials = credential.CreateScoped(SecretManagerServiceClient.DefaultScopes).ToChannelCredentials(),
-        });
+        var channel = GrpcChannel.ForAddress($"https://{SecretManagerServiceClient.DefaultEndpoint}",
+            ReceiveBufferScrubber.ChannelOptions(credential.CreateScoped(SecretManagerServiceClient.DefaultScopes).ToChannelCredentials()));
         try
         {
             return new GoogleSecretManagerSecretCache(channel.CreateCallInvoker(), projectId, keyRing, logger) { _channel = channel };
@@ -86,7 +84,9 @@ public sealed class GoogleSecretManagerSecretCache : RemoteSecretCache, IDisposa
     }
 
     /// <param name="callInvoker">Makes every call to Secret Manager, e.g. over a channel the caller
-    /// manages. The cache adds its own interceptor (see ReceiveBufferScrubber). Only
+    /// manages. The cache adds its own interceptor (see ReceiveBufferScrubber), which can zero an
+    /// uncompressed response but not the pooled buffer a compressed one is read into: make the channel
+    /// with GrpcChannelOptions.CompressionProviders set to an empty list, as <see cref="Create"/> does. Only
     /// AccessSecretVersion is called.</param>
     /// <param name="projectId">The project whose secrets are read: its ID or number.</param>
     /// <param name="keyRing">Supplies the key every fetched secret is encrypted under. Owned by the

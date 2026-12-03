@@ -434,12 +434,19 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
     {
         lock (_gate)
         {
-            // Null unless a refresh has succeeded since the last swap.
-            Interlocked.Exchange(ref _retiring, null)?.Dispose();
-
             // Null if already suspended: every failed tick past the limit calls this.
             var current = Interlocked.Exchange(ref _current, null);
-            current?.Dispose();
+            try
+            {
+                // Null unless a refresh has succeeded since the last swap.
+                Interlocked.Exchange(ref _retiring, null)?.Dispose();
+            }
+            finally
+            {
+                // Zeroed whether or not the retiring session's release failed.
+                current?.Dispose();
+            }
+
             return current is not null;
         }
     }
@@ -499,13 +506,26 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
 
     private void EndDispose()
     {
-        _cts.Dispose();
-
-        lock (_gate)
+        // Each step runs whether or not the one before it failed: no failure to release one thing
+        // leaves a revealed key behind.
+        try
         {
-            Interlocked.Exchange(ref _retiring, null)?.Dispose();
-            // Null if this provider had already failed closed.
-            Interlocked.Exchange(ref _current, null)?.Dispose();
+            _cts.Dispose();
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                try
+                {
+                    Interlocked.Exchange(ref _retiring, null)?.Dispose();
+                }
+                finally
+                {
+                    // Null if this provider had already failed closed.
+                    Interlocked.Exchange(ref _current, null)?.Dispose();
+                }
+            }
         }
     }
 }

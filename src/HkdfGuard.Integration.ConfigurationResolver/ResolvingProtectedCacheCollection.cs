@@ -418,12 +418,25 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// items - or null, the memory already zeroed, when it holds none.
     /// </summary>
     private byte[]? ReadTemplate(IProtectedReadOnlyCache source, string name, int maxLength, out int length, out ConfigurationItemReader? reader)
+        => ReadTemplate(source, name, ArrayUtility.AllocatePinned<byte>(maxLength), out length, out reader);
+
+    // As above, into value - which is zeroed on every path that doesn't return it.
+    internal byte[]? ReadTemplate(IProtectedReadOnlyCache source, string name, byte[] value, out int length, out ConfigurationItemReader? reader)
     {
-        var value = ArrayUtility.AllocatePinned<byte>(maxLength);
-        length = source.Decrypt(name, value);
-        reader = new ConfigurationItemReader(Token);
-        if (reader.ReadKeys(value.AsSpan(0, length)).Count > 0)
-            return value;
+        try
+        {
+            length = source.Decrypt(name, value);
+            reader = new ConfigurationItemReader(Token);
+            if (reader.ReadKeys(value.AsSpan(0, length)).Count > 0)
+                return value;
+        }
+        catch
+        {
+            // Decrypt may have written some or all of the value before failing, and the reader throws
+            // on a template it can't parse: the plaintext is in the buffer either way.
+            ArrayUtility.ZeroMemory(value);
+            throw;
+        }
 
         ArrayUtility.ZeroMemory(value);
         reader = null;

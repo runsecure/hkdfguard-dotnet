@@ -224,9 +224,15 @@ public sealed class AesGcmPipelineDataProtector : IPipelineDataProtector
             if (session is null)
                 return;
 
-            session.Dispose();
-            if (_base64 is not null)
-                ArrayUtility.ZeroMemory(_base64);
+            try
+            {
+                session.Dispose();
+            }
+            finally
+            {
+                if (_base64 is not null)
+                    ArrayUtility.ZeroMemory(_base64);
+            }
         }
     }
 }

@@ -5,6 +5,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="HkdfGuard.Integration.ConfigurationResolver.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
   </ItemGroup>
 

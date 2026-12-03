@@ -881,7 +881,9 @@ int written = secrets.Decrypt("Db-Password", buffer); // 0 if the secret doesn't
 Secret IDs are matched exactly, as Secret Manager matches them, so `Db` and `db` are separate
 secrets and separate entries; anything but 1-255 ASCII letters, digits, hyphens and underscores
 returns 0 without a call. The payload is cached as its bytes. `Create` makes and owns a channel;
-to use your own, pass its `CallInvoker` to the constructor instead. A payload whose
+to use your own, pass its `CallInvoker` to the constructor instead, and make that channel with
+`GrpcChannelOptions.CompressionProviders` set to an empty list as `Create` does: gRPC reads a
+compressed response into a pooled buffer the cache can't zero. A payload whose
 CRC32C doesn't match the checksum Google returns, or a response naming a different secret, is
 refused with a `CryptographicException`. A secret that doesn't exist or has no versions returns 0;
 a disabled or destroyed latest version, like any other failure, throws the gRPC `RpcException`.

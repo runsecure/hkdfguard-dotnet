@@ -36,6 +36,77 @@ public class GoogleSecretManagerSecretCacheTests
         Assert.Equal(["projects/hkdfguard-test/secrets/Db-Password/versions/latest"], google.Accesses);
     }
 
+    // Grpc.Net.Client keeps what it works out about each Method object for the channel's life, so a
+    // new one per fetch would grow that without bound.
+    [Fact]
+    public async Task EveryFetch_UsesOneMethodObject_SoAChannelsMethodCacheDoesNotGrow()
+    {
+        var (cache, google) = await CreateAsync();
+        var (other, otherGoogle) = await CreateAsync();
+        google.Set("one", "1");
+        google.Set("two", "2");
+        otherGoogle.Set("one", "1");
+
+        DecryptString(cache, "one");
+        DecryptString(cache, "two");
+        DecryptString(other, "one");
+
+        var methods = google.Methods.Concat(otherGoogle.Methods).ToArray();
+        Assert.True(methods.Length >= 3);
+        Assert.All(methods, method => Assert.Same(methods[0], method));
+        Assert.All(google.ReceiveBuffers.Concat(otherGoogle.ReceiveBuffers), buffer => Assert.All(buffer, b => Assert.Equal(0, b)));
+    }
+
+    // A compressed response is read into a pooled buffer no interceptor can reach, so the channel
+    // made here asks for none - and refuses one sent regardless, before it is deserialized.
+    [Fact]
+    public async Task TheChannelMadeHere_AcceptsNoCompression_AndRefusesACompressedResponse()
+    {
+        var options = ReceiveBufferScrubber.ChannelOptions(ChannelCredentials.Insecure);
+        Assert.Empty(options.CompressionProviders!);
+
+        string? acceptEncoding = null;
+        options.HttpHandler = new GzipAnswer(request => acceptEncoding = string.Join(",", request.Headers.GetValues("grpc-accept-encoding")));
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress("http://localhost", options);
+        var marshaller = Marshallers.Create(value => System.Text.Encoding.UTF8.GetBytes(value), bytes => System.Text.Encoding.UTF8.GetString(bytes));
+        var method = new Method<string, string>(MethodType.Unary, "test.Service", "Get", marshaller, marshaller);
+
+        var e = await Assert.ThrowsAsync<RpcException>(async () => await channel.CreateCallInvoker().AsyncUnaryCall(method, null, new CallOptions(), "request"));
+
+        Assert.Equal(StatusCode.Unimplemented, e.StatusCode);
+        Assert.NotNull(acceptEncoding);
+        Assert.DoesNotContain("gzip", acceptEncoding, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("deflate", acceptEncoding, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Answers every call with one gzip-compressed gRPC message.
+    private sealed class GzipAnswer(Action<HttpRequestMessage> onRequest) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            onRequest(request);
+            var compressed = new MemoryStream();
+            using (var gzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                gzip.Write("s3cret"u8);
+
+            var message = new byte[5 + compressed.Length];
+            message[0] = 1; // compressed
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(message.AsSpan(1), (uint)compressed.Length);
+            compressed.ToArray().CopyTo(message, 5);
+
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Version = new Version(2, 0),
+                RequestMessage = request,
+                Content = new ByteArrayContent(message),
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/grpc");
+            response.Headers.TryAddWithoutValidation("grpc-encoding", "gzip");
+            response.TrailingHeaders.TryAddWithoutValidation("grpc-status", "0");
+            return Task.FromResult(response);
+        }
+    }
+
     [Fact]
     public async Task TheDeserializedPayload_AndGrpcsReceiveBuffer_AreZeroedOnceEncrypted()
     {

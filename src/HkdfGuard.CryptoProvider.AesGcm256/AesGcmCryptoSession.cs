@@ -301,8 +301,15 @@ internal class AesGcmCryptoSession : IDisposable
                 return;
 
             _disposed = true;
-            DrainIdle();
-            CryptographicOperations.ZeroMemory(_key);
+            try
+            {
+                DrainIdle();
+            }
+            finally
+            {
+                // The key is zeroed whether or not every pooled instance was released.
+                CryptographicOperations.ZeroMemory(_key);
+            }
         }
     }
 }
