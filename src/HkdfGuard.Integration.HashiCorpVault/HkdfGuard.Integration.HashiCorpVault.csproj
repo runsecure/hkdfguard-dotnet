@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HashiCorp Vault HTTP API client for .NET, a port of vault-client-go: generic read, write, list and delete on any path, plus typed methods generated from the Vault OpenAPI spec. Tokens are held encrypted under an HkdfGuard key ring.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Integration.HashiCorpVault.Test" />
   </ItemGroup>

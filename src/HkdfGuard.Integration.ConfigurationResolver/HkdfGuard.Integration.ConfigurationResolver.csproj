@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>ConfigurationResolver value provider over HkdfGuard protected caches, so ${name} items in a template (a connection string, a config file) resolve from encrypted secrets without the values becoming strings.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
   </ItemGroup>

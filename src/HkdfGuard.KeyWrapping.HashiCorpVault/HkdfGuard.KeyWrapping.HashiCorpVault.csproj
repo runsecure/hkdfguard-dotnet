@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HkdfGuard key wrapper that wraps and unwraps data encryption keys under a key in a HashiCorp Vault transit secrets engine.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.KeyWrapping.HashiCorpVault.Test" />
   </ItemGroup>

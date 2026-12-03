@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Protected caches for HkdfGuard. ProtectedCache keeps values encrypted under a key ring and bound to their names; FilePerSecretCache reads a folder of already-encrypted secret files; RemoteSecretCache is the base of the secret-store caches.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Cache.Test" />
   </ItemGroup>

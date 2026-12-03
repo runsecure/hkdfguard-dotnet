@@ -1,9 +1,9 @@
 # Builds, tests, signs and packs every HkdfGuard NuGet package, then publishes
-# them as one versioned GitHub Release. Nothing is pushed to a NuGet feed yet.
+# them as one versioned GitHub Release and pushes them to nuget.org.
 #
 # Triggered by pushing a version tag (vX.Y.Z, optionally with a pre-release
 # suffix such as v1.2.3-rc.1). Reuses this repo's scripts/ rather than
-# duplicating their logic here. Four jobs:
+# duplicating their logic here. Five jobs:
 #
 #   version  turns the tag into a package version; fails on a malformed tag.
 #   build    build.yml, the same reusable workflow ci.yml runs: build, test,
@@ -15,6 +15,9 @@
 #            carry the signed assemblies, opens every package to verify them,
 #            and attests provenance of the signed files.
 #   publish  creates the GitHub Release from the sign job's output.
+#   nuget    in the "nuget" environment: pushes the same .nupkg and .snupkg
+#            files to nuget.org, after the GitHub Release exists. Signs in
+#            with NuGet Trusted Publishing (OIDC), so no API key is stored.
 #
 # The packages themselves are NOT NuGet-signed (see README.md, "Signing and
 # releases"): the assemblies inside them are Authenticode-signed.
@@ -36,6 +39,16 @@
 #     environment.
 #   - The "release" environment (Settings > Environments) restricted to tags
 #     matching v*, so only a release can sign.
+#
+# NuGet setup this workflow depends on (nuget.org and GitHub, not code):
+#   - A Trusted Publishing policy on nuget.org (profile menu > Trusted
+#     Publishing) for repository owner "runsecure", repository
+#     "hkdfguard-dotnet", workflow file "release.yml", environment "nuget".
+#   - Repository secret NUGET_USER: the nuget.org profile name (not the email
+#     address) of the account that owns that policy.
+#   - A "nuget" environment (Settings > Environments) restricted to tags
+#     matching v*. Add required reviewers to it to approve each push by hand:
+#     a version pushed to nuget.org can be unlisted but never replaced.
 name: Release
 
 on:
@@ -270,3 +283,52 @@ jobs:
           }
           gh release create $env:TAG $files --title $env:TAG --generate-notes @extra --repo $env:REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
+
+  # After publish, so a release that fails before the GitHub Release exists
+  # pushes nothing: a version on nuget.org can be unlisted, never replaced.
+  nuget:
+    needs: [version, sign, publish]
+    runs-on: windows-2022
+    # The nuget.org Trusted Publishing policy trusts this environment (see the
+    # header). Restrict the environment to v* tags in the repository settings.
+    environment: nuget
+    permissions:
+      id-token: write # NuGet Trusted Publishing sign-in (OIDC)
+    steps:
+      - name: Set up .NET
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download the signed release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release-assets
+
+      # Exchanges GitHub's OIDC token for a short-lived nuget.org API key - no
+      # stored API key. Kept as the last step before the push so the key is
+      # not spent waiting.
+      - name: Sign in to nuget.org
+        id: nuget-login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # Pushing a .nupkg to nuget.org also pushes the .snupkg beside it.
+      # --skip-duplicate makes a re-run after a partial push carry on with
+      # the packages that are not there yet.
+      - name: Push the packages to nuget.org
+        shell: powershell
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $packages = @(Get-ChildItem -Path release-assets -Filter "*.$env:VERSION.nupkg" -File)
+          if ($packages.Count -eq 0) { throw "No .nupkg for version $env:VERSION in release-assets" }
+          Write-Host "Pushing $($packages.Count) package(s), version $env:VERSION"
+          foreach ($package in $packages) {
+            dotnet nuget push $package.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { throw "dotnet nuget push failed for $($package.Name) (exit $LASTEXITCODE)" }
+          }

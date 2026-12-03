@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HkdfGuard secret pipeline writer for Azure Key Vault: reads named secrets in a deployment pipeline and writes them encrypted for the HkdfGuard caches to read.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Pipeline.AzureKeyVault.Test" />
   </ItemGroup>

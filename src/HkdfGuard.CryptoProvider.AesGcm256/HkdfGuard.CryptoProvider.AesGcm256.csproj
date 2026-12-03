@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>AES-256-GCM crypto provider for HkdfGuard. Holds a cipher session over a data encryption key revealed by a key wrapper, refreshes it in the background, and fails closed when the key encryption key stops being available. Also includes the pipeline data protector.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.CryptoProvider.AesGcm256.Test" />
   </ItemGroup>

@@ -28,14 +28,14 @@
       "hkdfguard.abstractions": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.dataencryptionkey": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.diagnostics": {

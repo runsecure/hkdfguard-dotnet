@@ -1325,8 +1325,8 @@ from strong naming, which these assemblies don't use.
 ### Cutting a release
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.9.2
+git push origin v0.9.2
 ```
 
 The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
@@ -1344,8 +1344,11 @@ prepared, updating it alongside the tag. The **Release** workflow
    and assemblies. Any failure fails the release; there is no unsigned fallback.
 3. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
    `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
-
-Nothing is pushed to a NuGet feed yet.
+4. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
+   `.nupkg` and `.snupkg` files to nuget.org. It signs in with
+   [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
+   (OIDC), so no API key is stored. A version pushed to nuget.org can be unlisted but never
+   replaced; re-running the job after a partial push skips the packages already there.
 
 The **CI** workflow (`ci.yml`) runs on every push to `main` and every pull request. It builds,
 tests and packs exactly as a release does, but unsigned, with no secrets, no `release` environment
@@ -1368,6 +1371,17 @@ These are Azure and GitHub settings, not code:
 
 The signing account, profile and endpoint are in `build/signing/metadata.json`, which holds no
 secrets.
+
+Pushing to nuget.org needs three more:
+
+5. **Trusted Publishing policy.** On nuget.org (profile menu > Trusted Publishing), add a policy
+   for repository owner `runsecure`, repository `hkdfguard-dotnet`, workflow file `release.yml` and
+   environment `nuget`. The policy's owner must own the `HkdfGuard.*` packages, or be able to
+   create them.
+6. **Repository secret** `NUGET_USER`: the nuget.org profile name (not the email address) of the
+   account that owns the policy.
+7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`. Add required
+   reviewers to it if each push to nuget.org should be approved by hand.
 
 ### Signing on a developer machine
 

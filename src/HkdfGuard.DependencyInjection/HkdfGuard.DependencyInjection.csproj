@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Builds an HkdfGuard KeyRing and registers it as a singleton in an IServiceCollection (AddKeyRingAsync).</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
   </ItemGroup>
