@@ -62,8 +62,9 @@ With Azure RBAC, assign roles on each **key**, not the vault:
 | Release pipeline that creates key files | Key Vault Crypto Service Encryption User | Key Vault Crypto User |
 | Application | Key Vault Crypto Service Encryption User | Key Vault Crypto Service Encryption User |
 
-The application's role on the EC key lets it read the public key, and the SDK verifies with it
-locally; it doesn't include `sign`.
+The application's role on the EC key lets it read the key: the wrapper reads each signing key
+version to check it is still enabled, and the SDK verifies with its public key locally. The role
+doesn't include `sign`.
 
 ```bash
 az role assignment create --assignee <app-principal-id> --role "Key Vault Crypto Service Encryption User" \
@@ -114,10 +115,13 @@ var wrapper = new AzureKeyVaultKeyWrapper(
   signing version, then pin the application to it, and every file signed under an older version is
   refused at once.
 - **Revoking a signing key version reaches running processes within 5 minutes.** The SDK verifies
-  signatures in your process with a public key it fetched once, so the wrapper replaces each Key
-  Vault client after `ClientLifetime` (5 minutes by default, at most 1 hour). If the pipeline's
-  signing identity is compromised, rotate the signing key, then disable or purge the old version:
-  key files signed under it stop being accepted within one lifetime. Pass `clientLifetime` to the
+  signatures in your process with a public key it fetched once, and never looks at whether that
+  key version is still enabled. So the wrapper replaces each Key Vault client after
+  `ClientLifetime` (5 minutes by default, at most 1 hour), and before it makes one for a signing
+  key version it reads that version from Key Vault and refuses a key file signed under one that
+  is disabled. If the pipeline's signing identity is compromised, rotate the signing key, then
+  disable the old version: key files signed under it stop being accepted within one lifetime.
+  (Key Vault can't delete one version of a key, only the whole key.) Pass `clientLifetime` to the
   constructor to shorten that window.
 - **The context** is bound into every key file's signature and must be given again, exactly, to
   reveal it. Use one value per application, so a key file made for one can't be used by another

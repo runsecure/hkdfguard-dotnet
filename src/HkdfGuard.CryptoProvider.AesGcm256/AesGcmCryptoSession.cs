@@ -109,13 +109,17 @@ internal class AesGcmCryptoSession : IDisposable
             return false;
         }
 
-        using var activity = HkdfGuardTelemetry.CryptoProviderAesGcm256.ActivitySource.StartActivity(ActivityNames.CryptoProviderAesGcm256.Encrypt);
-        if (HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging)
-            HkdfGuardTelemetry.CryptoProviderAesGcm256.LogSensitiveOperation(activity, ActivityNames.CryptoProviderAesGcm256.Encrypt,
-                (AttributeNames.PlaintextLength, plaintext.Length), (AttributeNames.AadLength, aad.Length));
-
+        // Everything from here is inside the try: starting the activity runs the application's
+        // telemetry listeners, and an exception from one must still return the AesGcm and zero the
+        // plaintext, as every other failure does.
+        Activity? activity = null;
         try
         {
+            activity = HkdfGuardTelemetry.CryptoProviderAesGcm256.ActivitySource.StartActivity(ActivityNames.CryptoProviderAesGcm256.Encrypt);
+            if (HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging)
+                HkdfGuardTelemetry.CryptoProviderAesGcm256.LogSensitiveOperation(activity, ActivityNames.CryptoProviderAesGcm256.Encrypt,
+                    (AttributeNames.PlaintextLength, plaintext.Length), (AttributeNames.AadLength, aad.Length));
+
             if (_budget.Consume())
             {
                 activity?.AddEvent(new ActivityEvent(EventNames.EncryptionBudgetWarning, tags: new ActivityTagsCollection
@@ -139,6 +143,7 @@ internal class AesGcmCryptoSession : IDisposable
         {
             Return(aes);
             ArrayUtility.ZeroMemory(plaintext);
+            activity?.Dispose();
         }
     }
 
@@ -176,13 +181,15 @@ internal class AesGcmCryptoSession : IDisposable
             return false;
         }
 
-        using var activity = HkdfGuardTelemetry.CryptoProviderAesGcm256.ActivitySource.StartActivity(ActivityNames.CryptoProviderAesGcm256.Decrypt);
-        if (HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging)
-            HkdfGuardTelemetry.CryptoProviderAesGcm256.LogSensitiveOperation(activity, ActivityNames.CryptoProviderAesGcm256.Decrypt,
-                (AttributeNames.CiphertextLength, ciphertext.Length), (AttributeNames.AadLength, aad.Length));
-
+        // As TryEncrypt: a telemetry listener that throws must still return the AesGcm.
+        Activity? activity = null;
         try
         {
+            activity = HkdfGuardTelemetry.CryptoProviderAesGcm256.ActivitySource.StartActivity(ActivityNames.CryptoProviderAesGcm256.Decrypt);
+            if (HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging)
+                HkdfGuardTelemetry.CryptoProviderAesGcm256.LogSensitiveOperation(activity, ActivityNames.CryptoProviderAesGcm256.Decrypt,
+                    (AttributeNames.CiphertextLength, ciphertext.Length), (AttributeNames.AadLength, aad.Length));
+
             written = CoreDecrypt(aes, ciphertext, aad, result);
             return true;
         }
@@ -194,6 +201,7 @@ internal class AesGcmCryptoSession : IDisposable
         finally
         {
             Return(aes);
+            activity?.Dispose();
         }
     }
 

@@ -242,14 +242,57 @@ public class KeyRingTests
         Assert.Throws<ObjectDisposedException>(() => ring.Add(2, late));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_WhenOneKeyThrows_StillDisposesEveryOtherKey_ThenRethrowsIt(bool async)
+    {
+        var ring = new KeyRing(new DefaultFormatProvider());
+        var keys = new[] { new SyncOnlyDisposableKey(), new SyncOnlyDisposableKey { ThrowOnDispose = "second" }, new SyncOnlyDisposableKey() };
+        for (var i = 0; i < keys.Length; i++)
+            ring.Add(i + 1, keys[i]);
+
+        var ex = async
+            ? await Assert.ThrowsAsync<InvalidOperationException>(async () => await ring.DisposeAsync())
+            : Assert.Throws<InvalidOperationException>(ring.Dispose);
+
+        Assert.Equal("second", ex.Message);
+        Assert.All(keys, key => Assert.True(key.Disposed));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_WhenSeveralKeysThrow_StillDisposesEveryKey_ThenThrowsThemTogether(bool async)
+    {
+        var ring = new KeyRing(new DefaultFormatProvider());
+        var keys = new[] { new SyncOnlyDisposableKey { ThrowOnDispose = "first" }, new SyncOnlyDisposableKey(), new SyncOnlyDisposableKey { ThrowOnDispose = "third" } };
+        for (var i = 0; i < keys.Length; i++)
+            ring.Add(i + 1, keys[i]);
+
+        var ex = async
+            ? await Assert.ThrowsAsync<AggregateException>(async () => await ring.DisposeAsync())
+            : Assert.Throws<AggregateException>(ring.Dispose);
+
+        Assert.Equal(["first", "third"], ex.InnerExceptions.Select(e => e.Message).Order());
+        Assert.All(keys, key => Assert.True(key.Disposed));
+    }
+
     private sealed class SyncOnlyDisposableKey : IDataEncryptionKey, IDisposable
     {
         public bool Disposed { get; private set; }
+        public string? ThrowOnDispose { get; init; }
         public byte[] Encrypt(Span<byte> plaintext) => [];
         public byte[] Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad) => [];
         public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => 0;
         public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result) => 0;
-        public void Dispose() => Disposed = true;
+
+        public void Dispose()
+        {
+            Disposed = true;
+            if (ThrowOnDispose is not null)
+                throw new InvalidOperationException(ThrowOnDispose);
+        }
     }
 
     private sealed class NonDisposableKey : IDataEncryptionKey

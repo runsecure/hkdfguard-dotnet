@@ -331,45 +331,18 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
             // back to that context could never run - a deadlock.
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                using var activity =
-                    HkdfGuardTelemetry.CryptoProviderAesGcm256
-                        .ActivitySource
-                        .StartActivity(
-                            ActivityNames.CryptoProviderAesGcm256
-                                .BackgroundRefresh);
-
-                Exception? failure = null;
+                // Starting and stopping an activity runs the application's telemetry listeners, so
+                // both are done quietly, as its logger is: an exception from one would otherwise end
+                // this loop for good - no refresh would ever run again, and the key would stay in
+                // use however long its KEK had been gone.
+                var activity = StartActivityQuietly(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh);
                 try
                 {
-                    await RefreshAsync(cancellationToken).ConfigureAwait(false);
+                    await RefreshOnceAsync(activity, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                finally
                 {
-                    failure = ex;
-                }
-
-                if (failure is null)
-                {
-                    var previousFailures = Interlocked.Exchange(ref _consecutiveRefreshFailures, 0);
-                    if (previousFailures >= _maxRefreshFailures)
-                        Quietly(() => _logger?.KeyAccessResumed(previousFailures));
-                    continue;
-                }
-
-                var failures = Interlocked.Increment(ref _consecutiveRefreshFailures);
-
-                // Enforce the policy before anything that runs application code (telemetry, the
-                // logger), so an exception there can't leave the key in use past the limit. >= rather
-                // than ==, and a suspend that is a no-op once suspended, so no tick can step over it.
-                var suspendedNow = failures >= _maxRefreshFailures && SuspendKeyAccess();
-
-                Quietly(() => ComponentTelemetry.RecordException(activity, failure));
-                Quietly(() => _logger?.KeyRefreshFailed(failures, RefreshFailurePolicyDescription, failure));
-                if (suspendedNow)
-                {
-                    Quietly(() => activity?.AddEvent(new ActivityEvent(EventNames.KeyAccessSuspended,
-                        tags: new ActivityTagsCollection { [AttributeNames.ConsecutiveFailures] = failures })));
-                    Quietly(() => _logger?.KeyAccessSuspended(failures));
+                    StopActivityQuietly(activity);
                 }
             }
         }
@@ -378,6 +351,79 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
             // Shutdown: Dispose cancelled us. Swallow whatever an in-flight refresh threw on the
             // way out (an OperationCanceledException, or e.g. a key wrapper failing because it was
             // cancelled) - faulting this task would make Dispose's Wait throw.
+        }
+    }
+
+    // One tick of the refresh loop: refresh, then count the outcome and apply the failure policy.
+    private async Task RefreshOnceAsync(Activity? activity, CancellationToken cancellationToken)
+    {
+        Exception? failure = null;
+        try
+        {
+            await RefreshAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            failure = ex;
+        }
+
+        if (failure is null)
+        {
+            var previousFailures = Interlocked.Exchange(ref _consecutiveRefreshFailures, 0);
+            if (previousFailures >= _maxRefreshFailures)
+                Quietly(() => _logger?.KeyAccessResumed(previousFailures));
+            return;
+        }
+
+        var failures = Interlocked.Increment(ref _consecutiveRefreshFailures);
+
+        // Enforce the policy before anything that runs application code (telemetry, the
+        // logger), so an exception there can't leave the key in use past the limit. >= rather
+        // than ==, and a suspend that is a no-op once suspended, so no tick can step over it.
+        var suspendedNow = failures >= _maxRefreshFailures && SuspendKeyAccess();
+
+        Quietly(() => ComponentTelemetry.RecordException(activity, failure));
+        Quietly(() => _logger?.KeyRefreshFailed(failures, RefreshFailurePolicyDescription, failure));
+        if (suspendedNow)
+        {
+            Quietly(() => activity?.AddEvent(new ActivityEvent(EventNames.KeyAccessSuspended,
+                tags: new ActivityTagsCollection { [AttributeNames.ConsecutiveFailures] = failures })));
+            Quietly(() => _logger?.KeyAccessSuspended(failures));
+        }
+    }
+
+    // Starts an activity, or returns null - as when nothing is listening - if a telemetry listener
+    // throws from it. Activity.Current is put back in that case: the activity that failed to start
+    // had already made itself current, and would otherwise parent everything this loop starts later.
+    private static Activity? StartActivityQuietly(string name)
+    {
+        var current = Activity.Current;
+        try
+        {
+            return HkdfGuardTelemetry.CryptoProviderAesGcm256.ActivitySource.StartActivity(name);
+        }
+        catch
+        {
+            Activity.Current = current;
+            return null;
+        }
+    }
+
+    // Stops an activity StartActivityQuietly started. If a telemetry listener throws from it,
+    // Activity.Current is moved on as stopping would have: the listeners run first, so the stopped
+    // activity would otherwise stay current and parent the next tick's.
+    private static void StopActivityQuietly(Activity? activity)
+    {
+        if (activity is null)
+            return;
+
+        try
+        {
+            activity.Dispose();
+        }
+        catch
+        {
+            Activity.Current = activity.Parent;
         }
     }
 
@@ -409,9 +455,16 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
         if (!BeginDispose())
             return;
 
-        // Never faults: RunRefreshLoopAsync records per-tick failures and swallows shutdown ones.
-        await _refreshTask.ConfigureAwait(false);
-        EndDispose();
+        // RunRefreshLoopAsync records per-tick failures and swallows shutdown ones, so this isn't
+        // expected to throw - but the revealed keys are zeroed whether or not it does.
+        try
+        {
+            await _refreshTask.ConfigureAwait(false);
+        }
+        finally
+        {
+            EndDispose();
+        }
     }
 
     /// <summary>
@@ -423,8 +476,15 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
         if (!BeginDispose())
             return;
 
-        _refreshTask.Wait();
-        EndDispose();
+        // As DisposeAsync: the keys are zeroed however the refresh loop ended.
+        try
+        {
+            _refreshTask.Wait();
+        }
+        finally
+        {
+            EndDispose();
+        }
     }
 
     private bool BeginDispose()

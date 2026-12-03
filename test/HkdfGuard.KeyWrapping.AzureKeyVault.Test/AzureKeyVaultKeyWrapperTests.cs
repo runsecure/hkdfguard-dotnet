@@ -16,7 +16,7 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
     public void Dispose() => _vault.Dispose();
 
     private AzureKeyVaultKeyWrapper Wrapper(string? context = Context, Uri? wrappingKeyId = null, Uri? signingKeyId = null)
-        => new(wrappingKeyId ?? FakeKeyVault.WrappingKeyId, signingKeyId ?? FakeKeyVault.SigningKeyId, _vault.Client, context, keyFileTrust: null);
+        => new(wrappingKeyId ?? FakeKeyVault.WrappingKeyId, signingKeyId ?? FakeKeyVault.SigningKeyId, _vault.Client, _vault.IsEnabledAsync, context, keyFileTrust: null);
 
     private static async Task<byte[]> Wrap(AzureKeyVaultKeyWrapper wrapper, byte[] dek)
     {
@@ -35,8 +35,8 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
     [Fact]
     public void Constructor_RejectsMissingOrInvalidArguments()
     {
-        Assert.Throws<ArgumentNullException>(() => new AzureKeyVaultKeyWrapper(null!, FakeKeyVault.SigningKeyId, _vault.Client, null, null));
-        Assert.Throws<ArgumentNullException>(() => new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, null!, _vault.Client, null, null));
+        Assert.Throws<ArgumentNullException>(() => new AzureKeyVaultKeyWrapper(null!, FakeKeyVault.SigningKeyId, _vault.Client, _vault.IsEnabledAsync, null, null));
+        Assert.Throws<ArgumentNullException>(() => new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, null!, _vault.Client, _vault.IsEnabledAsync, null, null));
         Assert.Throws<ArgumentNullException>(() => new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId, (TokenCredential)null!));
         Assert.ThrowsAny<ArgumentException>(() => Wrapper(wrappingKeyId: new Uri("https://example.com/not/a/key/id/at/all")));
         Assert.Throws<ArgumentException>(() => Wrapper(context: new string('x', ushort.MaxValue + 1)));
@@ -81,7 +81,7 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
     }
 
     [Fact]
-    public async Task Unwrap_VerifiesTheSignatureFirst_ThenUnwrapsUnderTheRecordedVersions()
+    public async Task Unwrap_ChecksTheSigningVersionIsEnabled_VerifiesTheSignature_ThenUnwrapsUnderTheRecordedVersions()
     {
         var wrapper = Wrapper();
         var wrapped = await Wrap(wrapper, RandomNumberGenerator.GetBytes(32));
@@ -90,10 +90,75 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
         _vault.Calls.Clear();
 
         await Unwrap(wrapper, wrapped);
+        Assert.Equal(
+            [
+                $"get {FakeKeyVault.SigningKeyId}/{signVersion}",
+                $"verify {FakeKeyVault.SigningKeyId}/{signVersion}",
+                $"unwrap {FakeKeyVault.WrappingKeyId}/{wrapVersion}",
+            ],
+            _vault.Calls);
 
+        // The kept client was admitted once; the version isn't read again until it is replaced.
+        _vault.Calls.Clear();
+        await Unwrap(wrapper, wrapped);
         Assert.Equal(
             [$"verify {FakeKeyVault.SigningKeyId}/{signVersion}", $"unwrap {FakeKeyVault.WrappingKeyId}/{wrapVersion}"],
             _vault.Calls);
+    }
+
+    [Fact]
+    public async Task Unwrap_UnderADisabledSigningVersion_IsRefused_WithoutVerifyingOrUnwrapping()
+    {
+        var dek = RandomNumberGenerator.GetBytes(32);
+        var wrapped = await Wrap(Wrapper(), dek);
+        var signVersion = WrappedDekEnvelope.Parse(wrapped).SigningKeyVersion;
+        var (wrapper, _) = CountingWrapper();
+        _vault.Disable(signVersion);
+        _vault.Calls.Clear();
+        var result = RandomNumberGenerator.GetBytes(64);
+
+        var ex = await Assert.ThrowsAsync<CryptographicException>(async () => await wrapper.UnwrapAsync(wrapped, result));
+
+        Assert.Contains($"version {signVersion}, which is disabled", ex.Message);
+        Assert.Equal([$"get {FakeKeyVault.SigningKeyId}/{signVersion}"], _vault.Calls);
+        Assert.Equal(0, wrapper.CachedClientCount);
+        Assert.All(result, b => Assert.Equal(0, b));
+
+        // Enabled again, it is accepted: nothing was remembered about the refusal.
+        _vault.Enable(signVersion);
+        Assert.Equal(dek, await Unwrap(wrapper, wrapped));
+    }
+
+    [Fact]
+    public async Task ADisabledSigningVersion_KeepsVerifyingOnlyUntilTheClientLifetimeRunsOut()
+    {
+        var dek = RandomNumberGenerator.GetBytes(32);
+        var wrapped = await Wrap(Wrapper(), dek);
+        var signVersion = WrappedDekEnvelope.Parse(wrapped).SigningKeyVersion;
+        var clock = new ManualClock();
+        var wrapper = new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId, _vault.Client, _vault.IsEnabledAsync, Context,
+            keyFileTrust: null, clientLifetime: TimeSpan.FromMinutes(5), timeProvider: clock);
+        Assert.Equal(dek, await Unwrap(wrapper, wrapped));
+
+        // Revoke the signing version by disabling it, which is all Key Vault offers for one version
+        // of a key. The kept client still verifies with the public key it holds.
+        _vault.AddVersion(FakeKeyVault.SigningKeyName, ECDsa.Create(ECCurve.NamedCurves.nistP256));
+        _vault.Disable(signVersion);
+        clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Equal(dek, await Unwrap(wrapper, wrapped));
+
+        // Past the lifetime the version is read again before a client is made for it - a fresh
+        // client alone would fetch the same public key and go on verifying.
+        clock.Advance(TimeSpan.FromMinutes(1));
+        _vault.Calls.Clear();
+        for (var i = 0; i < 2; i++)
+        {
+            var ex = await Assert.ThrowsAsync<CryptographicException>(async () => await Unwrap(wrapper, wrapped));
+            Assert.Contains("disabled", ex.Message);
+        }
+
+        Assert.All(_vault.Calls, call => Assert.StartsWith("get ", call));
+        Assert.Equal(1, wrapper.CachedClientCount); // the wrapping key's; the expired signing client is gone
     }
 
     [Fact]
@@ -213,7 +278,7 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
     {
         var created = 0;
         var wrapper = new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId,
-            keyId => { Interlocked.Increment(ref created); return _vault.Client(keyId); }, Context, keyFileTrust: null);
+            keyId => { Interlocked.Increment(ref created); return _vault.Client(keyId); }, _vault.IsEnabledAsync, Context, keyFileTrust: null);
         return (wrapper, () => Volatile.Read(ref created));
     }
 
@@ -239,9 +304,10 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
             Assert.IsType<RequestFailedException>(ex.InnerException);
         }
 
-        Assert.Equal(10, created());
+        // Refused when the version is read, before a client is even made for it.
+        Assert.Equal(0, created());
         Assert.Equal(0, wrapper.CachedClientCount);
-        Assert.DoesNotContain(_vault.Calls, c => c.StartsWith("unwrap", StringComparison.Ordinal));
+        Assert.DoesNotContain(_vault.Calls, c => c.StartsWith("verify", StringComparison.Ordinal) || c.StartsWith("unwrap", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -381,7 +447,7 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
         var wrapped = await Wrap(Wrapper(), dek);
         var signingVersion = WrappedDekEnvelope.Parse(wrapped).SigningKeyVersion;
         var clock = new ManualClock();
-        var wrapper = new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId, _vault.Client, Context,
+        var wrapper = new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId, _vault.Client, _vault.IsEnabledAsync, Context,
             keyFileTrust: null, clientLifetime: TimeSpan.FromMinutes(5), timeProvider: clock);
         Assert.Equal(dek, await Unwrap(wrapper, wrapped));
 
@@ -406,7 +472,7 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
         var clock = new ManualClock();
         var created = 0;
         var wrapper = new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId,
-            keyId => { Interlocked.Increment(ref created); return _vault.Client(keyId); }, Context,
+            keyId => { Interlocked.Increment(ref created); return _vault.Client(keyId); }, _vault.IsEnabledAsync, Context,
             keyFileTrust: null, clientLifetime: TimeSpan.FromMinutes(5), timeProvider: clock);
 
         await Unwrap(wrapper, wrapped);
@@ -425,11 +491,11 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
     {
         Assert.Equal(TimeSpan.FromMinutes(5), Wrapper().ClientLifetime);
         Assert.Equal(TimeSpan.FromHours(1), new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId,
-            _vault.Client, Context, null, AzureKeyVaultKeyWrapper.MaxClientLifetime).ClientLifetime);
+            _vault.Client, _vault.IsEnabledAsync, Context, null, AzureKeyVaultKeyWrapper.MaxClientLifetime).ClientLifetime);
 
         foreach (var bad in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(-1), AzureKeyVaultKeyWrapper.MaxClientLifetime + TimeSpan.FromTicks(1) })
             Assert.Throws<ArgumentOutOfRangeException>(() =>
-                new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId, _vault.Client, Context, null, bad));
+                new AzureKeyVaultKeyWrapper(FakeKeyVault.WrappingKeyId, FakeKeyVault.SigningKeyId, _vault.Client, _vault.IsEnabledAsync, Context, null, bad));
     }
 
     [Fact]
@@ -542,6 +608,7 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
     [Theory]
     [InlineData("wrap")]
     [InlineData("sign")]
+    [InlineData("get")]
     [InlineData("verify")]
     [InlineData("unwrap")]
     public async Task KeyVaultRefusals_AreCryptographicExceptions_NamingTheErrorAndStatus(string operation)
@@ -562,6 +629,65 @@ public sealed class AzureKeyVaultKeyWrapperTests : IDisposable
         Assert.Contains("Forbidden (HTTP 403)", ex.Message);
         Assert.IsType<RequestFailedException>(ex.InnerException);
     }
+
+    // SigningKeyStatus over a real KeyClient, answered by an in-process Key Vault keys endpoint.
+    private static Task<bool> SigningKeyStatus(FakeKeysEndpoint endpoint)
+        => AzureKeyVaultKeyWrapper.SigningKeyStatus(new FakeCredential(), endpoint.Options())(FakeKeysEndpoint.KeyVersionId, CancellationToken.None);
+
+    [Theory]
+    [InlineData("""{"enabled":true}""", true)]
+    [InlineData("""{"enabled":false}""", false)]
+    [InlineData("{}", false)] // Key Vault always says; a version it doesn't vouch for isn't trusted
+    public async Task SigningKeyStatus_ReadsTheVersionFromKeyVault_AndReportsWhetherItIsEnabled(string attributes, bool expected)
+    {
+        using var endpoint = new FakeKeysEndpoint { Attributes = attributes };
+
+        Assert.Equal(expected, await SigningKeyStatus(endpoint));
+        Assert.Equal([$"GET /keys/{FakeKeyVault.SigningKeyName}/{FakeKeysEndpoint.Version}"], endpoint.AuthorizedRequests);
+    }
+
+    [Fact]
+    public async Task SigningKeyStatus_WhenTheIdentityMayNotReadTheKey_LeavesTheRefusalToKeyVaultsOwnVerify()
+    {
+        using var endpoint = new FakeKeysEndpoint { FailWith = System.Net.HttpStatusCode.Forbidden };
+
+        Assert.True(await SigningKeyStatus(endpoint));
+    }
+
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.NotFound)]
+    [InlineData(System.Net.HttpStatusCode.InternalServerError)]
+    public async Task SigningKeyStatus_OnAnyOtherFailure_Throws(System.Net.HttpStatusCode status)
+    {
+        using var endpoint = new FakeKeysEndpoint { FailWith = status };
+
+        var ex = await Assert.ThrowsAsync<RequestFailedException>(() => SigningKeyStatus(endpoint));
+        Assert.Equal((int)status, ex.Status);
+    }
+
+    [Fact]
+    public async Task SigningKeyStatus_UsesTheCallersTransportRetryAndDiagnosticsSettings()
+    {
+        using var endpoint = new FakeKeysEndpoint();
+        var options = endpoint.Options();
+        options.Retry.MaxRetries = 2;
+        options.Retry.Delay = TimeSpan.FromMilliseconds(1);
+        options.Retry.MaxDelay = TimeSpan.FromMilliseconds(2);
+        options.Diagnostics.ApplicationId = "hkdfguard-test";
+        var status = AzureKeyVaultKeyWrapper.SigningKeyStatus(new FakeCredential(), options);
+
+        // A transient failure is retried as the caller's options say, through the caller's transport.
+        endpoint.FailOnceWith = System.Net.HttpStatusCode.ServiceUnavailable;
+        Assert.True(await status(FakeKeysEndpoint.KeyVersionId, CancellationToken.None));
+        Assert.True(await status(FakeKeysEndpoint.KeyVersionId, CancellationToken.None));
+
+        Assert.Equal(3, endpoint.AuthorizedRequests.Count);
+        Assert.All(endpoint.UserAgents, agent => Assert.StartsWith("hkdfguard-test ", agent));
+    }
+
+    [Fact]
+    public void SigningKeyStatus_MakesNoCallUntilItIsAsked()
+        => _ = AzureKeyVaultKeyWrapper.SigningKeyStatus(new FailingCredential(), null);
 
     [Fact]
     public async Task RefusalWithoutAnErrorCode_IsStillNamed()

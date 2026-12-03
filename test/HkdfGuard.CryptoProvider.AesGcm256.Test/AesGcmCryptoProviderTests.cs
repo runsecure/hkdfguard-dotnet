@@ -686,6 +686,123 @@ public class AesGcmCryptoProviderTests
         Assert.Throws<ObjectDisposedException>(() => provider.Encrypt(new byte[] { 1 }, new byte[64]));
     }
 
+    // Set by a test before it creates its provider, so only that provider's operations and refresh
+    // loop - which start under the test's execution context - are met by a throwing listener, and
+    // tests running alongside in other classes are left alone.
+    private static readonly AsyncLocal<string?> ThrowIn = new();
+
+    // A telemetry listener whose callbacks throw for the named activity: "start" from ActivityStarted,
+    // "stop" from ActivityStopped.
+    private static ActivityListener ThrowingListener(string activityName)
+    {
+        var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "HkdfGuard.CryptoProvider.AesGcm256",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStarted = activity =>
+            {
+                if (ThrowIn.Value == "start" && activity.OperationName == activityName)
+                    throw new InvalidOperationException("telemetry exporter is down");
+            },
+            ActivityStopped = activity =>
+            {
+                if (ThrowIn.Value == "stop" && activity.OperationName == activityName)
+                    throw new InvalidOperationException("telemetry exporter is down");
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        return listener;
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task ATelemetryListenerThatThrows_NeitherStopsTheRefreshLoop_NorKeepsTheKeyInUse(string throwIn)
+    {
+        using var listener = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh);
+        ThrowIn.Value = throwIn;
+        var wrapper = new FakeKeyWrapper { FixedKey = RandomNumberGenerator.GetBytes(32) };
+        var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1, maxRefreshFailures: 2);
+        ThrowIn.Value = null; // this test's own calls below are not the loop's
+
+        // The listener throws on every tick. The loop keeps refreshing all the same...
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        Assert.True(wrapper.DecryptCallCount >= 3, $"only {wrapper.DecryptCallCount} reveals: the refresh loop stopped");
+
+        // ...so when the KEK goes, the key is still suspended after the configured failures...
+        wrapper.ThrowOnDecrypt = new CryptographicException("KEK revoked");
+        await Task.Delay(TimeSpan.FromSeconds(2.6));
+        Assert.True(provider.KeyAccessSuspended);
+
+        // ...and resumes when it comes back.
+        wrapper.ThrowOnDecrypt = null;
+        await Task.Delay(TimeSpan.FromSeconds(1.3));
+        Assert.False(provider.KeyAccessSuspended);
+
+        // Dispose finds the loop still running, stops it, and zeroes the key.
+        Assert.Null(Record.Exception(provider.Dispose));
+        Assert.Throws<ObjectDisposedException>(() => provider.Encrypt(new byte[] { 1 }, new byte[64]));
+    }
+
+    [Fact]
+    public async Task ATelemetryListenerThatThrows_LeavesTheNextRefreshWithoutAStaleParentActivity()
+    {
+        var refreshes = new List<Activity>();
+        using var recording = ListenTo(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh, refreshes);
+        using var throwing = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh);
+        ThrowIn.Value = "stop";
+        await using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 1);
+        ThrowIn.Value = null;
+
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+
+        // Whichever listener is called first, no refresh is ever the child of an earlier one.
+        List<Activity> seen;
+        lock (refreshes)
+            seen = [.. refreshes];
+        Assert.All(seen, refresh => Assert.Null(refresh.Parent));
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Encrypt_WhenATelemetryListenerThrows_StillZeroesThePlaintext_AndTheProviderStaysUsable(string throwIn)
+    {
+        using var listener = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.Encrypt);
+        await using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
+        var plaintext = "do not leave me behind"u8.ToArray();
+
+        ThrowIn.Value = throwIn;
+        Assert.Throws<InvalidOperationException>(() => provider.Encrypt(plaintext, new byte[64]));
+        ThrowIn.Value = null;
+
+        Assert.All(plaintext, b => Assert.Equal(0, b));
+        var ciphertext = new byte[64];
+        var written = provider.Encrypt("again"u8.ToArray(), ciphertext);
+        var decrypted = new byte[5];
+        Assert.Equal(5, provider.Decrypt(ciphertext.AsSpan(0, written), decrypted));
+        Assert.Equal("again"u8.ToArray(), decrypted);
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Decrypt_WhenATelemetryListenerThrows_Throws_AndTheProviderStaysUsable(string throwIn)
+    {
+        using var listener = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.Decrypt);
+        await using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
+        var ciphertext = new byte[64];
+        var written = provider.Encrypt("value"u8.ToArray(), ciphertext);
+
+        ThrowIn.Value = throwIn;
+        Assert.Throws<InvalidOperationException>(() => provider.Decrypt(ciphertext.AsSpan(0, written), new byte[5]));
+        ThrowIn.Value = null;
+
+        var decrypted = new byte[5];
+        Assert.Equal(5, provider.Decrypt(ciphertext.AsSpan(0, written), decrypted));
+        Assert.Equal("value"u8.ToArray(), decrypted);
+    }
+
     private sealed class ThrowingLogger : ILogger<AesGcmCryptoProvider>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

@@ -256,6 +256,10 @@ public static class SecretJsonBody
     }
 
     // The whole body, in pinned memory: never somewhere the GC can copy it, nor a pooled array.
+    // Read with the array overload, which every Stream implements itself. A stream that doesn't
+    // override Read(Span<byte>) - Azure.Core's read-timeout wrapper around a response body is one -
+    // gets Stream's own, which reads into an array rented from the shared ArrayPool, copies it out,
+    // and returns the array uncleared: the body, secret included, left for the pool's next renter.
     private static (byte[] Buffer, int Length) ReadPinned(Stream body)
     {
         var buffer = ArrayUtility.AllocatePinned<byte>(InitialBufferLength);
@@ -263,7 +267,7 @@ public static class SecretJsonBody
         try
         {
             int read;
-            while ((read = body.Read(buffer.AsSpan(length))) > 0)
+            while ((read = body.Read(buffer, length, buffer.Length - length)) > 0)
             {
                 length += read;
                 buffer = GrowIfFull(buffer, length);
