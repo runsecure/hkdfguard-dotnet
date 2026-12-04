@@ -19,6 +19,7 @@ internal delegate void SecretBodyCapture(ReadOnlySpan<byte> body);
 internal sealed class PipelineSecretCapturePolicy : HttpPipelinePolicy
 {
     private const string CaptureProperty = "HkdfGuard.Pipeline.AzureKeyVault.SecretBodyCapture";
+    private const string CapturingProperty = "HkdfGuard.Pipeline.AzureKeyVault.SecretBodyCapturing";
 
     public static readonly PipelineSecretCapturePolicy Instance = new();
 
@@ -36,12 +37,30 @@ internal sealed class PipelineSecretCapturePolicy : HttpPipelinePolicy
 
     public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
-        if (!message.TryGetProperty(CaptureProperty, out var property))
+        // A second copy of this policy in the pipeline - two writers made from one options object each
+        // add one - leaves the response to the first: it would otherwise capture the empty object the
+        // first put in the body's place, and every secret would read as missing.
+        if (!message.TryGetProperty(CaptureProperty, out var property)
+            || (message.TryGetProperty(CapturingProperty, out var capturing) && true.Equals(capturing)))
         {
             await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
             return;
         }
 
+        // Cleared afterwards: the policy runs per retry, and the next attempt is captured afresh.
+        message.SetProperty(CapturingProperty, true);
+        try
+        {
+            await CaptureAsync(message, pipeline, (SecretBodyCapture)property!).ConfigureAwait(false);
+        }
+        finally
+        {
+            message.SetProperty(CapturingProperty, false);
+        }
+    }
+
+    private static async ValueTask CaptureAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline, SecretBodyCapture capture)
+    {
         message.BufferResponse = false;
         await ProcessNextAsync(message, pipeline).ConfigureAwait(false);
         if (message.Response.ContentStream is not { } body)
@@ -61,7 +80,7 @@ internal sealed class PipelineSecretCapturePolicy : HttpPipelinePolicy
             var (buffer, length) = await PinnedBody.ReadAsync(body, message.CancellationToken).ConfigureAwait(false);
             try
             {
-                ((SecretBodyCapture)property!)(buffer.AsSpan(0, length));
+                capture(buffer.AsSpan(0, length));
             }
             finally
             {

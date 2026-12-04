@@ -53,8 +53,9 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
     /// '#' if any. Copied: a later change to the list isn't seen.</param>
     /// <param name="options">Options for the writer's Key Vault client; null for the defaults. The
     /// writer adds its own pipeline policy to this instance - the SDK has no way to copy one - so
-    /// the caller's object is changed; the policy acts only on the writer's own reads. Prefer a fresh
-    /// instance per writer.</param>
+    /// the caller's object is changed; the policy acts only on the writer's own reads. Each writer
+    /// built from the same options adds the policy again; the extra copies leave the response to the
+    /// first, so prefer a fresh instance per writer.</param>
     /// <exception cref="ArgumentNullException">vaultUri, credential, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name Key Vault
     /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or two with

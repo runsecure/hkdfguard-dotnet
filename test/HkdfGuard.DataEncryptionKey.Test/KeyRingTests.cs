@@ -313,4 +313,21 @@ public class KeyRingTests
 
         Assert.ThrowsAny<ArgumentException>(() => ring.CreateProtector(name!));
     }
+    [Fact]
+    public void HasFormatMarker_AsksTheRingsFormatProvider()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+
+        Assert.True(ring.HasFormatMarker("enc::v1::cut sho"));
+        Assert.False(ring.HasFormatMarker("db.internal"));
+    }
+
+    [Fact]
+    public void HasFormatMarker_WithAProviderThatDoesntSay_IsFalse()
+    {
+        // The interface's default: a provider written before the method existed marks nothing.
+        using var ring = new KeyRing(new RecordingFormatProvider());
+
+        Assert.False(ring.HasFormatMarker("enc::v1::cut sho"));
+    }
 }

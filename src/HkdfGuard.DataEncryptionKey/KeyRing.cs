@@ -428,6 +428,13 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     }
 
     /// <summary>
+    /// Whether value is marked as a protected value in this ring's format
+    /// (<see cref="IEncryptedFormatProvider.HasFormatMarker"/>), whether or not it parses or decrypts:
+    /// what tells a damaged protected value from a plain one.
+    /// </summary>
+    public bool HasFormatMarker(ReadOnlySpan<char> value) => formatProvider.HasFormatMarker(value);
+
+    /// <summary>
     /// Disposes every registered key - awaiting IAsyncDisposable ones, so each provider's
     /// background refresh is stopped without blocking a thread. Safe to call more than once; keys
     /// stay registered, so a later operation fails with the key's own ObjectDisposedException.

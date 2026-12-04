@@ -19,6 +19,7 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
     private const string EncPrefix = "enc";
     private const string Delimiter = "::";
     private const string VersionPrefix = "v";
+    private const string Marker = EncPrefix + Delimiter + VersionPrefix;
 
     /// <param name="maxEncryptedLength">Longest formatted value, in characters, that Format will
     /// produce or Parse will accept.</param>
@@ -62,6 +63,9 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
             throw;
         }
     }
+
+    /// <summary>Whether value starts <c>enc::v</c>, as every formatted value does.</summary>
+    public bool HasFormatMarker(ReadOnlySpan<char> value) => value.StartsWith(Marker, StringComparison.Ordinal);
 
     public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted)
     {
