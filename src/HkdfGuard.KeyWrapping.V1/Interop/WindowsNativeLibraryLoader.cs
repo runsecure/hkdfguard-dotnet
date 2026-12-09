@@ -41,7 +41,8 @@ namespace HkdfGuard.KeyWrapping.V1.Interop;
 /// refused only when Windows definitively reports a revocation (<see cref="WindowsRevocationPolicy"/>):
 /// a host that can't reach the revocation servers still loads the library.</item>
 /// </list>
-/// The library's own dependencies are then resolved from System32 only. After loading, the module
+/// The library's own dependencies are then resolved from System32 only
+/// (<see cref="LoadWithSystem32Dependencies"/>). After loading, the module
 /// Windows actually mapped must be the file that was verified (<see cref="VerifyLoadedModule"/>).
 /// Any failed check throws; there is deliberately no fallback to the default search and no
 /// override of the path.
@@ -156,9 +157,7 @@ internal static unsafe partial class WindowsNativeLibraryLoader
         // definitively revoked; unreachable revocation servers let the load continue.
         WindowsRevocationPolicy.Verify(path, WinTrust.CheckRevocation(path));
 
-        // Absolute path, so no probing for the library itself; its own imports (kernel32,
-        // advapi32, ncrypt) come from System32 only, never the application directory or PATH.
-        var handle = NativeLibrary.Load(path, typeof(WindowsNativeLibraryLoader).Assembly, DllImportSearchPath.System32);
+        var handle = LoadWithSystem32Dependencies(path);
         try
         {
             VerifyLoadedModule(path, ModuleFileName(handle, path));
@@ -170,6 +169,29 @@ internal static unsafe partial class WindowsNativeLibraryLoader
             throw;
         }
     }
+
+    private const uint LoadLibrarySearchSystem32 = 0x800; // LOAD_LIBRARY_SEARCH_SYSTEM32
+
+    /// <summary>
+    /// Maps <paramref name="path"/> - absolute, so there is no probing for the library itself - with
+    /// its own imports (kernel32, advapi32, ncrypt) resolved from System32 only, never its own
+    /// folder, the application directory, the current directory or PATH. LoadLibraryEx is called
+    /// directly: given an absolute path, NativeLibrary.Load drops DllImportSearchPath.System32 and
+    /// loads with LOAD_WITH_ALTERED_SEARCH_PATH, which searches all of those.
+    /// </summary>
+    /// <exception cref="DllNotFoundException">Windows could not load the file, or one of its imports from System32.</exception>
+    internal static IntPtr LoadWithSystem32Dependencies(string path)
+    {
+        var handle = LoadLibraryExW(path, IntPtr.Zero, LoadLibrarySearchSystem32);
+        if (handle == IntPtr.Zero)
+            throw new DllNotFoundException(
+                $"Windows could not load '{path}', or one of the System32 libraries it imports (error {Marshal.GetLastPInvokeError()}).");
+        return handle;
+    }
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial IntPtr LoadLibraryExW(string fileName, IntPtr file, uint flags);
 
     /// <summary>
     /// The oldest Windows native library release this package loads (major.minor.patch): 0.9.0,

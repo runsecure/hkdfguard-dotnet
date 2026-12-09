@@ -57,7 +57,9 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     private GrpcChannel? _channel;
 
     /// <param name="callInvoker">Makes every call to Secret Manager, e.g. over a channel the caller
-    /// manages. The writer adds its own interceptor (see ReceiveBufferScrubber). Only
+    /// manages. The writer adds its own interceptor (see ReceiveBufferScrubber), which can zero an
+    /// uncompressed response but not the pooled buffer a compressed one is read into: make the channel
+    /// with GrpcChannelOptions.CompressionProviders set to an empty list, as <see cref="Create"/> does. Only
     /// AccessSecretVersion is called.</param>
     /// <param name="projectId">The project whose secrets are read: its ID or number.</param>
     /// <param name="protector">Encrypts every value read. Owned by the caller: the writer never
@@ -97,10 +99,8 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
         IList<string> secretNames)
     {
         ArgumentNullException.ThrowIfNull(credential);
-        var channel = GrpcChannel.ForAddress($"https://{SecretManagerServiceClient.DefaultEndpoint}", new GrpcChannelOptions
-        {
-            Credentials = credential.CreateScoped(SecretManagerServiceClient.DefaultScopes).ToChannelCredentials(),
-        });
+        var channel = GrpcChannel.ForAddress($"https://{SecretManagerServiceClient.DefaultEndpoint}",
+            ReceiveBufferScrubber.ChannelOptions(credential.CreateScoped(SecretManagerServiceClient.DefaultScopes).ToChannelCredentials()));
         try
         {
             return new GoogleSecretManagerSecretPipelineWriter(channel.CreateCallInvoker(), projectId, protector, secretNames) { _channel = channel };

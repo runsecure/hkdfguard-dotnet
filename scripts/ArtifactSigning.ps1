@@ -12,9 +12,11 @@
     back. The private key never leaves Microsoft's HSMs, so there is no
     certificate file or thumbprint involved.
 
-    Ported unchanged in behavior from runsecure/hkdfguard-native-windows's
+    Ported from runsecure/hkdfguard-native-windows's
     scripts/ArtifactSigning.ps1, so both repositories sign the same way with
-    the same certificate profile. Only the default metadata location differs.
+    the same certificate profile. Two checks are added here: the plugin must
+    be validly signed by Microsoft before signtool loads it, and a signed
+    file passes verification only if the HkdfGuard publisher signed it.
 
     What the signing machine needs (see README.md, "Signing and releases"):
       - Windows SDK signtool.exe 10.0.22621 or newer (x64). The 20348 SDK's
@@ -39,6 +41,18 @@
 #>
 
 $script:ArtifactSigningTimestampUrl = "http://timestamp.acs.microsoft.com"
+
+# Who a signed file must be signed by: the same publisher, root and Artifact
+# Signing profile WindowsNativeLibraryLoader requires of the native
+# HkdfGuard.dll (ExpectedPublisher, ExpectedRootSha256, ExpectedProfileEku).
+# Only the root is pinned: Artifact Signing reissues the leaf every few days
+# and rotates its intermediates. These follow the certificate profile named in
+# build\signing\metadata.json; signing under another profile means changing
+# them too.
+$script:ArtifactSigningPublisher = "CN=Torin Blair, O=Torin Blair, L=Littleton, S=co, C=US"
+$script:ArtifactSigningRootSha256 = "5367F20C7ADE0E2BCA790915056D086B720C33C1FA2A2661ACF787E3292E1270"
+$script:ArtifactSigningProfileEku = "1.3.6.1.4.1.311.97.492781510.305179978.413069662.611988563"
+$script:ArtifactSigningCodeSigningEku = "1.3.6.1.5.5.7.3.3"
 
 # Newest x64 signtool.exe from Windows SDK 10.0.22621 or later.
 function Get-ArtifactSigningSignTool {
@@ -69,6 +83,12 @@ function Get-ArtifactSigningDlib {
     if (-not $Path) { $Path = Join-Path $env:LOCALAPPDATA "Microsoft\MicrosoftArtifactSigningClientTools\Azure.CodeSigning.Dlib.dll" }
     if (-not (Test-Path $Path)) {
         throw "Artifact Signing plugin not found at $Path. Install the client tools: winget install -e --id Microsoft.Azure.ArtifactSigningClientTools"
+    }
+    # signtool loads this file into its own process, holding the Azure sign-in,
+    # and the default location is writable by the user: it must be Microsoft's.
+    $signature = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $Path).Path
+    if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+        throw "The Artifact Signing plugin at $Path is not validly signed by Microsoft ($($signature.Status): $($signature.SignerCertificate.Subject)). Reinstall the client tools."
     }
     $bytes = [IO.File]::ReadAllBytes((Resolve-Path $Path).Path)
     $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
@@ -164,8 +184,54 @@ function Test-ArtifactSignature {
     return ($signature.Status -eq "Valid" -and $null -ne $signature.TimeStamperCertificate)
 }
 
-# Fails unless every file has a valid, timestamped signature, and reports
-# who signed each one.
+# Fails unless a signing certificate is the HkdfGuard publisher's: the
+# expected subject, issued for code signing under the expected Artifact
+# Signing profile, chaining to the expected root. Get-AuthenticodeSignature
+# has already checked the chain is trusted, but any trusted root could issue
+# that subject, so the chain is rebuilt offline from the certificates embedded
+# in the file to see which root it ends at. Expiry is ignored: the leaf lives
+# only days, and the signature's timestamp is what keeps it valid.
+function Assert-ArtifactSigningPublisher {
+    param([Parameter(Mandatory)][string]$File, [Parameter(Mandatory)] $Signature)
+    $leaf = $Signature.SignerCertificate
+    if ($leaf.Subject -cne $script:ArtifactSigningPublisher) {
+        throw "$File is signed by '$($leaf.Subject)', not the HkdfGuard publisher '$script:ArtifactSigningPublisher'."
+    }
+    $ekus = @($leaf.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId })
+    if ($ekus -cnotcontains $script:ArtifactSigningCodeSigningEku -or $ekus -cnotcontains $script:ArtifactSigningProfileEku) {
+        throw "$File is not signed for code signing under HkdfGuard's Artifact Signing profile (EKUs: $($ekus -join ', '))."
+    }
+    $embedded = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+    $embedded.Import($File)
+    $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+    try {
+        $policy = $chain.ChainPolicy
+        $policy.RevocationMode = "NoCheck"
+        $policy.VerificationFlags = "IgnoreNotTimeValid"
+        $policy.ExtraStore.AddRange($embedded)
+        if ($policy.PSObject.Properties["DisableCertificateDownloads"]) {
+            $policy.DisableCertificateDownloads = $true # not in Windows PowerShell's .NET Framework
+        }
+        if (-not $chain.Build($leaf)) {
+            throw "$File has no complete, trusted certificate chain ($(($chain.ChainStatus | ForEach-Object { $_.Status }) -join ', '))."
+        }
+        $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            $rootSha256 = [BitConverter]::ToString($sha256.ComputeHash($root.RawData)) -replace '-', ''
+        } finally {
+            $sha256.Dispose()
+        }
+        if ($rootSha256 -ne $script:ArtifactSigningRootSha256) {
+            throw "$File chains to '$($root.Subject)' (SHA-256 $rootSha256), not the Artifact Signing root HkdfGuard is signed under."
+        }
+    } finally {
+        $chain.Dispose()
+    }
+}
+
+# Fails unless every file has a valid, timestamped signature from the
+# HkdfGuard publisher, and reports who signed each one.
 function Assert-ArtifactSignature {
     param([Parameter(Mandatory)][string[]]$Files, [Parameter(Mandatory)] $Config)
     & $Config.SignTool verify /pa /tw $Files | Out-Null
@@ -178,6 +244,7 @@ function Assert-ArtifactSignature {
         if ($null -eq $signature.TimeStamperCertificate) {
             throw "$file is signed but not timestamped; it would stop validating when the 3-day certificate expires."
         }
+        Assert-ArtifactSigningPublisher -File $file -Signature $signature
         Write-Host ("[OK]   {0}: signed by {1}, timestamped" -f (Split-Path -Leaf $file),
             $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)) -ForegroundColor Green
     }

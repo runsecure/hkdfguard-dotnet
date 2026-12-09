@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Options and a loader for opening an X509Certificate2 and its private key from a Windows certificate store, a macOS keychain, an OpenSSL provider on Linux (tpm2 or pkcs11), or a password-protected PKCS#12 or PEM file whose password is read from an HkdfGuard protected cache.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Options.Certificate.Test" />
   </ItemGroup>

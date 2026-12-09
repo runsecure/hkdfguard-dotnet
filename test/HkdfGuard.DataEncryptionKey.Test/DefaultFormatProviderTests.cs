@@ -249,4 +249,28 @@ public class DefaultFormatProviderTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new DefaultFormatProvider(maxEncryptedLength));
     }
+    [Theory]
+    [InlineData("enc::v1::AAAA", true)]
+    [InlineData("enc::v1::not base64!", true)]
+    [InlineData("enc::v", true)]
+    [InlineData("enc::v1", true)]
+    [InlineData("enc::but not really", false)]
+    [InlineData("ENC::v1::AAAA", false)]
+    [InlineData(" enc::v1::AAAA", false)]
+    [InlineData("enc:", false)]
+    [InlineData("db.internal", false)]
+    [InlineData("", false)]
+    public void HasFormatMarker_IsTrueForAnythingThatStartsAsAFormattedValueDoes(string value, bool expected)
+    {
+        Assert.Equal(expected, _provider.HasFormatMarker(value));
+    }
+
+    [Fact]
+    public void HasFormatMarker_IsTrueForEverythingFormatWrites_AndForItCutShort()
+    {
+        var formatted = _provider.Format(new KeyTrackingValue { KeyVersion = -7, Value = new byte[40] });
+
+        Assert.True(_provider.HasFormatMarker(formatted));
+        Assert.True(_provider.HasFormatMarker(formatted.AsSpan(0, formatted.Length / 2)));
+    }
 }

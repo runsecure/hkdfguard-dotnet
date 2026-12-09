@@ -184,7 +184,7 @@ public class GeneratedApiTests
 
         var secrets = files["SecretsApi.g.cs"];
         Assert.Contains("public Task<VaultResponse<Schema.AReadResponse>?> AReadAsync(string name, int version, bool optionsParameter, long @class, VaultRequestOptions? options = null, CancellationToken cancellationToken = default)", secrets);
-        Assert.Contains("var requestPath = \"/v1/a/\" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, \"a\")) + \"/item/\" + VaultClient.EscapePathSegment(name);", secrets);
+        Assert.Contains("var requestPath = \"/v1/a/\" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, \"a\")) + \"/item/\" + VaultClient.EscapeNameSegment(name);", secrets);
         Assert.Contains("query.Add(new(\"list\", \"true\"));", secrets);
         Assert.Contains("query.Add(new(\"options\", VaultClient.FormatQueryValue(optionsParameter)));", secrets);
         Assert.Contains("<summary>Reads &amp; returns.</summary>", secrets);

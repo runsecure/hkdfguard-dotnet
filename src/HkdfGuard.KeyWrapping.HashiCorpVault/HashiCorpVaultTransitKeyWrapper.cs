@@ -116,6 +116,7 @@ public sealed class HashiCorpVaultTransitKeyWrapper : IKeyWrapper, IDisposable
     /// (<see cref="KeyFileTrust.AdministratorsOnly"/>).</param>
     /// <param name="options">The transit engine called and how to reach it; null for the engine at
     /// "transit".</param>
+    /// <param name="logger">Warned when the options turn TLS certificate verification off; optional.</param>
     /// <exception cref="ArgumentNullException">address, keyName or tokenSource is null</exception>
     /// <exception cref="ArgumentException">address isn't https (or http on loopback), or holds
     /// credentials, a query or a fragment; keyName isn't a key name; the context is over
@@ -125,7 +126,8 @@ public sealed class HashiCorpVaultTransitKeyWrapper : IKeyWrapper, IDisposable
     /// <exception cref="ArgumentOutOfRangeException">The timeout isn't positive, or the retry count
     /// or delay is out of range</exception>
     public HashiCorpVaultTransitKeyWrapper(Uri address, string keyName, IVaultTokenSource tokenSource,
-        string? context = null, KeyFileTrust? keyFileTrust = null, HashiCorpVaultTransitKeyWrapperOptions? options = null)
+        string? context = null, KeyFileTrust? keyFileTrust = null, HashiCorpVaultTransitKeyWrapperOptions? options = null,
+        Microsoft.Extensions.Logging.ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(keyName);
         ArgumentNullException.ThrowIfNull(tokenSource);
@@ -160,7 +162,7 @@ public sealed class HashiCorpVaultTransitKeyWrapper : IKeyWrapper, IDisposable
 
         // Follows no redirects: one would carry X-Vault-Token wherever it points. Each attempt's own
         // timeout covers the token as well as the request.
-        _http = VaultHttp.CreateHttpClient(apiBase, options.HttpMessageHandler, options.Tls);
+        _http = VaultHttp.CreateHttpClient(apiBase, options.HttpMessageHandler, options.Tls, logger);
     }
 
     /// <summary>Releases the wrapper's connections, and its HTTP handler unless the caller supplied it.</summary>

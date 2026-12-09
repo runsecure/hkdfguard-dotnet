@@ -356,7 +356,7 @@ public sealed partial class SecretsApi
     public Task<VaultResponse<Dictionary<string, JsonElement>>?> TransitBackUpKeyAsync(string name, VaultRequestOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(name);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/backup/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/backup/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -373,7 +373,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(source);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/byok-export/" + VaultClient.EscapePathSegment(destination) + "/" + VaultClient.EscapePathSegment(source);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/byok-export/" + VaultClient.EscapeNameSegment(destination) + "/" + VaultClient.EscapeNameSegment(source);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -392,7 +392,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(version);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/byok-export/" + VaultClient.EscapePathSegment(destination) + "/" + VaultClient.EscapePathSegment(source) + "/" + VaultClient.EscapePathSegment(version);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/byok-export/" + VaultClient.EscapeNameSegment(destination) + "/" + VaultClient.EscapeNameSegment(source) + "/" + VaultClient.EscapeNameSegment(version);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -467,7 +467,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(plaintext);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/datakey/" + VaultClient.EscapePathSegment(plaintext) + "/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/datakey/" + VaultClient.EscapeNameSegment(plaintext) + "/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -484,7 +484,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/decrypt/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/decrypt/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -501,7 +501,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/encrypt/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/encrypt/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -518,7 +518,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(type);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/export/" + VaultClient.EscapePathSegment(type) + "/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/export/" + VaultClient.EscapeNameSegment(type) + "/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -537,7 +537,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(type);
         ArgumentNullException.ThrowIfNull(version);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/export/" + VaultClient.EscapePathSegment(type) + "/" + VaultClient.EscapePathSegment(name) + "/" + VaultClient.EscapePathSegment(version);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/export/" + VaultClient.EscapeNameSegment(type) + "/" + VaultClient.EscapeNameSegment(name) + "/" + VaultClient.EscapeNameSegment(version);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -569,7 +569,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(urlalgorithm);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/hash/" + VaultClient.EscapePathSegment(urlalgorithm);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/hash/" + VaultClient.EscapeNameSegment(urlalgorithm);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -586,7 +586,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/hmac/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/hmac/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -605,7 +605,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(urlalgorithm);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/hmac/" + VaultClient.EscapePathSegment(name) + "/" + VaultClient.EscapePathSegment(urlalgorithm);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/hmac/" + VaultClient.EscapeNameSegment(name) + "/" + VaultClient.EscapeNameSegment(urlalgorithm);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -634,7 +634,7 @@ public sealed partial class SecretsApi
     public Task<VaultResponse<Dictionary<string, JsonElement>>?> TransitReadKeyAsync(string name, VaultRequestOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(name);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -651,7 +651,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -666,7 +666,7 @@ public sealed partial class SecretsApi
     public Task<VaultResponse<Dictionary<string, JsonElement>>?> TransitDeleteKeyAsync(string name, VaultRequestOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(name);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Delete, requestPath, null, query, options, cancellationToken);
     }
@@ -683,7 +683,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/config";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/config";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -700,7 +700,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/csr";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/csr";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -717,7 +717,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/import";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/import";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -734,7 +734,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/import_version";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/import_version";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -751,7 +751,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/rotate";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/rotate";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -768,7 +768,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/set-certificate";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/set-certificate";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -785,7 +785,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapePathSegment(name) + "/trim";
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/keys/" + VaultClient.EscapeNameSegment(name) + "/trim";
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -817,7 +817,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/random/" + VaultClient.EscapePathSegment(source);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/random/" + VaultClient.EscapeNameSegment(source);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -836,7 +836,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(urlbytes);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/random/" + VaultClient.EscapePathSegment(source) + "/" + VaultClient.EscapePathSegment(urlbytes);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/random/" + VaultClient.EscapeNameSegment(source) + "/" + VaultClient.EscapeNameSegment(urlbytes);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -853,7 +853,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(urlbytes);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/random/" + VaultClient.EscapePathSegment(urlbytes);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/random/" + VaultClient.EscapeNameSegment(urlbytes);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -885,7 +885,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/restore/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/restore/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -902,7 +902,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/rewrap/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/rewrap/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -919,7 +919,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/sign/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/sign/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -938,7 +938,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(urlalgorithm);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/sign/" + VaultClient.EscapePathSegment(name) + "/" + VaultClient.EscapePathSegment(urlalgorithm);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/sign/" + VaultClient.EscapeNameSegment(name) + "/" + VaultClient.EscapeNameSegment(urlalgorithm);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -955,7 +955,7 @@ public sealed partial class SecretsApi
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/verify/" + VaultClient.EscapePathSegment(name);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/verify/" + VaultClient.EscapeNameSegment(name);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -974,7 +974,7 @@ public sealed partial class SecretsApi
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(urlalgorithm);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/verify/" + VaultClient.EscapePathSegment(name) + "/" + VaultClient.EscapePathSegment(urlalgorithm);
+        var requestPath = "/v1/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "transit")) + "/verify/" + VaultClient.EscapeNameSegment(name) + "/" + VaultClient.EscapeNameSegment(urlalgorithm);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }

@@ -288,17 +288,26 @@ public sealed class CertificateOptionsLoader
     // a key like a PKCS#12 one's through an export, pinned and zeroed at once, and an import.
     private static X509Certificate2 Reimported(X509Certificate2 certificate)
     {
+        // The export is the private key, unencrypted, in an array the runtime allocated: zeroed on
+        // every path out, the one where the pinned copy can't be allocated included.
         var exported = certificate.Export(X509ContentType.Pkcs12);
-        var pinned = ArrayUtility.AllocatePinned<byte>(exported.Length);
         try
         {
-            exported.CopyTo(pinned, 0);
-            ArrayUtility.ZeroMemory(exported);
-            return X509CertificateLoader.LoadPkcs12(pinned, password: null, KeyStorage);
+            var pinned = ArrayUtility.AllocatePinned<byte>(exported.Length);
+            try
+            {
+                exported.CopyTo(pinned, 0);
+                ArrayUtility.ZeroMemory(exported);
+                return X509CertificateLoader.LoadPkcs12(pinned, password: null, KeyStorage);
+            }
+            finally
+            {
+                ArrayUtility.ZeroMemory(pinned);
+            }
         }
         finally
         {
-            ArrayUtility.ZeroMemory(pinned);
+            ArrayUtility.ZeroMemory(exported);
         }
     }
 

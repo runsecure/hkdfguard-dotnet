@@ -118,43 +118,114 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     internal async Task<bool> RotateEphemeralKeyAsync(Func<CancellationToken, ValueTask<IDataEncryptionKey>> createKey,
         ILogger? logger, CancellationToken cancellationToken)
     {
-        using var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.KeyRingRotateEphemeral);
-
-        var current = CurrentVersion;
-        if (current == int.MaxValue)
-        {
-            var exhausted = new InvalidOperationException(
-                $"Version {int.MaxValue} is current, so there is no higher version to rotate to; the current key stays in use.");
-            ComponentTelemetry.RecordException(activity, exhausted);
-            logger?.EphemeralKeyRotationFailed(current, exhausted);
-            return false;
-        }
-
-        IDataEncryptionKey? key = null;
+        // The application's telemetry listeners and logger are run quietly throughout: an exception
+        // from one must never end the rotation loop, nor decide what happens to a key.
+        var activity = StartActivityQuietly(ActivityNames.DataProtection.KeyRingRotateEphemeral);
         try
         {
-            key = await createKey(cancellationToken).ConfigureAwait(false);
-            Add(current + 1, key);
+            var current = CurrentVersion;
+            if (current == int.MaxValue)
+            {
+                var exhausted = new InvalidOperationException(
+                    $"Version {int.MaxValue} is current, so there is no higher version to rotate to; the current key stays in use.");
+                Quietly(() => ComponentTelemetry.RecordException(activity, exhausted));
+                Quietly(() => logger?.EphemeralKeyRotationFailed(current, exhausted));
+                return false;
+            }
+
+            IDataEncryptionKey? key = null;
+            try
+            {
+                key = await createKey(cancellationToken).ConfigureAwait(false);
+                Add(current + 1, key);
+            }
+            catch (Exception ex)
+            {
+                // Not added, so not owned by the ring: release its revealed key here, on every path.
+                // A failure to release it is reported with the rotation's own, and no more stops
+                // the loop than that does.
+                var failure = ex;
+                try
+                {
+                    if (key is IAsyncDisposable asyncDisposable)
+                        await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception disposeFailure)
+                {
+                    failure = new AggregateException(ex, disposeFailure);
+                }
+
+                if (cancellationToken.IsCancellationRequested)
+                    throw;
+
+                Quietly(() => ComponentTelemetry.RecordException(activity, failure));
+                Quietly(() => logger?.EphemeralKeyRotationFailed(current, failure));
+                return false;
+            }
+
+            // Added: the ring owns the key and it is current. Nothing below may release it - only
+            // creating and adding it are inside the try above, so a logger that throws here can't
+            // dispose the key every Encrypt now uses.
             _ephemeralVersions.Add(current + 1);
-            activity?.SetTag(AttributeNames.KeyVersion, current + 1);
-            logger?.EphemeralKeyRotated(current + 1);
+            Quietly(() => activity?.SetTag(AttributeNames.KeyVersion, current + 1));
+            Quietly(() => logger?.EphemeralKeyRotated(current + 1));
+
+            await RetireSupersededEphemeralKeysAsync(Stopwatch.GetTimestamp(), logger, cancellationToken).ConfigureAwait(false);
+            return true;
         }
-        catch (Exception ex)
+        finally
         {
-            // Not added, so not owned by the ring: release its revealed key here, on every path.
-            if (key is IAsyncDisposable asyncDisposable)
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-
-            if (cancellationToken.IsCancellationRequested)
-                throw;
-
-            ComponentTelemetry.RecordException(activity, ex);
-            logger?.EphemeralKeyRotationFailed(current, ex);
-            return false;
+            StopActivityQuietly(activity);
         }
+    }
 
-        await RetireSupersededEphemeralKeysAsync(Stopwatch.GetTimestamp(), logger, cancellationToken).ConfigureAwait(false);
-        return true;
+    // Stops an activity StartActivityQuietly started. If a telemetry listener throws from it,
+    // Activity.Current is moved on as stopping would have: the listeners run first, so the stopped
+    // activity would otherwise stay current and parent whatever starts next.
+    private static void StopActivityQuietly(Activity? activity)
+    {
+        if (activity is null)
+            return;
+
+        try
+        {
+            activity.Dispose();
+        }
+        catch
+        {
+            Activity.Current = activity.Parent;
+        }
+    }
+
+    // Runs code the application supplies (its logger, telemetry) so that an exception from it can
+    // never stop the rotation loop or decide what happens to a key.
+    private static void Quietly(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch
+        {
+            // Deliberately ignored: see above.
+        }
+    }
+
+    // Starts an activity, or returns null - as when nothing is listening - if a telemetry listener
+    // throws from it. Activity.Current is put back in that case: the activity that failed to start
+    // had already made itself current, and would otherwise parent everything started after it.
+    private static Activity? StartActivityQuietly(string name)
+    {
+        var current = Activity.Current;
+        try
+        {
+            return HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(name);
+        }
+        catch
+        {
+            Activity.Current = current;
+            return null;
+        }
     }
 
     /// <summary>
@@ -194,14 +265,15 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
                     await asyncDisposable.DisposeAsync().ConfigureAwait(false);
                 else
                     (key as IDisposable)?.Dispose();
-
-                logger?.EphemeralKeyRetired(version);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 // Already out of the ring; a failure to release it must not stop the rotation loop.
-                logger?.EphemeralKeyRetirementFailed(version, ex);
+                Quietly(() => logger?.EphemeralKeyRetirementFailed(version, ex));
+                continue;
             }
+
+            Quietly(() => logger?.EphemeralKeyRetired(version));
         }
     }
 
@@ -242,31 +314,40 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     /// <exception cref="ObjectDisposedException">The ring has been disposed</exception>
     public void Add(int version, IDataEncryptionKey key)
     {
-        using var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.KeyRingAdd);
-
-        _addGate.Wait();
+        // Telemetry runs the application's listeners, so it is run quietly. Add throwing means the
+        // caller still owns the key and will dispose it; an exception from a listener after the key
+        // was registered would have it dispose a key the ring holds - and may be encrypting with.
+        var activity = StartActivityQuietly(ActivityNames.DataProtection.KeyRingAdd);
         try
         {
-            if (!_keysByVersion.TryAdd(version, key))
-                throw new ArgumentException($"A key for version {version} is already registered.", nameof(version));
+            _addGate.Wait();
+            try
+            {
+                if (!_keysByVersion.TryAdd(version, key))
+                    throw new ArgumentException($"A key for version {version} is already registered.", nameof(version));
 
-            var current = Volatile.Read(ref _currentVersion);
-            var becameCurrent = current == NoCurrentVersion || version > current;
-            if (becameCurrent)
-                Volatile.Write(ref _currentVersion, version);
+                var current = Volatile.Read(ref _currentVersion);
+                var becameCurrent = current == NoCurrentVersion || version > current;
+                if (becameCurrent)
+                    Volatile.Write(ref _currentVersion, version);
 
-            if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
-                HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyRingAdd,
-                    (AttributeNames.KeyVersion, version), (AttributeNames.KeyRingBecameCurrent, becameCurrent));
-        }
-        catch (Exception ex)
-        {
-            ComponentTelemetry.RecordException(activity, ex);
-            throw;
+                if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
+                    Quietly(() => HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyRingAdd,
+                        (AttributeNames.KeyVersion, version), (AttributeNames.KeyRingBecameCurrent, becameCurrent)));
+            }
+            catch (Exception ex)
+            {
+                Quietly(() => ComponentTelemetry.RecordException(activity, ex));
+                throw;
+            }
+            finally
+            {
+                _addGate.Release();
+            }
         }
         finally
         {
-            _addGate.Release();
+            StopActivityQuietly(activity);
         }
     }
 
@@ -347,6 +428,13 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     }
 
     /// <summary>
+    /// Whether value is marked as a protected value in this ring's format
+    /// (<see cref="IEncryptedFormatProvider.HasFormatMarker"/>), whether or not it parses or decrypts:
+    /// what tells a damaged protected value from a plain one.
+    /// </summary>
+    public bool HasFormatMarker(ReadOnlySpan<char> value) => formatProvider.HasFormatMarker(value);
+
+    /// <summary>
     /// Disposes every registered key - awaiting IAsyncDisposable ones, so each provider's
     /// background refresh is stopped without blocking a thread. Safe to call more than once; keys
     /// stay registered, so a later operation fails with the key's own ObjectDisposedException.
@@ -358,14 +446,24 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
 
         await StopEphemeralKeyRotationAsync().ConfigureAwait(false);
         await _addGate.WaitAsync().ConfigureAwait(false);
+        List<Exception>? failures = null;
         try
         {
+            // Every key, whatever an earlier one's disposal throws: each holds a revealed DEK, and
+            // this is the only chance to zero it - a second Dispose does nothing.
             foreach (var key in _keysByVersion.Values)
             {
-                if (key is IAsyncDisposable asyncDisposable)
-                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-                else
-                    (key as IDisposable)?.Dispose();
+                try
+                {
+                    if (key is IAsyncDisposable asyncDisposable)
+                        await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                    else
+                        (key as IDisposable)?.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    (failures ??= []).Add(ex);
+                }
             }
         }
         finally
@@ -373,6 +471,20 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
             _addGate.Release();
             _addGate.Dispose();
         }
+
+        ThrowIfAny(failures);
+    }
+
+    // Rethrows what disposing the keys threw, once all of them have been disposed: the exception
+    // itself if there was one, or all of them together.
+    private static void ThrowIfAny(List<Exception>? failures)
+    {
+        if (failures is null)
+            return;
+        if (failures.Count == 1)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+
+        throw new AggregateException("More than one key failed to dispose; every key was still disposed.", failures);
     }
 
     /// <summary>
@@ -386,15 +498,28 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
 
         StopEphemeralKeyRotationAsync().AsTask().GetAwaiter().GetResult();
         _addGate.Wait();
+        List<Exception>? failures = null;
         try
         {
+            // Every key, whatever an earlier one's disposal throws: see DisposeAsync.
             foreach (var key in _keysByVersion.Values)
-                (key as IDisposable)?.Dispose();
+            {
+                try
+                {
+                    (key as IDisposable)?.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    (failures ??= []).Add(ex);
+                }
+            }
         }
         finally
         {
             _addGate.Release();
             _addGate.Dispose();
         }
+
+        ThrowIfAny(failures);
     }
 }

@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HkdfGuard key wrapper over Azure Key Vault. An RSA key wraps each data encryption key (RSA-OAEP-256) and a separate EC P-256 key signs it (ES256); the signature is verified before every unwrap.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.KeyWrapping.AzureKeyVault.Test" />
   </ItemGroup>

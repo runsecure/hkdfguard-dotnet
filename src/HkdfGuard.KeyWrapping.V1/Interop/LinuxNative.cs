@@ -14,8 +14,11 @@ namespace HkdfGuard.KeyWrapping.V1.Interop;
 /// cannot substitute it. Each import carries DefaultDllImportSearchPaths without AssemblyDirectory: the
 /// runtime's default would first try libc.so.6 beside this assembly by absolute path, which
 /// bypasses that match, so a copy planted in the application folder could answer every check.
-/// Without AssemblyDirectory the runtime calls dlopen with the bare name; the other flags in the
-/// value have no meaning on Linux.
+/// Without AssemblyDirectory the runtime skips that; the other flags in the value have no meaning
+/// on Linux. It would still try each of the host's native search directories first - the
+/// application folder, for a self-contained application - so once NativeLibraryResolver is
+/// registered, as it is before the loader runs, it answers for libc.so.6 itself with a bare dlopen
+/// of the name (NativeLibraryResolver.SystemLibraryPath).
 /// </summary>
 [SupportedOSPlatform("linux")]
 [ExcludeFromCodeCoverage(Justification = "Thin P/Invoke bindings to glibc; the policy they feed is covered by LinuxNativeLibraryLoaderTests on every platform, and these run against the real filesystem in its Linux-only tests.")]

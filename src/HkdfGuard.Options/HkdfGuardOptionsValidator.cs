@@ -16,6 +16,17 @@ namespace HkdfGuard.Options;
 /// </summary>
 public sealed class HkdfGuardOptionsValidator : IValidateOptions<HkdfGuardOptions>
 {
+    // Settings that contradict each other. ApplyTo refuses these too: applied one after the other,
+    // the later would silently win.
+    internal static IEnumerable<string> Conflicts(HkdfGuardOptions options)
+    {
+        if (options.DisableEphemeralKeyRotation && options.EphemeralKeyRotationHours is not null)
+            yield return "DisableEphemeralKeyRotation and EphemeralKeyRotationHours can't both be set: one turns rotation off, the other schedules it.";
+
+        if (options.FailOpenOnRefreshFailure && options.MaxRefreshFailures is not null)
+            yield return "FailOpenOnRefreshFailure and MaxRefreshFailures can't both be set: one fails open, the other fails closed.";
+    }
+
     public ValidateOptionsResult Validate(string? name, HkdfGuardOptions options)
     {
         var failures = new List<string>();
@@ -38,11 +49,7 @@ public sealed class HkdfGuardOptionsValidator : IValidateOptions<HkdfGuardOption
         if (options.KeyFileMaxAgeDays is < KeyRingBuilder.MinKeyFileMaxAgeDays or > KeyRingBuilder.MaxKeyFileMaxAgeDays)
             failures.Add($"KeyFileMaxAgeDays must be between {KeyRingBuilder.MinKeyFileMaxAgeDays} and {KeyRingBuilder.MaxKeyFileMaxAgeDays}.");
 
-        if (options.DisableEphemeralKeyRotation && options.EphemeralKeyRotationHours is not null)
-            failures.Add("DisableEphemeralKeyRotation and EphemeralKeyRotationHours can't both be set: one turns rotation off, the other schedules it.");
-
-        if (options.FailOpenOnRefreshFailure && options.MaxRefreshFailures is not null)
-            failures.Add("FailOpenOnRefreshFailure and MaxRefreshFailures can't both be set: one fails open, the other fails closed.");
+        failures.AddRange(Conflicts(options));
 
         if (options.KeyFiles.Count == 0 && options.EphemeralKeys.Count == 0)
             failures.Add("At least one key file or ephemeral key is required.");

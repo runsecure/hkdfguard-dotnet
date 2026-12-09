@@ -79,6 +79,38 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     }
 
     [Fact]
+    public async Task AFileNameOfTheLongestLengthAllowed_IsWritten()
+    {
+        // 255 characters passes validation, so it has to be writable: a temporary name built from it
+        // would be too long, and the run would fail partway through its files.
+        var name = new string('a', 255);
+        SetText(name, "s3cret");
+        using var writer = CreateWriter(name);
+        await writer.PullSecretsAsync();
+
+        writer.WriteProtectedSecretFiles(Folder);
+
+        Assert.Equal([name], Directory.GetFiles(Folder).Select(Path.GetFileName));
+        Assert.Equal("s3cret", Decrypt(await File.ReadAllTextAsync(Path.Join(Folder, name)), name));
+    }
+
+    [Fact]
+    public void ATemporaryFile_IsHidden_AndNamedApartFromTheFileItReplaces()
+    {
+        Directory.CreateDirectory(Folder);
+        var path = Path.Join(Folder, "api-key");
+        string[] during = [];
+
+        SecretPipelineWriter.ReplaceFile(path, _ => during = [.. Directory.GetFiles(Folder).Select(Path.GetFileName)!]);
+
+        var temporary = Assert.Single(during);
+        Assert.StartsWith(".", temporary);
+        Assert.EndsWith(".tmp", temporary);
+        Assert.DoesNotContain("api-key", temporary);
+        Assert.Equal(["api-key"], Directory.GetFiles(Folder).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public void AWriteThatFails_LeavesTheOldFileIntact_AndRemovesItsTemporaryFile()
     {
         Directory.CreateDirectory(Folder);

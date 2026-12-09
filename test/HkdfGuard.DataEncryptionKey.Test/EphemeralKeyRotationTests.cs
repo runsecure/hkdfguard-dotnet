@@ -466,7 +466,154 @@ public class EphemeralKeyRotationTests
         Assert.Equal(42, rotation.GetTagItem(HkdfGuard.Diagnostics.AttributeNames.KeyVersion));
     }
 
+    // --- A logger or telemetry listener that throws ---------------------------------------------
+
+    [Fact]
+    public async Task Rotate_WhenTheLoggerThrows_KeepsTheKeyItAdded_WhichIsNowCurrent()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(1, new TrackingKey());
+        var made = new TrackingKey();
+
+        var rotated = await ring.RotateEphemeralKeyAsync(_ => ValueTask.FromResult<IDataEncryptionKey>(made), new ThrowingLogger(), CancellationToken.None);
+
+        Assert.True(rotated);
+        Assert.Equal(2, ring.CurrentVersion);
+        Assert.Same(made, ring.Get(2));
+        Assert.False(made.Disposed); // every Encrypt uses it now: a logger must not be able to dispose it
+    }
+
+    [Fact]
+    public async Task Rotate_WhenItFails_AndTheLoggerThrowsToo_StillOnlyReportsFailure()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(1, new TrackingKey());
+
+        var rotated = await ring.RotateEphemeralKeyAsync(_ => throw new CryptographicException("KEK unavailable"), new ThrowingLogger(), CancellationToken.None);
+
+        Assert.False(rotated);
+        Assert.Equal(1, ring.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task Rotate_AtVersionIntMaxValue_WhenTheLoggerThrows_StillOnlyRefuses()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(int.MaxValue, new TrackingKey());
+
+        Assert.False(await ring.RotateEphemeralKeyAsync(_ => ValueTask.FromResult<IDataEncryptionKey>(new TrackingKey()), new ThrowingLogger(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Rotate_WhenTheNextVersionIsTaken_AndDisposingTheKeyItMadeThrows_ReportsBoth_WithoutThrowing()
+    {
+        var logger = new RecordingLogger<KeyRing>();
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(1, new TrackingKey());
+        var made = new TrackingKey { ThrowOnDispose = true };
+
+        var rotated = await ring.RotateEphemeralKeyAsync(_ =>
+        {
+            ring.Add(2, new TrackingKey()); // someone else takes version 2 first
+            return ValueTask.FromResult<IDataEncryptionKey>(made);
+        }, logger, CancellationToken.None);
+
+        Assert.False(rotated);
+        Assert.True(made.Disposed);
+        var both = Assert.IsType<AggregateException>(Assert.Single(logger.Entries).Exception);
+        Assert.Equal(2, both.InnerExceptions.Count);
+        Assert.Contains(both.InnerExceptions, e => e.Message == "dispose failed");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retire_WhenTheLoggerThrows_StillRetiresEveryKeyDue(bool disposeThrows)
+    {
+        var logger = new ThrowingLogger();
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        var first = new TrackingKey { ThrowOnDispose = disposeThrows };
+        var second = new TrackingKey();
+        ring.Add(1, first);
+        ring.Add(2, second);
+        ring.ConfigureEphemeralKeyRetention(TimeSpan.FromMinutes(1), [1, 2]);
+        Assert.True(await ring.RotateEphemeralKeyAsync(_ => ValueTask.FromResult<IDataEncryptionKey>(new TrackingKey()), logger, CancellationToken.None));
+
+        await ring.RetireSupersededEphemeralKeysAsync(Timestamp(TimeSpan.FromMinutes(2)), logger, CancellationToken.None);
+
+        Assert.True(first.Disposed);
+        Assert.True(second.Disposed);
+        Assert.False(ring.TryGet(1, out _));
+        Assert.False(ring.TryGet(2, out _));
+        Assert.Equal(3, ring.CurrentVersion);
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("stop")]
+    public async Task Rotate_WhenATelemetryListenerThrows_StillRotates(string throwIn)
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "HkdfGuard.DataEncryptionKey",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStarted = _ =>
+            {
+                if (throwIn == "start")
+                    throw new InvalidOperationException("telemetry exporter is down");
+            },
+            ActivityStopped = _ =>
+            {
+                if (throwIn == "stop")
+                    throw new InvalidOperationException("telemetry exporter is down");
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(1, new TrackingKey());
+        var before = Activity.Current;
+
+        Assert.True(await ring.RotateEphemeralKeyAsync(_ => ValueTask.FromResult<IDataEncryptionKey>(new TrackingKey()), null, CancellationToken.None));
+        Assert.True(await ring.RotateEphemeralKeyAsync(_ => ValueTask.FromResult<IDataEncryptionKey>(new TrackingKey()), null, CancellationToken.None));
+
+        Assert.Equal(3, ring.CurrentVersion);
+        Assert.Same(before, Activity.Current); // an activity that failed to start is not left current
+    }
+
+    [Fact]
+    public async Task ScheduledRotation_WithALoggerThatThrows_KeepsRotating_AndDisposeStillZeroesEveryKey()
+    {
+        var ring = new KeyRing(new DefaultFormatProvider());
+        var first = new TrackingKey();
+        ring.Add(1, first);
+        var made = new List<TrackingKey>();
+        ring.StartEphemeralKeyRotation(Fast, _ =>
+        {
+            var key = new TrackingKey();
+            lock (made)
+                made.Add(key);
+            return ValueTask.FromResult<IDataEncryptionKey>(key);
+        }, new ThrowingLogger());
+
+        await Task.Delay(Fast * 6);
+        Assert.True(ring.CurrentVersion >= 3, $"current version is {ring.CurrentVersion}: the rotation loop stopped");
+
+        await ring.DisposeAsync();
+
+        Assert.True(first.Disposed);
+        lock (made)
+            Assert.All(made, key => Assert.True(key.Disposed));
+    }
+
     // --- Helpers -------------------------------------------------------------------------------
+
+    private sealed class ThrowingLogger : ILogger<KeyRing>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => throw new InvalidOperationException("logging sink is down");
+    }
 
     private sealed class TrackingKey : IDataEncryptionKey, IAsyncDisposable
     {

@@ -176,4 +176,52 @@ public class HkdfGuardOptionsExtensionsTests
             File.Delete(path);
         }
     }
+    [Fact]
+    public void ApplyTo_FailOpenWithAFailureLimit_IsRefused_RatherThanFailingOpen()
+    {
+        var builder = new KeyRingBuilder();
+        var options = new HkdfGuardOptions { FailOpenOnRefreshFailure = true, MaxRefreshFailures = 3 };
+
+        var ex = Assert.Throws<ArgumentException>(() => options.ApplyTo(builder));
+
+        Assert.Equal("options", ex.ParamName);
+        Assert.Contains("FailOpenOnRefreshFailure and MaxRefreshFailures", ex.Message);
+        // Refused before anything was applied: the builder still fails closed.
+        Assert.Equal(KeyRingBuilder.DefaultMaxRefreshFailures, builder.MaxRefreshFailures);
+    }
+
+    [Fact]
+    public void ApplyTo_RotationBothDisabledAndScheduled_IsRefused()
+    {
+        var options = new HkdfGuardOptions { DisableEphemeralKeyRotation = true, EphemeralKeyRotationHours = 6 };
+
+        var ex = Assert.Throws<ArgumentException>(() => options.ApplyTo(new KeyRingBuilder()));
+
+        Assert.Equal("options", ex.ParamName);
+        Assert.Contains("DisableEphemeralKeyRotation and EphemeralKeyRotationHours", ex.Message);
+    }
+
+    [Fact]
+    public void ApplyTo_RefusesWhatTheValidatorCallsAConflict_WordForWord()
+    {
+        var options = new HkdfGuardOptions
+        {
+            ServiceName = "svc",
+            EphemeralKeys = [1],
+            FailOpenOnRefreshFailure = true,
+            MaxRefreshFailures = 3,
+        };
+
+        var validation = new HkdfGuardOptionsValidator().Validate(null, options);
+        var ex = Assert.Throws<ArgumentException>(() => options.ApplyTo(new KeyRingBuilder()));
+
+        Assert.StartsWith(Assert.Single(validation.Failures!), ex.Message);
+    }
+
+    [Fact]
+    public void ApplyTo_WithANullOptionsOrBuilder_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => ((HkdfGuardOptions)null!).ApplyTo(new KeyRingBuilder()));
+        Assert.Throws<ArgumentNullException>(() => new HkdfGuardOptions().ApplyTo(null!));
+    }
 }

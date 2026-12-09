@@ -548,13 +548,14 @@ public class WindowsNativeLibraryLoaderTests
     }
 
     [InstalledWindowsLibraryFact]
-    public void Resolver_MapsTheWindowsLibraryToTheVerifiedInstall_AndLeavesEverythingElseToTheDefault()
+    public void Resolver_MapsTheWindowsLibraryToTheVerifiedInstall_SystemImportsToTheSystemDirectory_AndLeavesTheRestToTheDefault()
     {
         var assembly = typeof(NativeLibraryResolver).Assembly;
 
         Assert.Equal(WindowsNativeLibraryLoader.Load(),
             NativeLibraryResolver.Resolve(WindowsHkdfGuardKmsLibrary.LibraryName, assembly, null));
-        Assert.Equal(IntPtr.Zero, NativeLibraryResolver.Resolve("wintrust.dll", assembly, null));
+        Assert.NotEqual(IntPtr.Zero, NativeLibraryResolver.Resolve("wintrust.dll", assembly, null));
+        Assert.Equal(IntPtr.Zero, NativeLibraryResolver.Resolve("not a library", assembly, null));
     }
 
     [InstalledWindowsLibraryFact]
@@ -591,5 +592,65 @@ public class WindowsNativeLibraryLoaderTests
         foreach (var (who, rights) in allows)
             security.AddAccessRule(new FileSystemAccessRule(who, rights, AccessControlType.Allow));
         return security;
+    }
+
+    [WindowsFact]
+    public void LoadWithSystem32Dependencies_WhenWindowsCannotLoadTheFile_ThrowsWithTheError()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), $"hkdfguard-missing-{Guid.NewGuid():N}.dll");
+
+        var ex = Assert.Throws<DllNotFoundException>(() => WindowsNativeLibraryLoader.LoadWithSystem32Dependencies(missing));
+
+        Assert.Contains(missing, ex.Message);
+        Assert.Contains("error 126", ex.Message); // ERROR_MOD_NOT_FOUND
+    }
+
+    [WindowsFact]
+    public void LoadWithSystem32Dependencies_ResolvesALibrarysImports_FromSystem32Only()
+    {
+        // A copy of a system DLL outside System32, with a decoy of one of its imports beside it:
+        // loaded with the altered search path NativeLibrary.Load uses for an absolute path, the
+        // decoy - not a DLL at all - is tried first and the load fails, unless the process happens
+        // to have the real import loaded already (wtsapi32's SspiCli and crypt32 often aren't).
+        var folder = Directory.CreateTempSubdirectory("hkdfguard-imports-").FullName;
+        try
+        {
+            var copy = Path.Combine(folder, "hkdfguard-copy-of-wtsapi32.dll");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "wtsapi32.dll"), copy);
+            foreach (var import in ImportsOf(copy))
+                File.WriteAllText(Path.Combine(folder, import), "not a DLL");
+
+            var handle = WindowsNativeLibraryLoader.LoadWithSystem32Dependencies(copy);
+
+            Assert.NotEqual(IntPtr.Zero, handle);
+            NativeLibrary.Free(handle);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // The DLL names in a PE file's import table.
+    private static List<string> ImportsOf(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var reader = new System.Reflection.PortableExecutable.PEReader(stream);
+        var directory = reader.PEHeaders.PEHeader!.ImportTableDirectory;
+        var table = reader.GetSectionData(directory.RelativeVirtualAddress).GetReader();
+        var names = new List<string>();
+        while (true)
+        {
+            table.ReadUInt32(); table.ReadUInt32(); table.ReadUInt32();
+            var nameAt = table.ReadInt32();
+            table.ReadUInt32();
+            if (nameAt == 0)
+                return names;
+            var name = reader.GetSectionData(nameAt).GetReader();
+            var text = new System.Text.StringBuilder();
+            for (var c = name.ReadByte(); c != 0; c = name.ReadByte())
+                text.Append((char)c);
+            names.Add(text.ToString());
+        }
     }
 }

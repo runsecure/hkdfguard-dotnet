@@ -60,6 +60,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     /// any. Copied: a later change to the list isn't seen.</param>
     /// <param name="options">The KV engine read and how to reach it; null for KV version 2 at
     /// "secret", reading the key "value".</param>
+    /// <param name="logger">Warned when the options turn TLS certificate verification off; optional.</param>
     /// <exception cref="ArgumentNullException">address, tokenSource, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name that isn't a
     /// path (with a key), one whose file name isn't one FilePerSecretCache can read, or two with the
@@ -68,7 +69,8 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     /// that can't be read</exception>
     /// <exception cref="ArgumentOutOfRangeException">The KV version isn't one, or the timeout isn't positive</exception>
     public HashiCorpVaultSecretPipelineWriter(Uri address, IVaultTokenSource tokenSource, IPipelineDataProtector protector,
-        IList<string> secretNames, HashiCorpVaultPipelineOptions? options = null)
+        IList<string> secretNames, HashiCorpVaultPipelineOptions? options = null,
+        Microsoft.Extensions.Logging.ILogger? logger = null)
         : base(protector, secretNames, IsValidSecretName, (options ?? new HashiCorpVaultPipelineOptions()).DefaultKey)
     {
         ArgumentNullException.ThrowIfNull(tokenSource);
@@ -90,7 +92,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
             : ($"{options.MountPath}/", new[] { "data" });
 
         // Follows no redirects: one would carry X-Vault-Token wherever it points.
-        _http = VaultHttp.CreateHttpClient(apiBase, options.HttpMessageHandler, options.Tls);
+        _http = VaultHttp.CreateHttpClient(apiBase, options.HttpMessageHandler, options.Tls, logger);
     }
 
     /// <summary>Whether path is a secret's path: at most <see cref="MaxSecretNameLength"/> characters, as Vault takes it.</summary>

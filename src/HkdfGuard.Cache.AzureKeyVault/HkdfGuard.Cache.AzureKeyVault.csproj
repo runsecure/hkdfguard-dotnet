@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HkdfGuard cache over Azure Key Vault secrets. Fetches a secret the first time it is asked for, takes the value from the response in pinned memory so it is never a string, and caches it encrypted under the key ring.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
     <ProjectReference Include="..\HkdfGuard.Cache\HkdfGuard.Cache.csproj" />

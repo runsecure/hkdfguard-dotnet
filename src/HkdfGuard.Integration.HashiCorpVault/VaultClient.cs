@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using HkdfGuard.Abstractions;
 using Microsoft.Extensions.Logging;
 
@@ -19,7 +20,8 @@ namespace HkdfGuard.Integration.HashiCorpVault;
 /// <see cref="IVaultTokenProvider"/>. A token is decrypted only as a request is sent, into stack or
 /// pinned memory and from there into the one string its header needs, which is zeroed as soon as the
 /// request has gone. A token Vault returns (a login's, a wrapping token) is protected as the response
-/// is read, so never becomes a string either. Request and response bodies are held in pinned memory
+/// is read, so never becomes a string either; the token a lookup (auth/token/lookup, lookup-self)
+/// repeats back as data is overwritten with '*' before the response is parsed. Request and response bodies are held in pinned memory
 /// that is zeroed after use; what a generated model holds, though, is ordinary strings.
 /// </para>
 /// <para>
@@ -284,13 +286,35 @@ public sealed partial class VaultClient : IDisposable
     internal static string MountPathOr(VaultRequestOptions? options, string defaultMountPath)
         => options?.MountPath?.Trim('/') is { Length: > 0 } mountPath ? mountPath : defaultMountPath;
 
-    // For the generated methods: value as one path segment, '/' included. "." and ".." are refused:
-    // escaping leaves them as they are, and System.Uri would then resolve them as dot segments, so
-    // KvV2ReadAsync("..") would read the mount's parent.
-    internal static string EscapePathSegment(string value)
+    // For the generated methods: a mount path or a secret's path, which may be several segments -
+    // sent as one, its '/' escaped, which Vault decodes (as vault-client-go's url.PathEscape). A "."
+    // or ".." segment anywhere in it is refused. Alone, escaping leaves it as it is and System.Uri
+    // would resolve it, so KvV2ReadAsync("..") would read the mount's parent; after a '/' it reaches
+    // Vault as "../x" once decoded, and what happens next would be up to Vault and any proxy before it.
+    internal static string EscapePathSegment(string value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
     {
+        foreach (var range in value.AsSpan().Split('/'))
+        {
+            if (value.AsSpan(range) is "." or "..")
+                throw new ArgumentException($"A path parameter can't hold a '.' or '..' segment: it would be resolved as a relative path.", paramName);
+        }
+
+        return Uri.EscapeDataString(value);
+    }
+
+    // For the generated methods: a parameter that names one thing - a key, a role, a user - so is one
+    // segment. A '/' is refused: Vault decodes an escaped one, so the name "victim/rotate" given to a
+    // method that reads a transit key would reach keys/victim/rotate, another endpoint, with the client's token.
+    // '\' is refused with it, since some proxies in front of Vault read it as '/'.
+    internal static string EscapeNameSegment(string value, [CallerArgumentExpression(nameof(value))] string? paramName = null)
+    {
+        if (value.AsSpan().ContainsAny('/', '\\'))
+            throw new ArgumentException(
+                "This parameter names one path segment, so can't hold '/' or '\\': Vault would read what follows as more of the path, and the request would reach another endpoint. " +
+                "Validate names that come from outside the application; for a path Vault itself allows a '/' in, use the generic Read, Write, List and Delete methods.",
+                paramName);
         if (value is "." or "..")
-            throw new ArgumentException($"'{value}' can't be a path parameter: it would be resolved as a relative path segment.", nameof(value));
+            throw new ArgumentException($"'{value}' can't be a path parameter: it would be resolved as a relative path segment.", paramName);
         return Uri.EscapeDataString(value);
     }
 
@@ -319,22 +343,22 @@ public sealed partial class VaultClient : IDisposable
     {
         var address = options.Address ?? throw new ArgumentException("Vault's address is required.", nameof(options));
         if (!address.IsAbsoluteUri)
-            throw new ArgumentException($"Vault's address '{address}' isn't absolute, e.g. https://vault.example.com:8200.", nameof(options));
+            throw new ArgumentException($"Vault's address {VaultHttp.Redacted(address)} isn't absolute, e.g. https://vault.example.com:8200.", nameof(options));
 
         if (address.Scheme == "unix")
         {
             if (UnixSocketPath(address).Trim('/').Length == 0)
-                throw new ArgumentException($"Vault's address '{address}' names no socket, e.g. unix:///var/run/vault.sock.", nameof(options));
+                throw new ArgumentException($"Vault's address {VaultHttp.Redacted(address)} names no socket, e.g. unix:///var/run/vault.sock.", nameof(options));
             return "http://localhost";
         }
 
         if (address.Scheme != Uri.UriSchemeHttps
             && !(address.Scheme == Uri.UriSchemeHttp && (address.IsLoopback || options.AllowUnencryptedHttp)))
             throw new ArgumentException(
-                $"Vault's address '{address}' must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), or with AllowUnencryptedHttp, since every request carries a token.",
+                $"Vault's address {VaultHttp.Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), or with AllowUnencryptedHttp, since every request carries a token.",
                 nameof(options));
         if (address.UserInfo.Length > 0 || address.Query.Length > 0 || address.Fragment.Length > 0)
-            throw new ArgumentException($"Vault's address '{address}' must not hold credentials, a query or a fragment.", nameof(options));
+            throw new ArgumentException($"Vault's address {VaultHttp.Redacted(address)} must not hold credentials, a query or a fragment.", nameof(options));
 
         return address.GetLeftPart(UriPartial.Path).TrimEnd('/');
     }

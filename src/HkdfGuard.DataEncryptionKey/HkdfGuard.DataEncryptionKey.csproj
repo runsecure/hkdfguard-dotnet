@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>The application-facing HkdfGuard API: KeyRing and KeyRingBuilder, and IDataProtector for encrypting and decrypting strings and binary data with versioned keys and purpose-bound additional authenticated data.</Description>
+  </PropertyGroup>
+
     <ItemGroup>
       <InternalsVisibleTo Include="HkdfGuard.DataEncryptionKey.Test" />
     </ItemGroup>

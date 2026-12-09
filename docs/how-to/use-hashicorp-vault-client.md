@@ -62,6 +62,11 @@ A few rules keep these settings from reaching further than you meant:
   `AutomaticRedirection` for handlers such as `WinHttpHandler`. A handler with neither property
   counts as following redirects and is refused, since one that did would send the token along.
   For a test double, add `public bool AllowAutoRedirect => false;` to it.
+- **A loopback address is never sent through a proxy.** The client's own handler reaches a local
+  Vault Agent or dev server directly, whatever `HTTP_PROXY` or the system proxy says: loopback is
+  the one place plain `http` is allowed, and a proxy given that request would see the token and
+  every secret in it. Every other address uses the proxy it otherwise would. A handler you supply
+  keeps its own proxy settings.
 - **Client private keys never become strings.** PEM keys are decoded into pinned memory and zeroed
   once loaded. On Windows and macOS the key is held in a temporary key container while the client
   lives, because their TLS stacks can't sign with an in-memory key.
@@ -109,6 +114,16 @@ generated method is named after the endpoint's operation ID (`kv-v2-read` is `Kv
 the path's parameters and a typed request body, and returns a typed response from the `Schema`
 namespace.
 
+A parameter that names one thing (a transit key, a role, a user) is one path segment, and a `/` or
+`\` in it is refused with `ArgumentException`. Vault decodes an escaped `/`, so the key name
+`victim/rotate` would otherwise reach `keys/victim/rotate`, a different endpoint, with your token.
+Only a mount path and a secret's path (the parameter named `path`) may span segments, and neither
+may hold a `.` or `..` segment. For a name Vault itself allows a `/` in, use the generic methods.
+
+`TokenLookUpAsync` and `TokenLookUpSelfAsync` return the token's properties with the token itself
+(`id`) overwritten by `*`: it is the token you passed in, and returning it as plain data would put
+it on the heap as an ordinary string. The generic methods do the same for those two paths.
+
 ```csharp
 // The engine's default mount is "kv-v2"; a dev server mounts KV version 2 at "secret".
 var kv = new VaultRequestOptions { MountPath = "secret" };
@@ -136,8 +151,8 @@ var keys = await vault.ListAsync("secret/metadata/myapp");
 await vault.DeleteAsync("secret/metadata/myapp/flags");
 ```
 
-The generic methods refuse a path with an empty, `.` or `..` segment, or holding `?`, `#`, `%`,
-`\` or a control character, with `ArgumentException`. Each of these would otherwise make the
+The generic methods refuse a path with an empty, `.` or `..` segment, white space at either end,
+or holding `?`, `#`, `%`, `\` or a control character, with `ArgumentException`. Each of these would otherwise make the
 request reach a different path than the one written: `secret/data/` + `../../sys/policies/acl/root`
 leaves the mount, and `foo?list=true` turns a read into a list. Put query parameters in
 `VaultRequestOptions.QueryParameters` instead. A name from outside your application can still
@@ -160,7 +175,9 @@ can't use it as it is.
 ### Handle errors
 
 Vault's refusals throw `VaultResponseException`, with Vault's status and error messages. A redirect
-the client won't follow throws `VaultRedirectException`. Both derive from `HttpRequestException`.
+the client won't follow throws `VaultRedirectException`: a 301, 302, 307 or 308 unless
+`FollowRedirects` is set, and any other redirect status (303, say) always, since nothing was read
+or written. Both derive from `HttpRequestException`.
 A request that outlives `RequestTimeout` (60 seconds by default) throws `TimeoutException`.
 
 ```csharp
@@ -181,7 +198,10 @@ catch (VaultResponseException e) when (VaultClient.IsErrorStatus(e, HttpStatusCo
 | Tokens | Plain strings (`SetToken(string)`) | Protected by the token protector; decrypted only into the request's header, zeroed once it's sent |
 | Login and wrapping tokens in responses | Strings | Protected as they're read (`StaticVaultToken`) |
 | Address | Any scheme | `https`, or `http` on loopback, or `unix://`; any other `http` needs `AllowUnencryptedHttp` |
-| Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go |
+| Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go, plus 308. Never counted as a success |
+| Path parameters | Escaped, `/` included | The same for a mount or secret path; a `/` in any other parameter is refused |
+| Proxy | `HTTP_PROXY` and friends | The same, except that a loopback address is always direct |
+| Token lookup | Returns the token (`id`) | `id` overwritten with `*` |
 | Address with a path | Path dropped | Kept as a prefix, for Vault behind a reverse proxy |
 | Free-form values | `map[string]interface{}` | `Dictionary<string, object?>` sent, `Dictionary<string, JsonElement>` returned |
 | Optional fields | Zero values left out (`omitempty`) | Nullable; null left out, so `false` and `0` can be sent |
