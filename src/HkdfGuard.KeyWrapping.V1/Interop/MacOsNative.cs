@@ -77,6 +77,31 @@ internal static unsafe partial class MacOsNative
         return 0;
     }
 
+    // The rest of struct stat on arm64: st_mtimespec (seconds, nanoseconds; 8 bytes each) @48,
+    // st_ctimespec @64, st_size int64 @96.
+    private const int DeviceOffset = 0;
+    private const int InodeOffset = 8;
+    private const int ModifiedOffset = 48;
+    private const int ChangedOffset = 64;
+    private const int SizeOffset = 96;
+
+    /// <summary>
+    /// lstat: which file or directory the path names now, and when it last changed - what the
+    /// loader compares before and after loading.
+    /// </summary>
+    /// <exception cref="IOException">lstat failed</exception>
+    public static MacOsFileIdentity GetIdentity(string path)
+    {
+        var buffer = stackalloc byte[StatBufferSize];
+        if (lstat(path, buffer) != 0)
+            throw new IOException($"lstat('{path}') failed with errno {Marshal.GetLastPInvokeError()}.");
+
+        return new MacOsFileIdentity(
+            *(int*)(buffer + DeviceOffset), *(ulong*)(buffer + InodeOffset), *(long*)(buffer + SizeOffset),
+            *(long*)(buffer + ModifiedOffset), *(long*)(buffer + ModifiedOffset + 8),
+            *(long*)(buffer + ChangedOffset), *(long*)(buffer + ChangedOffset + 8));
+    }
+
     /// <summary>The errno of a failed lstat on a path whose existence is only being probed.</summary>
     public static int Probe(string path) => TryGetStatus(path, out _);
 
@@ -194,3 +219,10 @@ internal static unsafe partial class MacOsNative
     [LibraryImport(Security)]
     private static partial int SecStaticCodeCheckValidity(IntPtr staticCode, uint flags, IntPtr requirement);
 }
+
+/// <summary>
+/// Which file or directory a path names and when it last changed: device and inode, size, and the
+/// modification and inode change times in seconds and nanoseconds. The change time moves on every
+/// write, rename, link or attribute change, and can't be set back without setting the clock.
+/// </summary>
+internal readonly record struct MacOsFileIdentity(int Device, ulong Inode, long Size, long ModifiedSeconds, long ModifiedNanoseconds, long ChangedSeconds, long ChangedNanoseconds);

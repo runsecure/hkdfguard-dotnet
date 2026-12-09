@@ -31,14 +31,28 @@ namespace HkdfGuard.KeyWrapping.V1.Interop;
 /// <see cref="CodeRequirement"/> - signed through Apple's CA by the HkdfGuard team.</item>
 /// <item><b>Version.</b> The library's own version - LC_ID_DYLIB's current version, in the Mach-O
 /// header the signature covers - must be at least <see cref="MinimumLibraryVersion"/>, so an older
-/// release, though genuinely signed, can't be put in place of a current one.</item>
+/// release, though genuinely signed, can't be put in place of a current one. A universal (fat)
+/// file is refused: releases are a single arm64 image, and nothing signs the header that decides
+/// which slice dyld maps.</item>
 /// <item><b>What dyld loaded.</b> dlopen of an absolute path does not load exactly that path: dyld
 /// first looks for the path's leaf name in every DYLD_LIBRARY_PATH directory (dlopen(3)), and the
 /// dotnet host is entitled to honour DYLD_* variables despite its hardened runtime. So the loader
 /// refuses before dlopen if a DYLD_LIBRARY_PATH directory holds a <see cref="FileName"/>, and
 /// after dlopen asks dyld (dladdr) which file it mapped; anything but the verified path is unloaded
 /// and refused. The second check is the authority; the first only stops an impostor's
-/// initializers from running at all in the plain-misconfiguration case.</item>
+/// initializers from running at all in the plain-misconfiguration case. The same refusal covers the
+/// libraries this one loads itself: dyld looks for their leaf names on DYLD_LIBRARY_PATH too
+/// (<see cref="RefuseShadowedDependencies"/>).</item>
+/// <item><b>Unchanged.</b> Each check above, and dlopen, looks the path up afresh, so the file
+/// verified need not be the file mapped. A system install can only be changed by root. A per-user
+/// install can be changed by anything running as the user, which could put an impostor in place
+/// for the instant of the load and the genuine file back. So the file and its install directories
+/// are recorded before the first check (device, inode, size, modification and inode change times)
+/// and compared just before dlopen and again after it, where the signature is also checked a
+/// second time; any difference refuses the load (<see cref="VerifyUnchanged"/>). That detects a
+/// replacement; it cannot prevent one that lands in the instant before dlopen, whose initializers
+/// run before the comparison does. <b>A per-user install is therefore no defence against other
+/// code running as the same user</b> - use the system install wherever that matters.</item>
 /// </list>
 /// Any failed check throws; there is deliberately no other fallback and no override.
 /// </summary>
@@ -131,19 +145,28 @@ internal static class MacOsNativeLibraryLoader
 
             var (path, isSystem) = ChoosePath(MacOsNative.Probe, MacOsNative.GetAccountHomeDirectory());
 
+            // Taken before the first check and compared twice: every check below, and dlopen, looks
+            // the path up again, and for a per-user install anything running as the user can
+            // change what it names in between (see the class summary, "Unchanged").
+            var verified = Snapshot(path, MacOsNative.GetIdentity);
+
             uint[] trustedOwners = isSystem ? [0] : [0, MacOsNative.GetEffectiveUserId()];
             VerifyLocation(path, MacOsNative.GetStatus, trustedOwners);
             VerifySignature(path, MacOsNative.CheckCodeSignature);
-            VerifyVersion(path, ReadHead(path));
+            var head = ReadHead(path);
+            VerifyVersion(path, head);
+            RefuseShadowedDependencies(head, Environment.GetEnvironmentVariable, File.Exists);
+            VerifyUnchanged(verified, Snapshot(path, MacOsNative.GetIdentity), loaded: false);
 
             // dyld may still map a different file than the path asks for (see the class summary),
-            // so the loaded image is checked and, if it isn't the verified file, unloaded. The
-            // library's own dependencies are absolute system paths and need no such check.
+            // so the loaded image is checked and, if it isn't the verified file, unloaded.
             var handle = NativeLibrary.Load(path);
             try
             {
                 var loaded = NativeLibrary.TryGetExport(handle, ProbeExport, out var export) ? MacOsNative.GetImagePath(export) : null;
                 VerifyLoadedImage(path, loaded);
+                VerifyUnchanged(verified, Snapshot(path, MacOsNative.GetIdentity), loaded: true);
+                VerifySignature(path, MacOsNative.CheckCodeSignature);
             }
             catch
             {
@@ -211,6 +234,10 @@ internal static class MacOsNativeLibraryLoader
     /// <exception cref="SecurityException">The version is missing, unreadable or too old.</exception>
     internal static void VerifyVersion(string path, ReadOnlySpan<byte> head)
     {
+        if (IsUniversal(head))
+            throw new SecurityException(
+                $"'{path}' is a universal (fat) file; the HkdfGuard native library is released as a single arm64 image, and which slice of a universal file dyld maps is decided by a header no signature covers. Refusing to load it.");
+
         var version = ReadLibraryVersion(head)
             ?? throw new SecurityException(
                 $"'{path}' is not an arm64 Mach-O library whose version can be read; refusing to load it.");
@@ -244,42 +271,29 @@ internal static class MacOsNativeLibraryLoader
     private const int DylibCommandSize = 24;         // current_version is at offset 16
 
     /// <summary>
-    /// The current version in an arm64 Mach-O library's LC_ID_DYLIB, from <paramref name="data"/>, the
-    /// start of the file; null if it is malformed, not arm64, has no LC_ID_DYLIB, or its header and
-    /// load commands don't fit in <paramref name="data"/>. A universal (fat) file is read through its
-    /// arm64 slice. Every length is checked before it is used.
+    /// Whether <paramref name="data"/>, the start of a file, begins a universal (fat) file. Those
+    /// are refused: the fat header is covered by no signature, so a file put together from two
+    /// genuine releases could show this loader one slice's version and dyld another slice to map.
     /// </summary>
-    internal static uint? ReadLibraryVersion(ReadOnlySpan<byte> data)
-    {
-        if (data.Length < 8)
-            return null;
+    internal static bool IsUniversal(ReadOnlySpan<byte> data)
+        => data.Length >= 4 && System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data) is FatMagic or FatMagic64;
 
-        var bigEndianMagic = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data);
-        if (bigEndianMagic is FatMagic or FatMagic64)
-        {
-            var entrySize = bigEndianMagic == FatMagic ? 20 : 32;
-            var count = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(data[4..]);
-            if (count > (uint)((data.Length - 8) / entrySize))
-                return null;
-            for (var i = 0; i < (int)count; i++)
-            {
-                var entry = data.Slice(8 + i * entrySize, entrySize);
-                if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(entry) != CpuTypeArm64)
-                    continue;
-                ulong offset = bigEndianMagic == FatMagic
-                    ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(entry[8..])
-                    : System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(entry[8..]);
-                if (offset >= (ulong)data.Length)
-                    return null;
-                return ReadThinLibraryVersion(data[(int)offset..]);
-            }
-            return null;
-        }
+    /// <summary>
+    /// The current version in a thin arm64 Mach-O library's LC_ID_DYLIB, from <paramref name="data"/>,
+    /// the start of the file; null if it is universal, malformed, not arm64, has no LC_ID_DYLIB, or
+    /// its header and load commands don't fit in <paramref name="data"/>.
+    /// </summary>
+    internal static uint? ReadLibraryVersion(ReadOnlySpan<byte> data) => ReadLibrary(data)?.Version;
 
-        return ReadThinLibraryVersion(data);
-    }
+    /// <summary>
+    /// The install names of the libraries a thin arm64 Mach-O library loads - every LC_LOAD_DYLIB
+    /// and its weak, re-export, lazy and upward forms - from <paramref name="data"/>, the start of the
+    /// file; null wherever <see cref="ReadLibraryVersion"/> is.
+    /// </summary>
+    internal static IReadOnlyList<string>? ReadDependencies(ReadOnlySpan<byte> data) => ReadLibrary(data)?.Dependencies;
 
-    private static uint? ReadThinLibraryVersion(ReadOnlySpan<byte> data)
+    // Every load command is walked and every length checked before it is used.
+    private static (uint Version, IReadOnlyList<string> Dependencies)? ReadLibrary(ReadOnlySpan<byte> data)
     {
         if (data.Length < MachHeader64Size)
             return null;
@@ -293,21 +307,46 @@ internal static class MacOsNativeLibraryLoader
             return null;
 
         var commands = data.Slice(MachHeader64Size, (int)commandsSize);
+        uint? version = null;
+        var dependencies = new List<string>();
         var at = 0;
         for (var i = 0u; i < commandCount; i++)
         {
             if (commands.Length - at < 8)
                 return null;
-            var command = le(commands[at..]);
+            var id = le(commands[at..]);
             var size = le(commands[(at + 4)..]);
             if (size < 8 || size % 8 != 0 || size > (uint)(commands.Length - at))
                 return null;
-            if (command == LoadCommandIdDylib)
-                return size < DylibCommandSize ? null : le(commands[(at + 16)..]);
+            var command = commands.Slice(at, (int)size);
+
+            if (id == LoadCommandIdDylib)
+            {
+                if (size < DylibCommandSize)
+                    return null;
+                version ??= le(command[16..]);
+            }
+            else if (Array.IndexOf(LoadCommandsNamingADylib, id) >= 0)
+            {
+                // dylib_command: the name is a NUL-terminated string at an offset from the command's start.
+                if (size < DylibCommandSize)
+                    return null;
+                var nameAt = le(command[8..]);
+                if (nameAt < DylibCommandSize || nameAt >= size)
+                    return null;
+                var name = command[(int)nameAt..];
+                var end = name.IndexOf((byte)0);
+                dependencies.Add(System.Text.Encoding.UTF8.GetString(end < 0 ? name : name[..end]));
+            }
+
             at += (int)size;
         }
-        return null;
+
+        return version is { } found ? (found, dependencies) : null;
     }
+
+    // LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB
+    private static readonly uint[] LoadCommandsNamingADylib = [0xC, 0x8000_0018, 0x8000_001F, 0x20, 0x8000_0023];
 
     // ENOENT and ENOTDIR: nothing is installed there. Anything else (EACCES, ELOOP, EIO, ...) means
     // something may well be there that this process isn't allowed to see; a system install hidden
@@ -355,20 +394,89 @@ internal static class MacOsNativeLibraryLoader
                     $"{name} is set, so dyld may inject code into this process or substitute a library the HkdfGuard native library uses; refusing to load it. Unset {name}.");
         }
 
+        RefuseOnLibraryPath(getEnvironmentVariable, exists, ShadowableLeafNames, leafName => leafName == FileName
+            ? "the verified HkdfGuard native library"
+            : "the system library the loader verifies the HkdfGuard native library with");
+    }
+
+    /// <summary>
+    /// Refuses if a DYLD_LIBRARY_PATH directory holds a file with the leaf name of a library the
+    /// HkdfGuard native library itself loads: dyld looks there first for those too, absolute install
+    /// names or not, and the library calls them with every DEK. <paramref name="head"/> is the start
+    /// of the verified file (see <see cref="ReadHead"/>); its load commands are under the signature.
+    /// <para>
+    /// Only the library's direct dependencies: what those load in turn is not looked for, and with
+    /// DYLD_LIBRARY_PATH set at all, the libraries the host loaded at startup were already subject
+    /// to it. As with <see cref="RefuseShadowing"/>, this guards against a misconfigured environment.
+    /// </para>
+    /// </summary>
+    /// <exception cref="SecurityException">A shadowing library was found, or the dependencies can't be read.</exception>
+    internal static void RefuseShadowedDependencies(ReadOnlySpan<byte> head, Func<string, string?> getEnvironmentVariable, Func<string, bool> exists)
+    {
+        var dependencies = ReadDependencies(head)
+            ?? throw new SecurityException("The HkdfGuard native library's load commands can't be read; refusing to load it.");
+        var leafNames = dependencies.Select(name => name[(name.LastIndexOf('/') + 1)..]).Where(leaf => leaf.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+        RefuseOnLibraryPath(getEnvironmentVariable, exists, leafNames, _ => "a library the HkdfGuard native library loads");
+    }
+
+    private static void RefuseOnLibraryPath(Func<string, string?> getEnvironmentVariable, Func<string, bool> exists, IReadOnlyCollection<string> leafNames, Func<string, string> describe)
+    {
         var searchPath = getEnvironmentVariable("DYLD_LIBRARY_PATH");
         if (string.IsNullOrEmpty(searchPath))
             return;
 
         foreach (var directory in searchPath.Split(':', StringSplitOptions.RemoveEmptyEntries))
         {
-            foreach (var leafName in ShadowableLeafNames)
+            foreach (var leafName in leafNames)
             {
                 var candidate = $"{directory.TrimEnd('/')}/{leafName}";
                 if (exists(candidate))
-                    throw new SecurityException(leafName == FileName
-                        ? $"'{candidate}' is on DYLD_LIBRARY_PATH and would be loaded in place of the verified HkdfGuard native library; refusing to load. Remove it from DYLD_LIBRARY_PATH."
-                        : $"'{candidate}' is on DYLD_LIBRARY_PATH and would be loaded in place of the system library the loader verifies the HkdfGuard native library with; refusing to load. Remove it from DYLD_LIBRARY_PATH.");
+                    throw new SecurityException(
+                        $"'{candidate}' is on DYLD_LIBRARY_PATH and would be loaded in place of {describe(leafName)}; refusing to load. Remove it from DYLD_LIBRARY_PATH.");
             }
+        }
+    }
+
+    /// <summary>
+    /// What is compared to tell whether the library was replaced while it was being verified: the
+    /// file and the two directories of its install (<c>v1</c> and the one above), which are what a
+    /// per-user install's owner can rename or rewrite. Not the directories above those - the home
+    /// directory changes whenever anything in it does, and sits in one only root can write.
+    /// </summary>
+    internal static string[] IdentityPaths(string path) => [path, ParentOf(path)!, ParentOf(ParentOf(path)!)!];
+
+    /// <summary>The identity of each of <see cref="IdentityPaths"/>, in that order.</summary>
+    /// <exception cref="SecurityException">One of them can't be examined - it was removed, say.</exception>
+    internal static (string Path, MacOsFileIdentity Identity)[] Snapshot(string path, Func<string, MacOsFileIdentity> getIdentity)
+    {
+        try
+        {
+            return [.. IdentityPaths(path).Select(p => (p, getIdentity(p)))];
+        }
+        catch (IOException e)
+        {
+            throw new SecurityException($"'{path}' or its directory could not be examined ({e.Message}); refusing to load it.", e);
+        }
+    }
+
+    /// <summary>
+    /// Requires that nothing in <paramref name="after"/> differs from <paramref name="verified"/>:
+    /// the same file and directories, none written, renamed into or out of, or re-created since.
+    /// A change always moves the changed item's inode change time, which only root (by setting
+    /// the clock) can move back, so swapping an impostor in and the genuine file back is seen too.
+    /// </summary>
+    /// <param name="verified">The snapshot taken before the first check.</param>
+    /// <param name="after">One taken later.</param>
+    /// <param name="loaded">Whether the library has been loaded in between: if so, what was mapped may not be what was verified.</param>
+    /// <exception cref="SecurityException">Something changed.</exception>
+    internal static void VerifyUnchanged(ReadOnlySpan<(string Path, MacOsFileIdentity Identity)> verified, ReadOnlySpan<(string Path, MacOsFileIdentity Identity)> after, bool loaded)
+    {
+        for (var i = 0; i < verified.Length; i++)
+        {
+            if (verified[i].Identity != after[i].Identity)
+                throw new SecurityException(loaded
+                    ? $"'{verified[i].Path}' changed between being verified and being loaded, so the library that was loaded may not be the one that was verified; it has been unloaded. If nothing was installing the HkdfGuard native library at the time, something running as this user is replacing it: code from the replacement may already have run in this process."
+                    : $"'{verified[i].Path}' changed while the HkdfGuard native library was being verified; refusing to load it. Try again once nothing is installing it.");
         }
     }
 

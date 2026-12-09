@@ -396,7 +396,8 @@ On **Windows**, before mapping it, `WindowsNativeLibraryLoader` requires all of 
   pinned, because Artifact Signing reissues them often. This verification makes no network calls.
 - No certificate in the signer's chain has been revoked. Checked once per process, after every
   other check has passed, by a second verification that may fetch revocation information over the
-  network. Only a definite "revoked" refuses the load; if revocation servers can't be reached, or
+  network. Only a definite "revoked" (`CERT_E_REVOKED` or `CRYPT_E_REVOKED`) refuses the load; if
+  revocation servers can't be reached, or
   give no answer, the library loads, so a host with no network still starts. On a host whose
   network silently drops traffic rather than refusing it, the first load can stall once until the
   revocation lookup times out.
@@ -407,10 +408,18 @@ On **Windows**, before mapping it, `WindowsNativeLibraryLoader` requires all of 
   (0.9.0). An older release, or one with no version resource, is refused even though it is
   genuinely signed.
 
-Its dependencies are then loaded from System32 only, and after loading, the module Windows mapped
+Its dependencies are then loaded from System32 only (`LoadLibraryEx` with
+`LOAD_LIBRARY_SEARCH_SYSTEM32`, called directly: `NativeLibrary.Load` drops that flag for an
+absolute path), and after loading, the module Windows mapped
 must be the verified file (`GetModuleFileNameW`), so neither a same-named DLL already in the process
 nor loader redirection can stand in for it. Any failed check throws, with no fallback, so a DLL
 planted on `PATH` or beside the application is never loaded.
+
+The system libraries these checks themselves call (`wintrust.dll`, `version.dll` and `kernel32.dll`
+on Windows, `libc.so.6` on Linux, libSystem and the Security and CoreFoundation frameworks on macOS)
+are loaded by the package's own resolver from where the system keeps them, with no search. Left to
+the runtime, each would first be looked for in the host's native search directories - in a
+self-contained or single-file deployment, the application folder.
 
 On **macOS**, `MacOsNativeLibraryLoader` uses the system install whenever it exists, and the
 per-user install only when there is no system install. Anything running as the user can write to
@@ -433,7 +442,20 @@ system install that merely can't be examined (say, a directory this process may 
   (`MFW3T8R8J3`). A development-signed build, or any other binary the team signs, is refused.
 - The library's own version - its `LC_ID_DYLIB` current version, in the Mach-O header the
   signature covers - is at least `MinimumLibraryVersion` (0.9.0). An older release is refused even
-  though it is genuinely signed, so it can't be put in place of a current one.
+  though it is genuinely signed, so it can't be put in place of a current one. A universal (fat)
+  file is refused outright: releases are a single arm64 image, and the header that decides which
+  slice dyld maps is covered by no signature.
+- Nothing changed while it was being checked. Each check, and `dlopen`, looks the path up afresh,
+  so the file and its two install directories are recorded before the first check (device, inode,
+  size, modification time and inode change time) and compared again just before `dlopen` and just
+  after it, when the signature is also checked a second time. Any difference refuses the load.
+
+That last check detects a replacement; it cannot prevent one. A system install can only be changed
+by root. A per-user install can be changed by anything running as the user, which can swap an
+impostor in for the instant of the load and the genuine file back: the swap is noticed, but if it
+lands just before `dlopen` the impostor's initializers have already run. **A per-user install is
+therefore no defence against other code running as the same user.** Use the system install
+wherever that matters.
 
 Certificate revocation is not checked on macOS. Apple's code-signing check can be told to require
 it, but then a host that can't reach Apple's servers couldn't load the library, turning a network
@@ -450,8 +472,11 @@ prefer it to a per-user install in production.
 name in every `DYLD_LIBRARY_PATH` directory, and the `dotnet` host honours `DYLD_*` variables
 despite its hardened runtime. So the loader refuses, before loading, if a `DYLD_LIBRARY_PATH`
 directory contains a `libhkdfguard.dylib`; and after loading it asks dyld which file it really
-mapped, unloading and refusing anything but the verified path. The library's own dependencies are
-absolute system paths and need no such check.
+mapped, unloading and refusing anything but the verified path. dyld does the same for the
+libraries the native library itself loads, absolute install names or not, so the loader reads
+those from the library's signed load commands and refuses if a `DYLD_LIBRARY_PATH` directory holds
+a file with one of their names. Only its direct dependencies are looked for, not what those load
+in turn.
 
 The loader also refuses while `DYLD_INSERT_LIBRARIES`, `DYLD_FRAMEWORK_PATH`,
 `DYLD_VERSIONED_LIBRARY_PATH`, `DYLD_VERSIONED_FRAMEWORK_PATH` or `DYLD_IMAGE_SUFFIX` is set: each

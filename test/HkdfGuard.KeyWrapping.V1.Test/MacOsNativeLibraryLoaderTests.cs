@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security;
 using HkdfGuard.KeyWrapping.V1.Interop;
+using HkdfGuard.KeyWrapping.V1.Test.TestHelpers;
 
 namespace HkdfGuard.KeyWrapping.V1.Test;
 
@@ -284,9 +285,9 @@ public class MacOsNativeLibraryLoaderTests
         { "cmdsize past the commands", Patch(Dylib(0x0000_0900), 36, 0x7FFF_FFF8) },
         { "sizeofcmds past the data", Patch(Dylib(0x0000_0900), 20, 0x7FFF_FFF8) },
         { "ncmds larger than sizeofcmds allows", Patch(Dylib(0x0000_0900), 16, 1000) },
-        { "fat without an arm64 slice", Fat((X86_64, Dylib(0x0000_0900, X86_64))) },
-        { "fat with an arm64 slice outside the data", Patch(Fat((Arm64, Dylib(0x0000_0900))), 16, 0x0100_0000, bigEndian: true) },
-        { "fat claiming more slices than fit", Patch(Fat((Arm64, Dylib(0x0000_0900))), 4, 1000, bigEndian: true) },
+        { "more commands than there are", Patch(Dylib(0x0000_0900), 16, 4) },
+        { "a later command cut short", Patch(Dylib(0x0000_0900), 32 + 72 + 48 + 4, 64) },
+        { "a second LC_ID_DYLIB too short", MachO(Arm64, (0xD, 48, 0x0000_0900u), (0xD, 16, null)) },
     };
 
     private static byte[] Patch(byte[] data, int at, uint value, bool bigEndian = false)
@@ -309,13 +310,260 @@ public class MacOsNativeLibraryLoaderTests
         Assert.NotEmpty(why);
     }
 
-    [Fact]
-    public void ReadLibraryVersion_ReadsTheArm64SliceOfAUniversalFile()
+    public static TheoryData<string, byte[]> UniversalFiles() => new()
     {
-        var fat = Fat((X86_64, Dylib(0x0000_0800, X86_64)), (Arm64, Dylib(0x0000_0902)));
+        { "an arm64 slice beside an x86_64 one", Fat((X86_64, Dylib(0x0000_0800, X86_64)), (Arm64, Dylib(0x0000_0902))) },
+        // Two genuine releases in one file: the first slice is what a reader would take, and
+        // nothing signed says it is the one dyld maps.
+        { "a current release in front of an old one", Fat((Arm64, Dylib(0x0001_0000)), (Arm64, Dylib(0x0000_0800))) },
+        { "a single arm64 slice", Fat((Arm64, Dylib(0x0000_0900))) },
+        { "FAT_MAGIC_64", Patch(Fat((Arm64, Dylib(0x0000_0900))), 0, 0xCAFEBABF, bigEndian: true) },
+    };
 
-        Assert.Equal(0x0000_0902u, MacOsNativeLibraryLoader.ReadLibraryVersion(fat));
+    [Theory]
+    [MemberData(nameof(UniversalFiles))]
+    public void VerifyVersion_RefusesAUniversalFile_WhateverItsSlicesHold(string why, byte[] data)
+    {
+        Assert.True(MacOsNativeLibraryLoader.IsUniversal(data));
+        Assert.Null(MacOsNativeLibraryLoader.ReadLibraryVersion(data));
+
+        var ex = Assert.Throws<SecurityException>(() => MacOsNativeLibraryLoader.VerifyVersion("/x.dylib", data));
+
+        Assert.Contains("universal", ex.Message);
+        Assert.NotEmpty(why);
     }
+
+    [Fact]
+    public void IsUniversal_IsFalseForAThinLibrary_AndForTooLittleToTell()
+    {
+        Assert.False(MacOsNativeLibraryLoader.IsUniversal(Dylib(0x0000_0900)));
+        Assert.False(MacOsNativeLibraryLoader.IsUniversal([0xCA, 0xFE, 0xBA]));
+    }
+
+    [Fact]
+    public void ReadLibraryVersion_TakesTheFirstLcIdDylib()
+    {
+        var twice = MachO(Arm64, (0xD, 48, 0x0000_0902u), (0xD, 48, 0x0000_0800u));
+
+        Assert.Equal(0x0000_0902u, MacOsNativeLibraryLoader.ReadLibraryVersion(twice));
+    }
+
+    // --- The libraries the library loads --------------------------------------------------------
+
+    // A dylib_command naming a library: cmd, cmdsize, name offset (24), timestamp, versions, name.
+    private static byte[] Loads(uint cmd, string name, int size = 0, uint nameAt = 24, bool terminated = true)
+    {
+        var text = System.Text.Encoding.UTF8.GetBytes(name);
+        var length = size != 0 ? size : (24 + text.Length + (terminated ? 1 : 0) + 7) / 8 * 8;
+        var command = new byte[length];
+        BitConverter.GetBytes(cmd).CopyTo(command, 0);
+        BitConverter.GetBytes((uint)length).CopyTo(command, 4);
+        BitConverter.GetBytes(nameAt).CopyTo(command, 8);
+        text.AsSpan(0, Math.Clamp(length - 24, 0, text.Length)).CopyTo(command.AsSpan(Math.Min(24, length)));
+        return command;
+    }
+
+    // Version 0.9.0, then the given commands as they are.
+    private static byte[] DylibLoading(params byte[][] commands)
+    {
+        var library = Dylib(0x0000_0900);
+        BitConverter.GetBytes(3u + (uint)commands.Length).CopyTo(library, 16);
+        BitConverter.GetBytes((uint)(library.Length - 32 + commands.Sum(c => c.Length))).CopyTo(library, 20);
+        return [.. library, .. commands.SelectMany(c => c)];
+    }
+
+    [Fact]
+    public void ReadDependencies_ListsEveryFormOfLoadCommandThatNamesALibrary()
+    {
+        var library = DylibLoading(
+            Loads(0xC, "/usr/lib/libSystem.B.dylib"),
+            Loads(0x8000_0018, "/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication"),
+            Loads(0x8000_001F, "@rpath/libreexported.dylib"),
+            Loads(0x20, "/usr/lib/liblazy.dylib"),
+            Loads(0x8000_0023, "/usr/lib/libupward.dylib"),
+            Loads(0xC, "exactly8", terminated: false)); // fills its command: no terminator
+
+        Assert.Equal(
+            ["/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication",
+             "@rpath/libreexported.dylib", "/usr/lib/liblazy.dylib", "/usr/lib/libupward.dylib", "exactly8"],
+            MacOsNativeLibraryLoader.ReadDependencies(library));
+        Assert.Empty(MacOsNativeLibraryLoader.ReadDependencies(Dylib(0x0000_0900))!);
+    }
+
+    public static TheoryData<string, byte[]> UnreadableDependencies() => new()
+    {
+        { "a load command too short for its header", DylibLoading(Loads(0xC, "", size: 16)) },
+        { "a name offset inside the header", DylibLoading(Loads(0xC, "/usr/lib/libx.dylib", nameAt: 16)) },
+        { "a name offset past the command", DylibLoading(Loads(0xC, "/usr/lib/libx.dylib", nameAt: 4096)) },
+        { "not a library at all", [1, 2, 3] },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnreadableDependencies))]
+    public void RefuseShadowedDependencies_RefusesALibraryWhoseLoadCommandsCannotBeRead(string why, byte[] data)
+    {
+        Assert.Null(MacOsNativeLibraryLoader.ReadDependencies(data));
+        var ex = Assert.Throws<SecurityException>(() => MacOsNativeLibraryLoader.RefuseShadowedDependencies(data, _ => "/tmp/decoy", _ => false));
+        Assert.Contains("load commands", ex.Message);
+        Assert.NotEmpty(why);
+    }
+
+    [Theory]
+    [InlineData("/tmp/decoy", "/tmp/decoy/libobjc.A.dylib")]
+    [InlineData("/opt/a:/tmp/decoy/", "/tmp/decoy/LocalAuthentication")]
+    public void RefuseShadowedDependencies_Refuses_WhenADyldLibraryPathDirectoryHoldsSomethingTheLibraryLoads(string searchPath, string decoy)
+    {
+        var library = DylibLoading(
+            Loads(0xC, "/usr/lib/libobjc.A.dylib"),
+            Loads(0xC, "/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication"));
+
+        var ex = Assert.Throws<SecurityException>(() =>
+            MacOsNativeLibraryLoader.RefuseShadowedDependencies(library, n => n == "DYLD_LIBRARY_PATH" ? searchPath : null, p => p == decoy));
+
+        Assert.Contains(decoy, ex.Message);
+        Assert.Contains("DYLD_LIBRARY_PATH", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("/tmp/decoy")]
+    public void RefuseShadowedDependencies_AllowsLoading_WhenNothingOnDyldLibraryPathHasADependencysName(string? searchPath)
+    {
+        // The name ending in a slash has no leaf to look for: the directory itself must not count.
+        var library = DylibLoading(Loads(0xC, "/usr/lib/libobjc.A.dylib"), Loads(0xC, "/usr/lib/"), Loads(0xC, "/usr/lib/libobjc.A.dylib"));
+        var asked = new List<string>();
+
+        MacOsNativeLibraryLoader.RefuseShadowedDependencies(library, n => n == "DYLD_LIBRARY_PATH" ? searchPath : null, p => { asked.Add(p); return false; });
+
+        Assert.Equal(searchPath == "/tmp/decoy" ? ["/tmp/decoy/libobjc.A.dylib"] : [], asked);
+    }
+
+    // --- Unchanged between verification and load ------------------------------------------------
+
+    // The loader's Load method, as source: it runs only on macOS, so its order is pinned by reading it.
+    private static string LoadSource()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (!System.IO.File.Exists(Path.Combine(dir.FullName, "HkdfGuard.sln")))
+                continue;
+            var source = System.IO.File.ReadAllText(Path.Combine(dir.FullName, "src", "HkdfGuard.KeyWrapping.V1", "Interop", "MacOsNativeLibraryLoader.cs"));
+            return source[source.IndexOf("public static IntPtr Load()", StringComparison.Ordinal)..];
+        }
+
+        throw new InvalidOperationException("HkdfGuard.sln not found above the test output.");
+    }
+
+    private static readonly MacOsFileIdentity Genuine = new(16777220, 4242, 180_000, 1_700_000_000, 5, 1_700_000_000, 7);
+
+    [Fact]
+    public void IdentityPaths_AreTheFileAndItsTwoInstallDirectories()
+    {
+        Assert.Equal(
+            ["/Users/app/.hkdfguard/v1/libhkdfguard.dylib", "/Users/app/.hkdfguard/v1", "/Users/app/.hkdfguard"],
+            MacOsNativeLibraryLoader.IdentityPaths(MacOsNativeLibraryLoader.UserPath("/Users/app")));
+        Assert.Equal(
+            [MacOsNativeLibraryLoader.SystemPath, "/Library/Application Support/HkdfGuard/v1", "/Library/Application Support/HkdfGuard"],
+            MacOsNativeLibraryLoader.IdentityPaths(MacOsNativeLibraryLoader.SystemPath));
+    }
+
+    [Fact]
+    public void Snapshot_RecordsEachPathsIdentity_InOrder()
+    {
+        var path = MacOsNativeLibraryLoader.UserPath("/Users/app");
+
+        var snapshot = MacOsNativeLibraryLoader.Snapshot(path, p => Genuine with { Inode = (ulong)p.Length });
+
+        Assert.Equal(MacOsNativeLibraryLoader.IdentityPaths(path), snapshot.Select(s => s.Path));
+        Assert.Equal(MacOsNativeLibraryLoader.IdentityPaths(path).Select(p => (ulong)p.Length), snapshot.Select(s => s.Identity.Inode));
+    }
+
+    [Fact]
+    public void Snapshot_WhenAPathCannotBeExamined_RefusesRatherThanLeakingAnIoError()
+    {
+        var ex = Assert.Throws<SecurityException>(() =>
+            MacOsNativeLibraryLoader.Snapshot(MacOsNativeLibraryLoader.SystemPath, _ => throw new IOException("lstat failed with errno 2.")));
+
+        Assert.Contains("errno 2", ex.Message);
+        Assert.IsType<IOException>(ex.InnerException);
+    }
+
+    private static readonly Dictionary<string, MacOsFileIdentity> Changes = new()
+    {
+        { "another file (inode)", Genuine with { Inode = 4243 } },
+        { "another volume (device)", Genuine with { Device = 16777221 } },
+        { "another size", Genuine with { Size = 180_001 } },
+        { "written (modification seconds)", Genuine with { ModifiedSeconds = 1_700_000_001 } },
+        { "written (modification nanoseconds)", Genuine with { ModifiedNanoseconds = 6 } },
+        // Swapped out and back: the same file again, but renaming it moved its change time.
+        { "renamed away and back (change seconds)", Genuine with { ChangedSeconds = 1_700_000_001 } },
+        { "renamed away and back (change nanoseconds)", Genuine with { ChangedNanoseconds = 8 } },
+    };
+
+    [Theory]
+    [InlineData("another file (inode)")]
+    [InlineData("another volume (device)")]
+    [InlineData("another size")]
+    [InlineData("written (modification seconds)")]
+    [InlineData("written (modification nanoseconds)")]
+    [InlineData("renamed away and back (change seconds)")]
+    [InlineData("renamed away and back (change nanoseconds)")]
+    public void VerifyUnchanged_RefusesAnyChange_ToTheFileOrEitherDirectory(string why)
+    {
+        var changed = Changes[why];
+        (string, MacOsFileIdentity)[] verified = [("/i/v1/lib", Genuine), ("/i/v1", Genuine), ("/i", Genuine)];
+
+        for (var at = 0; at < verified.Length; at++)
+        {
+            var after = ((string, MacOsFileIdentity)[])verified.Clone();
+            after[at] = (verified[at].Item1, changed);
+
+            var before = Assert.Throws<SecurityException>(() => MacOsNativeLibraryLoader.VerifyUnchanged(verified, after, loaded: false));
+            var later = Assert.Throws<SecurityException>(() => MacOsNativeLibraryLoader.VerifyUnchanged(verified, after, loaded: true));
+
+            Assert.Contains($"'{verified[at].Item1}'", before.Message);
+            Assert.Contains("refusing to load", before.Message);
+            Assert.Contains($"'{verified[at].Item1}'", later.Message);
+            Assert.Contains("unloaded", later.Message);
+        }
+    }
+
+    [Fact]
+    public void VerifyUnchanged_AllowsLoading_WhenNothingChanged()
+    {
+        (string, MacOsFileIdentity)[] verified = [("/i/v1/lib", Genuine), ("/i/v1", Genuine with { Inode = 2 }), ("/i", Genuine with { Inode = 3 })];
+
+        MacOsNativeLibraryLoader.VerifyUnchanged(verified, ((string, MacOsFileIdentity)[])verified.Clone(), loaded: false);
+        MacOsNativeLibraryLoader.VerifyUnchanged(verified, ((string, MacOsFileIdentity)[])verified.Clone(), loaded: true);
+    }
+
+    [Fact]
+    public void Load_ComparesTheSnapshot_BeforeTheLoadAndAfterIt_AndChecksTheSignatureAgain()
+    {
+        // Pins the order in Load, which only runs on macOS: snapshot, checks, compare, dlopen, compare, signature.
+        var source = LoadSource();
+        string[] order =
+        [
+            "var verified = Snapshot(path, MacOsNative.GetIdentity);",
+            "VerifyLocation(path,",
+            "VerifySignature(path, MacOsNative.CheckCodeSignature);",
+            "RefuseShadowedDependencies(head,",
+            "loaded: false);",
+            "NativeLibrary.Load(path);",
+            "VerifyLoadedImage(path, loaded);",
+            "loaded: true);",
+        ];
+        var at = 0;
+        foreach (var step in order)
+        {
+            var found = source.IndexOf(step, at, StringComparison.Ordinal);
+            Assert.True(found >= 0, $"{step} is missing or out of order");
+            at = found + step.Length;
+        }
+        Assert.True(source.IndexOf("VerifySignature(path, MacOsNative.CheckCodeSignature);", at, StringComparison.Ordinal) > 0, "no signature check after the load");
+    }
+
 
     [Fact]
     public void GetAccountHomeDirectory_OnMacOs_IsAnExistingAbsoluteFolder_NotTakenFromHome()
@@ -700,12 +948,12 @@ public class MacOsNativeLibraryLoaderTests
     [InlineData("Windows", "HkdfGuard.Kms.Windows.v1", 1)] // Windows library on Windows: the Windows loader
     [InlineData("OSX", "hkdfguard_v1", 2)]      // macOS library on macOS: the macOS loader
     [InlineData("Linux", "HkdfGuard.Kms.Linux.v1", 3)] // Linux library on Linux: the Linux loader
-    [InlineData("Windows", "wintrust.dll", 0)]  // any other import: default
-    [InlineData("OSX", "libSystem.B.dylib", 0)]
-    [InlineData("Linux", "libc.so.6", 0)]
-    public void Resolver_SendsEachPlatformsLibraryToItsOwnLoader_AndEverythingElseToTheDefault(string platform, string libraryName, int expected)
+    [InlineData("Windows", "wintrust.dll", 9)]  // any other import: the system library loader
+    [InlineData("OSX", "libSystem.B.dylib", 9)]
+    [InlineData("Linux", "libc.so.6", 9)]
+    public void Resolver_SendsEachPlatformsLibraryToItsOwnLoader_AndEverythingElseToTheSystemLoader(string platform, string libraryName, int expected)
     {
-        var routed = NativeLibraryResolver.Route(libraryName, p => p == OSPlatform.Create(platform), () => 1, () => 2, () => 3);
+        var routed = NativeLibraryResolver.Route(libraryName, p => p == OSPlatform.Create(platform), () => 1, () => 2, () => 3, _ => 9);
 
         Assert.Equal(expected, (int)routed);
     }
@@ -723,9 +971,59 @@ public class MacOsNativeLibraryLoaderTests
         IntPtr Load() { loaded = true; return 1; }
 
         var refused = Assert.Throws<PlatformNotSupportedException>(
-            () => NativeLibraryResolver.Route(libraryName, p => p == OSPlatform.Create(platform), Load, Load, Load));
+            () => NativeLibraryResolver.Route(libraryName, p => p == OSPlatform.Create(platform), Load, Load, Load, _ => Load()));
 
         Assert.Contains(libraryName, refused.Message);
         Assert.False(loaded);
+    }
+
+    [Theory]
+    [InlineData("Windows", "wintrust.dll", @"C:\Windows\system32\wintrust.dll")]
+    [InlineData("Windows", "KERNEL32.DLL", @"C:\Windows\system32\KERNEL32.DLL")]
+    [InlineData("Windows", "version", null)]                     // no extension: not one of this assembly's imports
+    [InlineData("Windows", @"C:\app\wintrust.dll", null)]         // a path is never rebased
+    [InlineData("Windows", @"..\wintrust.dll", null)]
+    [InlineData("Windows", "../wintrust.dll", null)]
+    [InlineData("Windows", "libc.so.6", null)]
+    [InlineData("Linux", "libc.so.6", "libc.so.6")]              // by name: the copy already loaded
+    [InlineData("Linux", "libcrypto.so.3", null)]
+    [InlineData("Linux", "wintrust.dll", null)]
+    [InlineData("OSX", "/usr/lib/libSystem.B.dylib", "/usr/lib/libSystem.B.dylib")]
+    [InlineData("OSX", "libSystem.B.dylib", null)]               // only an absolute path is loaded as it is
+    [InlineData("FreeBSD", "libc.so.6", null)]
+    public void SystemLibraryPath_IsWhereTheSystemKeepsTheLibrary_OrNullForAnythingElse(string platform, string libraryName, string? expected)
+    {
+        var path = NativeLibraryResolver.SystemLibraryPath(libraryName, p => p == OSPlatform.Create(platform), @"C:\Windows\system32");
+
+        Assert.Equal(expected, path);
+    }
+
+    [Fact]
+    public void SystemLibraryPath_ToleratesASystemDirectoryWithATrailingSeparator()
+    {
+        Assert.Equal(@"C:\Windows\system32\version.dll", NativeLibraryResolver.SystemLibraryPath("version.dll", p => p == OSPlatform.Windows, @"C:\Windows\system32\"));
+    }
+
+    [WindowsFact]
+    public void Resolve_LoadsASystemImportFromTheSystemDirectory_NotBySearching()
+    {
+        var handle = NativeLibraryResolver.Resolve("wintrust.dll", typeof(NativeLibraryResolver).Assembly, DllImportSearchPath.AssemblyDirectory);
+
+        Assert.NotEqual(IntPtr.Zero, handle);
+        var module = System.Diagnostics.Process.GetCurrentProcess().Modules.Cast<System.Diagnostics.ProcessModule>().Single(m => m.BaseAddress == handle);
+        Assert.Equal(Path.Combine(Environment.SystemDirectory, "wintrust.dll"), module.FileName, ignoreCase: true);
+    }
+
+    [WindowsFact]
+    public void Resolve_LeavesANameThatIsNoSystemImport_ToTheDefault()
+    {
+        Assert.Equal(IntPtr.Zero, NativeLibraryResolver.Resolve("not a library", typeof(NativeLibraryResolver).Assembly, null));
+    }
+
+    [WindowsFact]
+    public void Resolve_NeverFallsBackToASearch_WhenTheSystemDirectoryHasNoSuchLibrary()
+    {
+        Assert.Throws<DllNotFoundException>(() =>
+            NativeLibraryResolver.Resolve("hkdfguard-no-such-system-library.dll", typeof(NativeLibraryResolver).Assembly, null));
     }
 }
