@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Wraps an IConfigurationRoot so that configuration holds only ciphertext. Values are decrypted on demand through an HkdfGuard KeyRing, each bound to its own configuration key.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
     <ProjectReference Include="..\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />

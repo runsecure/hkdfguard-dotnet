@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Interfaces and data types shared by the HkdfGuard packages: IKeyRing, IKeyWrapper, ICryptoProvider, IDataEncryptionKey, IDataProtector, the protected cache interfaces, and the pipeline protector and writer contracts.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.Diagnostics\HkdfGuard.Diagnostics.csproj" />
   </ItemGroup>

@@ -186,7 +186,8 @@ A supplied handler is configured only where it has nothing set already. The wrap
 certificate validation or client certificate callback the handler already has, and refuses instead,
 so two clients sharing one handler can't change what each other trusts: give each its own.
 `InsecureSkipVerify` is refused for a supplied handler outright, since it would turn off certificate
-checks for everything else using it. A custom CA only vouches for certificates issued for TLS
+checks for everything else using it; on the wrapper's own handler it is allowed, and logged as a
+warning if you pass the constructor a `logger`. A custom CA only vouches for certificates issued for TLS
 servers: a leaf whose extended key usage leaves out server authentication is refused.
 
 ## 5. Build a key ring with an ephemeral key

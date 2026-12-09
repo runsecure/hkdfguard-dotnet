@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Options and validation for binding the identity, policy and key files of an HkdfGuard KeyRing from configuration.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
   </ItemGroup>

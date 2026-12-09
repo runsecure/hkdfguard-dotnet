@@ -316,7 +316,7 @@ Node/Python mirror this layering, adding their own consumer branches as they cat
 | `HkdfGuard.Pipeline` | `SecretPipelineWriter` (the shared base of the secret stores' `ISecretPipelineWriter`s: takes a fixed list of secret names - `name` or `name#key` - and an `IPipelineDataProtector`, reads each secret once however many of its keys are listed, encrypts every value at once bound to its file name (`/` and `#` become `__`), keeps only the encrypted values, and writes them as one file per secret, the layout `FilePerSecretCache` reads, or as one JSON file of them all (`WriteJsonSecrets`), the file `JsonSecretsFileReadOnlyCache` reads - each also to a stream, as a tar archive of the files or as the JSON, for a remote command's stdin such as `ssh -T host sudo -n tar -x …`; no key ring is involved - a store's writer supplies only `ReadSecretAsync`) and `PinnedBody` (reads a response body into pinned memory). Implemented in `HkdfGuard.Pipeline.HashiCorpVault`, `HkdfGuard.Pipeline.AwsSecretsManager`, `HkdfGuard.Pipeline.AzureKeyVault` and `HkdfGuard.Pipeline.GoogleSecretManager`, which never reference the runtime caches. A value that isn't UTF-8 text is refused, since the protector encrypts text. Depends on `HkdfGuard.Abstractions` and `HkdfGuard.Cache` (for `FilePerSecretCache`'s file-name rule). |
 | `HkdfGuard.Pipeline.HashiCorpVault` | `HashiCorpVaultSecretPipelineWriter` (a `SecretPipelineWriter` over one HashiCorp Vault KV engine, version 1 or 2: `path` or `path#key`, a name without a key reading `HashiCorpVaultPipelineOptions.DefaultKey`; the token comes from an `IVaultTokenSource`, in pinned memory zeroed once sent, so no key ring is needed) and `HashiCorpVaultPipelineOptions`. Depends on `HkdfGuard.Pipeline` and `HkdfGuard.Integration.HashiCorpVault`. |
 | `HkdfGuard.Pipeline.AwsSecretsManager` | `AwsSecretsManagerSecretPipelineWriter` (a `SecretPipelineWriter` over AWS Secrets Manager: `name` for the whole SecretString or `name#key` for a member of a key/value secret, read with `GetSecretValue` through the writer's own client, whose pipeline hands the response body to the writer from pinned memory and the SDK an empty object; credentials from the SDK's default chain - IRSA or EKS Pod Identity on EKS - or given; a SecretBinary is refused). Depends on `HkdfGuard.Pipeline` and `AWSSDK.SecretsManager`. |
-| `HkdfGuard.Pipeline.AzureKeyVault` | `AzureKeyVaultSecretPipelineWriter` (a `SecretPipelineWriter` over one Azure Key Vault: `name` for a secret's whole value or `name#key` for a member of a JSON object value, read with Get Secret through the writer's own `SecretClient`, whose pipeline policy hands the response body to the writer from pinned memory and `SecretClient` an empty object; any `TokenCredential` - Workload Identity on AKS). Depends on `HkdfGuard.Pipeline` and `Azure.Security.KeyVault.Secrets`. |
+| `HkdfGuard.Pipeline.AzureKeyVault` | `AzureKeyVaultSecretPipelineWriter` (a `SecretPipelineWriter` over one Azure Key Vault: `name` for a secret's whole value or `name#key` for a member of a JSON object value, read with Get Secret through the writer's own `SecretClient`, whose pipeline policy hands the response body to the writer from pinned memory and `SecretClient` an empty object; any `TokenCredential` - Workload Identity on AKS; several writers may share one `SecretClientOptions`, though a fresh one each is tidier). Depends on `HkdfGuard.Pipeline` and `Azure.Security.KeyVault.Secrets`. |
 | `HkdfGuard.Pipeline.GoogleSecretManager` | `GoogleSecretManagerSecretPipelineWriter` (a `SecretPipelineWriter` over one Google Cloud project's Secret Manager: `id` for the latest version's whole payload or `id#key` for a member of a JSON object payload, read with AccessSecretVersion; each payload checked against its CRC32C and the secret it names, encrypted straight from the deserialized bytes and zeroed, as is gRPC's receive buffer; `Create` for a channel authorized by a `GoogleCredential` - Workload Identity on GKE - or the constructor for a caller's `CallInvoker`). Depends on `HkdfGuard.Pipeline` and `Google.Cloud.SecretManager.V1`. |
 | `HkdfGuard.Cache.AzureKeyVault` | `AzureKeyVaultSecretCache` - a `RemoteSecretCache` over one Azure Key Vault's secrets: on a miss it reads just the requested secret with `GetSecret`, taking the value out of the response body in pinned memory (a pipeline policy) so `SecretClient` never holds it as a string, encrypts it under the ring's current key bound to its name, and caches the ciphertext. Never lists the vault (needs only `get` on secrets); names Key Vault can't hold are reported missing without a call. Depends on `HkdfGuard.Cache` and `Azure.Security.KeyVault.Secrets`. |
 | `HkdfGuard.Cache.AwsSecretsManager` | `AwsSecretsManagerSecretCache` - a `RemoteSecretCache` over AWS Secrets Manager: on a miss it reads just the requested secret with `GetSecretValue`, taking the value out of the response body in pinned memory (a pipeline handler ahead of unmarshalling) so the SDK never holds it as a string, encrypts it under the ring's current key bound to its name, and caches the ciphertext. Never lists secrets (needs only `secretsmanager:GetSecretValue`); names match exactly, as Secrets Manager's do; names it can't hold are reported missing without a call. Depends on `HkdfGuard.Cache` and `AWSSDK.SecretsManager`. |
@@ -324,10 +324,10 @@ Node/Python mirror this layering, adding their own consumer branches as they cat
 | `HkdfGuard.Cache.HashiCorpVault` | `HashiCorpVaultSecretCache` - a `RemoteSecretCache` over one HashiCorp Vault KV secrets engine (version 2 or 1): on a miss it reads just the requested secret's path (`path#key` picks the key) over Vault's HTTP API, reading the unbuffered response body into pinned memory so the value is never a string, encrypts it under the ring's current key bound to its name, and caches the ciphertext. Never lists secrets (the token needs only `read`); paths match exactly, as Vault's do; names that aren't a path and key are reported missing without a call. Authentication is left to an `IVaultTokenProvider` (`StaticVaultToken` for a token you hold), both from `HkdfGuard.Integration.HashiCorpVault`, whose `VaultHttp` rules (address, retries, redirects, token handling) it follows. Depends on `HkdfGuard.Cache` and `HkdfGuard.Integration.HashiCorpVault`. |
 | `HkdfGuard.Integration.HashiCorpVault` | `VaultClient` - a port of HashiCorp's vault-client-go: generic `Read`/`Write`/`List`/`Delete` on any path, plus 103 typed methods and 77 request/response models (`Schema`) generated from Vault's OpenAPI spec (`openapi.json`, Vault API 1.15.0) for the endpoints `generator.json` names: logins and tokens (`Auth`), the KV, cubbyhole and transit engines (`Secrets`), and health, seal status and wrapping (`System`). vault-client-go's retries, rate limiting, namespaces, MFA, response wrapping, read-your-writes replication, callbacks, TLS and unix sockets, with stricter defaults (https except loopback, redirects refused unless enabled). Tokens are held only protected by a key-ring `IDataProtector`, supplied by an `IVaultTokenProvider`, decrypted into the request header and zeroed once sent; login and wrapping tokens in responses are protected as they're read. Also home to what every HkdfGuard Vault package shares: the token types (`IVaultTokenProvider`/`StaticVaultToken`, protected by a key ring; `IVaultTokenSource`/`StaticVaultTokenSource`, plaintext in pinned memory, for code that runs before there is a key ring) and `VaultHttp` (address and path rules, the default handler, sending with a token and zeroing it, retry checks and backoff, Vault's error bodies). Depends on `HkdfGuard.Abstractions` and `Microsoft.Extensions.Logging.Abstractions`. See [Call Vault's API with the HashiCorp Vault client](docs/how-to/use-hashicorp-vault-client.md). |
 | `HkdfGuard.Integration.HashiCorpVault.Generator` (`tools/`) | Generates `HkdfGuard.Integration.HashiCorpVault`'s `Generated/` folder from its `openapi.json`, as vault-client-go's openapi-generator templates do, for the operations its `generator.json` includes: `dotnet run --project tools/HkdfGuard.Integration.HashiCorpVault.Generator`. Not shipped. |
-| `HkdfGuard.EncryptedConfiguration` | `ProtectedConfigurationRoot` (an `IProtectedConfigurationRoot`) - wraps an `IConfigurationRoot`, revealing values formatted as protected secrets via a `KeyRing`; configuration itself only ever holds ciphertext, and `Decrypt` reads fresh from the underlying root every time so `Reload` takes effect immediately. Each value is bound to its own configuration key (`ProtectedConfigurationPurpose`), so a value copied to another key fails to decrypt. |
+| `HkdfGuard.EncryptedConfiguration` | `ProtectedConfigurationRoot` (an `IProtectedConfigurationRoot`) - wraps an `IConfigurationRoot`, revealing values formatted as protected secrets via a `KeyRing`; configuration itself only ever holds ciphertext, and `Decrypt` reads fresh from the underlying root every time so `Reload` takes effect immediately. Each value is bound to its own configuration key (`ProtectedConfigurationPurpose`), so a value copied to another key fails to decrypt. A key with no value, or a plain one, reads as missing; a value marked as protected (`enc::v...`) that doesn't parse - cut short, edited - throws `FormatException` rather than reading as missing, so a lookup can't fall through to another source past a damaged secret (a custom `IEncryptedFormatProvider` opts in by implementing `HasFormatMarker`). |
 | `HkdfGuard.Integration.ConfigurationResolver` | `ProtectedCacheValueProvider` - a [ConfigurationResolver](https://github.com/runsecure/configurationresolver-dotnet) value provider over any `IProtectedReadOnlyCache`, so `${name}` items in a template (a connection string, a config file) resolve from the protected caches and `IProtectedConfigurationRoot`: each value decrypted straight into the resolver's destination, or through a stack or pinned buffer zeroed afterwards, never a string (`TryGetValue` throws unless `AllowStringValues` is set). `PrefetchAsync` fetches a template's keys from a remote cache without blocking, so `Resolve` then reads only from memory; `AddProtectedCache` adds one to a `ConfigurationResolverBuilder`. `ResolvingProtectedCacheCollection` is a `ProtectedCacheCollection` whose values may be templates: on the first lookup of a value from a source added with `AddTemplateSource` that holds items, it resolves them from every source (then any added value providers), encrypts the result under the ring's current key bound to its name, and caches it until `Invalidate(name)` or `Clear()`. Values from a source added with `Add` are never templates and are answered unchanged, `${...}` or not - so a shared store others can write to can't make the application pull its own secrets into a value; values without items are answered by their source unchanged, and names match exactly. Depends on `HkdfGuard.Abstractions` and `ConfigurationResolver`. |
 | `HkdfGuard.DependencyInjection` | `AddKeyRingAsync` - builds a `KeyRing` asynchronously at registration and registers it as a singleton in an `IServiceCollection`. |
-| `HkdfGuard.Options` | `HkdfGuardOptions`/`HkdfGuardOptionsValidator`/`HkdfGuardOptionsExtensions.ApplyTo` - a plain-data mirror of `KeyRingBuilder`'s configuration surface (`ServiceName`, `KeyRefreshInterval`, `MaxRefreshFailures`/`FailOpenOnRefreshFailure`, the ephemeral rotation and retention, `KeyFileMaxAgeDays`, key files, ephemeral keys), for binding a `KeyRing`'s identity/policy/key files from configuration. |
+| `HkdfGuard.Options` | `HkdfGuardOptions`/`HkdfGuardOptionsValidator`/`HkdfGuardOptionsExtensions.ApplyTo` - a plain-data mirror of `KeyRingBuilder`'s configuration surface (`ServiceName`, `KeyRefreshInterval`, `MaxRefreshFailures`/`FailOpenOnRefreshFailure`, the ephemeral rotation and retention, `KeyFileMaxAgeDays`, key files, ephemeral keys), for binding a `KeyRing`'s identity/policy/key files from configuration. `ApplyTo` doesn't run the validator - partial options are fine - but it throws `ArgumentException` for the two pairs of settings that contradict each other (`FailOpenOnRefreshFailure` with `MaxRefreshFailures`, `DisableEphemeralKeyRotation` with `EphemeralKeyRotationHours`) rather than let the later one win. |
 | `HkdfGuard.Options.Certificate` | `CertificateOptions`/`CertificateOptionsValidator`/`CertificateOptionsLoader` - a plain-data description of where one `X509Certificate2` and its private key are opened from: exactly one of a Windows certificate store or a macOS keychain (an X509 `StoreLocation` and `StoreName`, and the certificate's subject distinguished name - so a renewal under the same subject needs no configuration change, and the one opened is the one valid now that expires last), an OpenSSL 3 provider on Linux (`tpm2` or `pkcs11`, the key's URI, and the certificate as a PEM file - .NET's own `X509Store` on Linux is unprotected key files, so it isn't offered), or a PKCS#12 or PEM file. A file's key must be password-protected, and the password is never in the options: `PasswordSecretName` names the secret it is read from, unless `AllowUnprotectedPrivateKey` is set for development. The validator refuses a native source on another operating system, a subject that isn't a distinguished name, and a thumbprint that isn't 40 or 64 hex digits. `CertificateOptionsLoader` (`Load`/`LoadAsync`) validates the options and opens the `X509Certificate2`: from a store, the certificate with that subject that is valid now - with its private key, when required - and expires last; from Linux, the PEM certificate with the OpenSSL provider key attached; from a file, with its password decrypted from an `IProtectedReadOnlyCache` into pinned memory, zeroed once the key is read, and the key imported non-exportable and not persisted (a PEM key on Windows is moved out of the ephemeral key .NET imports it as, so SChannel can present it). A certificate that isn't valid now, or lacks a required private key, is refused. `Thumbprint` (SHA-1 or SHA-256 hex, however it was copied) pins the one certificate to open: from a store it chooses only the certificate with that hash, with `Subject` then optional, so another certificate added under the same subject by whoever can write to the store is never picked; from a file or Linux certificate file the certificate read must have it, so a replaced file is refused. Every certificate and key file is read through `TrustedFile` with the loader's `KeyFileTrust` (administrators only by default): refused unless only those principals could have written or replaced it and the folders above it, and read into pinned memory zeroed once parsed. Opening the OpenSSL provider key and the operating system's own store is excluded from coverage, as the native bindings are. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Microsoft.Extensions.Options`. |
 | `HkdfGuard.SystemdCredentials` | Linux only. `SystemdCredentials` runs `systemd-creds` by absolute path, never through a shell: `EncryptAsync` writes the plaintext to its stdin and has it write the encrypted credential file, bound to its name and to the host key, the TPM or both (`SystemdCredentialKey`); `DecryptAsync` reads the value from its stdout straight into pinned memory (a `SystemdCredential`, zeroed on dispose). `ReadLoadedCredential` reads a credential systemd decrypted for the service (`LoadCredentialEncrypted=`) from its in-memory credentials directory under /run. `SystemdCredentialSource` is an `IProtectedReadOnlyCache` over both - loaded credentials first, then encrypted files - for `CertificateOptionsLoader`'s password, say. Decrypting a system credential directly needs root (the host key) or TPM access; an unprivileged service uses `LoadCredentialEncrypted=` or `--user` credentials (systemd 256+). Running the real `systemd-creds` is excluded from coverage; its integration test runs on Linux when `HKDFGUARD_TEST_SYSTEMD_CREDS` is 1. Depends on `HkdfGuard.Abstractions`. |
 | `HkdfGuard.Diagnostics.Test`, `HkdfGuard.Abstractions.Test`, `HkdfGuard.CryptoProvider.AesGcm256.Test`, `HkdfGuard.KeyWrapping.V1.Test`, `HkdfGuard.SecureFile.Test`, `HkdfGuard.KeyWrapping.AwsKms.Test`, `HkdfGuard.KeyWrapping.AzureKeyVault.Test`, `HkdfGuard.KeyWrapping.GoogleKms.Test`, `HkdfGuard.KeyWrapping.HashiCorpVault.Test`, `HkdfGuard.DataEncryptionKey.Test`, `HkdfGuard.Cache.Test`, `HkdfGuard.Cache.JsonSecretsFile.Test`, `HkdfGuard.Cache.AzureKeyVault.Test`, `HkdfGuard.Cache.AwsSecretsManager.Test`, `HkdfGuard.Cache.GoogleSecretManager.Test`, `HkdfGuard.Cache.HashiCorpVault.Test`, `HkdfGuard.Integration.HashiCorpVault.Test`, `HkdfGuard.EncryptedConfiguration.Test`, `HkdfGuard.Integration.ConfigurationResolver.Test`, `HkdfGuard.DependencyInjection.Test`, `HkdfGuard.Options.Test`, `HkdfGuard.Options.Certificate.Test`, `HkdfGuard.SystemdCredentials.Test` | xUnit test suites, maintained at full line/branch coverage for their respective projects. |
@@ -396,7 +396,8 @@ On **Windows**, before mapping it, `WindowsNativeLibraryLoader` requires all of 
   pinned, because Artifact Signing reissues them often. This verification makes no network calls.
 - No certificate in the signer's chain has been revoked. Checked once per process, after every
   other check has passed, by a second verification that may fetch revocation information over the
-  network. Only a definite "revoked" refuses the load; if revocation servers can't be reached, or
+  network. Only a definite "revoked" (`CERT_E_REVOKED` or `CRYPT_E_REVOKED`) refuses the load; if
+  revocation servers can't be reached, or
   give no answer, the library loads, so a host with no network still starts. On a host whose
   network silently drops traffic rather than refusing it, the first load can stall once until the
   revocation lookup times out.
@@ -407,10 +408,18 @@ On **Windows**, before mapping it, `WindowsNativeLibraryLoader` requires all of 
   (0.9.0). An older release, or one with no version resource, is refused even though it is
   genuinely signed.
 
-Its dependencies are then loaded from System32 only, and after loading, the module Windows mapped
+Its dependencies are then loaded from System32 only (`LoadLibraryEx` with
+`LOAD_LIBRARY_SEARCH_SYSTEM32`, called directly: `NativeLibrary.Load` drops that flag for an
+absolute path), and after loading, the module Windows mapped
 must be the verified file (`GetModuleFileNameW`), so neither a same-named DLL already in the process
 nor loader redirection can stand in for it. Any failed check throws, with no fallback, so a DLL
 planted on `PATH` or beside the application is never loaded.
+
+The system libraries these checks themselves call (`wintrust.dll`, `version.dll` and `kernel32.dll`
+on Windows, `libc.so.6` on Linux, libSystem and the Security and CoreFoundation frameworks on macOS)
+are loaded by the package's own resolver from where the system keeps them, with no search. Left to
+the runtime, each would first be looked for in the host's native search directories - in a
+self-contained or single-file deployment, the application folder.
 
 On **macOS**, `MacOsNativeLibraryLoader` uses the system install whenever it exists, and the
 per-user install only when there is no system install. Anything running as the user can write to
@@ -433,7 +442,20 @@ system install that merely can't be examined (say, a directory this process may 
   (`MFW3T8R8J3`). A development-signed build, or any other binary the team signs, is refused.
 - The library's own version - its `LC_ID_DYLIB` current version, in the Mach-O header the
   signature covers - is at least `MinimumLibraryVersion` (0.9.0). An older release is refused even
-  though it is genuinely signed, so it can't be put in place of a current one.
+  though it is genuinely signed, so it can't be put in place of a current one. A universal (fat)
+  file is refused outright: releases are a single arm64 image, and the header that decides which
+  slice dyld maps is covered by no signature.
+- Nothing changed while it was being checked. Each check, and `dlopen`, looks the path up afresh,
+  so the file and its two install directories are recorded before the first check (device, inode,
+  size, modification time and inode change time) and compared again just before `dlopen` and just
+  after it, when the signature is also checked a second time. Any difference refuses the load.
+
+That last check detects a replacement; it cannot prevent one. A system install can only be changed
+by root. A per-user install can be changed by anything running as the user, which can swap an
+impostor in for the instant of the load and the genuine file back: the swap is noticed, but if it
+lands just before `dlopen` the impostor's initializers have already run. **A per-user install is
+therefore no defence against other code running as the same user.** Use the system install
+wherever that matters.
 
 Certificate revocation is not checked on macOS. Apple's code-signing check can be told to require
 it, but then a host that can't reach Apple's servers couldn't load the library, turning a network
@@ -450,8 +472,11 @@ prefer it to a per-user install in production.
 name in every `DYLD_LIBRARY_PATH` directory, and the `dotnet` host honours `DYLD_*` variables
 despite its hardened runtime. So the loader refuses, before loading, if a `DYLD_LIBRARY_PATH`
 directory contains a `libhkdfguard.dylib`; and after loading it asks dyld which file it really
-mapped, unloading and refusing anything but the verified path. The library's own dependencies are
-absolute system paths and need no such check.
+mapped, unloading and refusing anything but the verified path. dyld does the same for the
+libraries the native library itself loads, absolute install names or not, so the loader reads
+those from the library's signed load commands and refuses if a `DYLD_LIBRARY_PATH` directory holds
+a file with one of their names. Only its direct dependencies are looked for, not what those load
+in turn.
 
 The loader also refuses while `DYLD_INSERT_LIBRARIES`, `DYLD_FRAMEWORK_PATH`,
 `DYLD_VERSIONED_LIBRARY_PATH`, `DYLD_VERSIONED_FRAMEWORK_PATH` or `DYLD_IMAGE_SUFFIX` is set: each
@@ -881,7 +906,9 @@ int written = secrets.Decrypt("Db-Password", buffer); // 0 if the secret doesn't
 Secret IDs are matched exactly, as Secret Manager matches them, so `Db` and `db` are separate
 secrets and separate entries; anything but 1-255 ASCII letters, digits, hyphens and underscores
 returns 0 without a call. The payload is cached as its bytes. `Create` makes and owns a channel;
-to use your own, pass its `CallInvoker` to the constructor instead. A payload whose
+to use your own, pass its `CallInvoker` to the constructor instead, and make that channel with
+`GrpcChannelOptions.CompressionProviders` set to an empty list as `Create` does: gRPC reads a
+compressed response into a pooled buffer the cache can't zero. A payload whose
 CRC32C doesn't match the checksum Google returns, or a response naming a different secret, is
 refused with a `CryptographicException`. A secret that doesn't exist or has no versions returns 0;
 a disabled or destroyed latest version, like any other failure, throws the gRPC `RpcException`.
@@ -925,7 +952,8 @@ every fetch fails with 403. The address must be https except on loopback, and th
 handler follows no redirects, which would carry the token elsewhere. To trust a private CA or
 present a client certificate, set `Tls` (`VaultTlsOptions`: PEM, or a password-protected PKCS#12
 key store whose password the key ring encrypts), the same options the transit key wrapper takes; to
-use a proxy, pass a handler in the options. A `SocketsHttpHandler` or `HttpClientHandler` follows
+use a proxy other than the system's, pass a handler in the options (the cache's own handler
+uses the system proxy or `HTTPS_PROXY`, but always reaches a loopback address directly). A `SocketsHttpHandler` or `HttpClientHandler` follows
 redirects by default, and .NET drops only the `Authorization` header when it does, so the cache
 refuses one with `AllowAutoRedirect` still on - set it to `false`, or set the cache's
 `AllowRedirects` if every redirect target may see the token. `Namespace` sets
@@ -1325,11 +1353,12 @@ from strong naming, which these assemblies don't use.
 ### Cutting a release
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.9.2
+git push origin v0.9.2
 ```
 
-The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
+The tagged commit must be on `main`; a tag anywhere else fails the workflow before anything is
+built or signed. The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
 version without the `v` is stamped into every assembly and package. `Version` in
 `Directory.Build.props` is only what a plain local build stamps in; keep it at the release being
 prepared, updating it alongside the tag. The **Release** workflow
@@ -1340,12 +1369,16 @@ prepared, updating it alongside the tag. The **Release** workflow
    access.
 2. **sign** (Windows x64, in the `release` environment): signs each project's assembly, packs with
    `--no-build` so the packages carry the signed assemblies, opens every package to verify each
-   assembly in it is validly signed and timestamped, and attests build provenance of the packages
+   assembly in it is validly signed by the publisher above (subject, Artifact Signing profile and
+   root) and timestamped, and attests build provenance of the packages
    and assemblies. Any failure fails the release; there is no unsigned fallback.
 3. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
    `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
-
-Nothing is pushed to a NuGet feed yet.
+4. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
+   `.nupkg` and `.snupkg` files to nuget.org. It signs in with
+   [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
+   (OIDC), so no API key is stored. A version pushed to nuget.org can be unlisted but never
+   replaced; re-running the job after a partial push skips the packages already there.
 
 The **CI** workflow (`ci.yml`) runs on every push to `main` and every pull request. It builds,
 tests and packs exactly as a release does, but unsigned, with no secrets, no `release` environment
@@ -1369,6 +1402,25 @@ These are Azure and GitHub settings, not code:
 The signing account, profile and endpoint are in `build/signing/metadata.json`, which holds no
 secrets.
 
+Pushing to nuget.org needs three more:
+
+5. **Trusted Publishing policy.** On nuget.org (profile menu > Trusted Publishing), add a policy
+   for repository owner `runsecure`, repository `hkdfguard-dotnet`, workflow file `release.yml` and
+   environment `nuget`. The policy's owner must own the `HkdfGuard.*` packages, or be able to
+   create them.
+6. **Repository secret** `NUGET_USER`: the nuget.org profile name (not the email address) of the
+   account that owns the policy.
+7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`. Add required
+   reviewers to it if each push to nuget.org should be approved by hand.
+
+And one that decides who can release at all:
+
+8. **Tag ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `v*` tags that restricts
+   creating, updating and deleting them to the people who cut releases. A pushed tag runs the
+   tagged commit's own copy of `release.yml`, so the workflow's check that the commit is on `main`
+   catches a mistake but not someone who edits it out. The ruleset, and required reviewers on the
+   `release` and `nuget` environments, are what hold against that.
+
 ### Signing on a developer machine
 
 ```powershell
@@ -1379,7 +1431,8 @@ This checks the signing setup first, then cleans, builds, tests, signs, packs in
 `artifacts\packages`, and verifies the assemblies inside every package. It needs:
 
 - Windows x64, with the Windows SDK signing tools 10.0.22621 or newer (`signtool.exe`);
-- the Artifact Signing client tools: `winget install -e --id Microsoft.Azure.ArtifactSigningClientTools`;
+- the Artifact Signing client tools: `winget install -e --id Microsoft.Azure.ArtifactSigningClientTools`
+  (the script refuses a signing plugin that isn't validly signed by Microsoft);
 - the Azure CLI, signed in (`az login`) as an account holding the Signer role above.
 
 The signing helpers are `scripts/ArtifactSigning.ps1` (ported from `hkdfguard-native-windows`) and

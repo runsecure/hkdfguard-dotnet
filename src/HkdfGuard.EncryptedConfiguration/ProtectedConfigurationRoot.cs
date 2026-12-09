@@ -21,7 +21,10 @@ namespace HkdfGuard.EncryptedConfiguration;
 /// false. So the root can sit in a ProtectedCacheCollection, or supply a template's items, beside
 /// sources that hold those values, and a plain value is never mistaken for a secret. A value in the
 /// protected format that doesn't decrypt - altered, moved from another key, or under a key the ring
-/// doesn't hold - still throws.
+/// doesn't hold - still throws. So does one that is marked as protected (it starts <c>enc::v</c>, in
+/// the default format) but doesn't parse - cut short, say: FormatException, from every member. With a
+/// format provider of your own, implement IEncryptedFormatProvider.HasFormatMarker to get the same;
+/// without it, a value that doesn't parse is taken for a plain one.
 /// </para>
 /// </summary>
 public sealed class ProtectedConfigurationRoot(IConfigurationRoot configurationRoot, KeyRing keyRing)
@@ -110,7 +113,7 @@ public sealed class ProtectedConfigurationRoot(IConfigurationRoot configurationR
         => TryProtected(name, out _, out _, out maxLength);
 
     // name's value and its protector, if it has a value in the protected format; false - reported
-    // missing - if it has no value, or a plain one the format provider doesn't parse.
+    // missing - if it has no value, or a plain one: unmarked, and the format provider doesn't parse it.
     private bool TryProtected(string name, out string value, out IDataProtector protector, out int maxLength)
     {
         value = configurationRoot[name]!;
@@ -125,9 +128,11 @@ public sealed class ProtectedConfigurationRoot(IConfigurationRoot configurationR
             maxLength = protector.GetMaxDecryptedLength(value);
             return true;
         }
-        catch (FormatException)
+        catch (FormatException) when (!keyRing.HasFormatMarker(value))
         {
-            // Not a protected value at all - nothing to decrypt, and nothing to report but that.
+            // Not a protected value at all - nothing to decrypt, and nothing to report but that. One
+            // marked as protected that doesn't parse (cut short, edited, too long) is damaged, and
+            // that is thrown: read as missing, a lookup would fall through to another source.
             return false;
         }
     }

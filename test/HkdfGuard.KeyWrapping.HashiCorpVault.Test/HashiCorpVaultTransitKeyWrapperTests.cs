@@ -788,5 +788,43 @@ public class HashiCorpVaultTransitKeyWrapperTests
         await Assert.ThrowsAsync<ArgumentException>(async () => await wrapper.ReadKeyFileAsync(path));
     }
 
+    [Fact]
+    public void TurningCertificateVerificationOff_IsLoggedAsAWarning()
+    {
+        var logger = new WarningLogger();
+
+        using var insecure = new HashiCorpVaultTransitKeyWrapper(FakeTransit.Address, FakeTransit.KeyName, new FakeTokenSource(),
+            options: new HashiCorpVaultTransitKeyWrapperOptions { Tls = new VaultTlsOptions { InsecureSkipVerify = true } }, logger: logger);
+
+        Assert.Contains("not being verified", Assert.Single(logger.Warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TlsOptionsThatStillVerify_LogNoWarning()
+    {
+        var logger = new WarningLogger();
+
+        using var verifying = new HashiCorpVaultTransitKeyWrapper(FakeTransit.Address, FakeTransit.KeyName, new FakeTokenSource(),
+            options: new HashiCorpVaultTransitKeyWrapperOptions { Tls = new VaultTlsOptions { ServerName = "vault.internal" } }, logger: logger);
+
+        Assert.Empty(logger.Warnings);
+    }
+
+    private sealed class WarningLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+                Warnings.Add(formatter(state, exception));
+        }
+    }
+
     private sealed class LoggingHandler(HttpMessageHandler inner) : DelegatingHandler(inner);
 }

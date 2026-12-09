@@ -339,4 +339,60 @@ public class ProtectedConfigurationRootTests
         Assert.Equal("real-secret", DecryptToString(sut, "Secret"));
         Assert.Throws<AuthenticationTagMismatchException>(() => sut.Decrypt("\u017Fecret", new char[64]));
     }
+    [Theory]
+    [InlineData("truncated")]
+    [InlineData("edited")]
+    [InlineData("no payload")]
+    [InlineData("too long")]
+    public async Task AValueMarkedProtectedThatDoesntParse_Throws_RatherThanReadingAsMissing(string damage)
+    {
+        // Read as missing, a lookup would fall through to another source - a default, an older
+        // value - with nothing to say the protected one was damaged.
+        var keyRing = await CreateKeyRingAsync();
+        var good = keyRing.CreateProtector(ProtectedConfigurationPurpose.For("Bad")).Encrypt("s3cret");
+        var damaged = damage switch
+        {
+            "truncated" => good[..^3],
+            "edited" => good[..^4] + "!!!!",
+            "no payload" => "enc::v1",
+            _ => good + new string('A', 8192),
+        };
+        var configurationRoot = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Bad"] = damaged })
+            .Build();
+        var sut = new ProtectedConfigurationRoot(configurationRoot, keyRing);
+        var cache = (IProtectedReadOnlyCache)sut;
+
+        Assert.Throws<FormatException>(() => sut.Decrypt("Bad", new char[64]));
+        Assert.Throws<FormatException>(() => sut.Decrypt("Bad", new byte[64]));
+        Assert.Throws<FormatException>(() => sut.TryGetMaxDecryptedLength("Bad", out _));
+        await Assert.ThrowsAsync<FormatException>(async () => await cache.DecryptAsync("Bad", new char[64].AsMemory()));
+        await Assert.ThrowsAsync<FormatException>(async () => await cache.GetMaxDecryptedLengthAsync("Bad"));
+    }
+
+    [Fact]
+    public async Task WithAFormatProviderThatMarksNothing_AValueThatDoesntParse_IsStillMissing()
+    {
+        var keyRing = new KeyRing(new UnmarkedFormatProvider());
+        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60)));
+        var configurationRoot = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Odd"] = "enc::v1::cut sho" })
+            .Build();
+        var sut = new ProtectedConfigurationRoot(configurationRoot, keyRing);
+
+        Assert.Equal(0, sut.Decrypt("Odd", new char[64]));
+        Assert.False(sut.TryGetMaxDecryptedLength("Odd", out _));
+    }
+
+    // The default format, from a provider that doesn't implement HasFormatMarker.
+    private sealed class UnmarkedFormatProvider : IEncryptedFormatProvider
+    {
+        private readonly DefaultFormatProvider _inner = new();
+
+        public string Format(KeyTrackingValue value) => _inner.Format(value);
+
+        public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted) => _inner.Parse(encrypted);
+
+        public int GetMaxDecryptedLength(ReadOnlySpan<char> encrypted) => _inner.GetMaxDecryptedLength(encrypted);
+    }
 }

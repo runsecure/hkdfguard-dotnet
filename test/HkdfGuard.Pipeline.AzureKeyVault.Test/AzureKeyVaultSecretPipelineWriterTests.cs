@@ -145,6 +145,49 @@ public sealed class AzureKeyVaultSecretPipelineWriterTests : SecretPipelineWrite
         using var defaults = new AzureKeyVaultSecretPipelineWriter(FakeKeyVault.VaultUri, new FakeCredential(), Protector, ["Item"]);
     }
 
+    [Fact]
+    public async Task TwoWritersOnTheSameOptions_BothReadTheirSecrets()
+    {
+        // Each adds the policy to the options, so the second writer's pipeline holds it twice; the
+        // outer copy used to capture the "{}" the inner one left, and every secret read as missing.
+        _vault.Set("Item", "s3cret");
+        var options = _vault.Options();
+        using var first = Create(Protector, ["Item"], options);
+        using var second = Create(Protector, ["Item"], options);
+        using var third = Create(Protector, ["Item"], options);
+
+        await first.PullSecretsAsync();
+        await second.PullSecretsAsync();
+        await third.PullSecretsAsync();
+
+        foreach (var writer in new[] { first, second, third })
+            Assert.Equal("s3cret", Decrypt(writer.ProtectedSecrets["Item"], "Item"));
+        Assert.All(_vault.BodiesSeenBySecretClient, body => Assert.Equal("{}", body));
+    }
+
+    [Fact]
+    public async Task ARetriedRead_IsCapturedOnTheAttemptThatSucceeds()
+    {
+        // The policy runs once per attempt, on one message: what marks the first attempt as being
+        // captured must not make the retry look like a second copy of the policy.
+        _vault.Set("Item", "s3cret");
+        _vault.FailWith = HttpStatusCode.ServiceUnavailable;
+        _vault.OnGet = () =>
+        {
+            if (_vault.Gets.Count > 1)
+                _vault.FailWith = null;
+        };
+        var options = _vault.Options();
+        options.Retry.MaxRetries = 1;
+        options.Retry.Delay = TimeSpan.FromMilliseconds(1);
+        using var writer = Create(Protector, ["Item"], options);
+
+        await writer.PullSecretsAsync();
+
+        Assert.Equal("s3cret", Decrypt(writer.ProtectedSecrets["Item"], "Item"));
+        Assert.Equal(["Item", "Item"], _vault.Gets);
+    }
+
     // Nearest the transport, so the writer's policy sees a 200 with no body.
     private sealed class DropContent : HttpPipelineSynchronousPolicy
     {

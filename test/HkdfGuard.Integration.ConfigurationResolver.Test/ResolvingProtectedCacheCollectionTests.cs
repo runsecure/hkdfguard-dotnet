@@ -46,6 +46,47 @@ public class ResolvingProtectedCacheCollectionTests
         return Encoding.UTF8.GetString(result, 0, collection.Decrypt(name, result));
     }
 
+    // The buffer a template is read into holds plaintext as soon as the source starts writing it.
+    [Fact]
+    public async Task ATemplateBuffer_IsZeroed_WhenReadingTheSourceFails()
+    {
+        var (collection, source) = await CreateAsync();
+        source.OnFirstDecrypt = ("conn", () => throw new IOException("The source failed mid-read."));
+        var buffer = Enumerable.Repeat((byte)0x5A, 64).ToArray();
+
+        Assert.Throws<IOException>(() => collection.ReadTemplate(source, "conn", buffer, out _, out _));
+
+        Assert.All(buffer, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public async Task ATemplateBuffer_IsZeroed_WhenTheValueHoldsNoItems_AndReturnedWhenItDoes()
+    {
+        var (collection, source) = await CreateAsync();
+        var plain = new byte[64];
+        var template = new byte[64];
+
+        Assert.Null(collection.ReadTemplate(source, "password", plain, out var plainLength, out var plainReader));
+        Assert.Same(template, collection.ReadTemplate(source, "conn", template, out var length, out var reader));
+
+        Assert.Equal("s3cret".Length, plainLength);
+        Assert.Null(plainReader);
+        Assert.All(plain, b => Assert.Equal(0, b));
+        Assert.Equal("Host=${host};Password=${password}", Encoding.UTF8.GetString(template, 0, length));
+        Assert.Equal(["host", "password"], reader!.Keys());
+    }
+
+    [Fact]
+    public async Task ALookup_WhoseSourceFails_Propagates_AndTheNextOneWorks()
+    {
+        var (collection, source) = await CreateAsync();
+        source.OnFirstDecrypt = ("conn", () => throw new IOException("The source failed mid-read."));
+
+        Assert.Throws<IOException>(() => collection.Decrypt("conn", new char[64]));
+
+        Assert.Equal("Host=db.internal;Password=s3cret", DecryptChars(collection, "conn"));
+    }
+
     [Fact]
     public async Task Template_IsResolvedFromTheSources_AndCached()
     {

@@ -58,7 +58,7 @@ public sealed partial class AuthApi
     {
         ArgumentNullException.ThrowIfNull(roleName);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/auth/token/create/" + VaultClient.EscapePathSegment(roleName);
+        var requestPath = "/v1/auth/token/create/" + VaultClient.EscapeNameSegment(roleName);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -453,7 +453,7 @@ public sealed partial class AuthApi
     {
         ArgumentNullException.ThrowIfNull(username);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "ldap")) + "/login/" + VaultClient.EscapePathSegment(username);
+        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "ldap")) + "/login/" + VaultClient.EscapeNameSegment(username);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -470,7 +470,7 @@ public sealed partial class AuthApi
     {
         ArgumentNullException.ThrowIfNull(role);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "oci")) + "/login/" + VaultClient.EscapePathSegment(role);
+        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "oci")) + "/login/" + VaultClient.EscapeNameSegment(role);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -487,7 +487,7 @@ public sealed partial class AuthApi
     {
         ArgumentNullException.ThrowIfNull(username);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "okta")) + "/login/" + VaultClient.EscapePathSegment(username);
+        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "okta")) + "/login/" + VaultClient.EscapeNameSegment(username);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -502,7 +502,7 @@ public sealed partial class AuthApi
     public Task<VaultResponse<Dictionary<string, JsonElement>>?> OktaVerifyAsync(string nonce, VaultRequestOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(nonce);
-        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "okta")) + "/verify/" + VaultClient.EscapePathSegment(nonce);
+        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "okta")) + "/verify/" + VaultClient.EscapeNameSegment(nonce);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Get, requestPath, null, query, options, cancellationToken);
     }
@@ -534,7 +534,7 @@ public sealed partial class AuthApi
     {
         ArgumentNullException.ThrowIfNull(urlusername);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "radius")) + "/login/" + VaultClient.EscapePathSegment(urlusername);
+        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "radius")) + "/login/" + VaultClient.EscapeNameSegment(urlusername);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }
@@ -551,7 +551,7 @@ public sealed partial class AuthApi
     {
         ArgumentNullException.ThrowIfNull(username);
         ArgumentNullException.ThrowIfNull(request);
-        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "userpass")) + "/login/" + VaultClient.EscapePathSegment(username);
+        var requestPath = "/v1/auth/" + VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, "userpass")) + "/login/" + VaultClient.EscapeNameSegment(username);
         var query = VaultClient.QueryParameters(options);
         return _client.SendAsync<Dictionary<string, JsonElement>>(HttpMethod.Post, requestPath, request, query, options, cancellationToken);
     }

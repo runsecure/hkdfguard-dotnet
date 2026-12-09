@@ -213,7 +213,9 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// </summary>
     internal static void ReplaceFile(string path, Action<Stream> write)
     {
-        var temporary = Path.Join(Path.GetDirectoryName(path), $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        // Not built from the file's own name: at up to 255 characters that would leave no room for
+        // the rest, and a name that passed validation would fail here, partway through a run.
+        var temporary = Path.Join(Path.GetDirectoryName(path), $".{Guid.NewGuid():N}.tmp");
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows())
             options.UnixCreateMode = SecretFileMode; // the umask can only take bits away, never add write

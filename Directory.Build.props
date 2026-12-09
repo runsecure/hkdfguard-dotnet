@@ -15,7 +15,7 @@
        scripts\build-signed.bat pass their own with -p:Version, which overrides this. Keep it at the
        release being prepared: update it alongside the tag. -->
   <PropertyGroup>
-    <Version>0.9.1</Version>
+    <Version>0.9.2</Version>
   </PropertyGroup>
 
   <!-- Supply chain. Every project records its full resolved dependency graph, content hashes
@@ -44,6 +44,22 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+
+  <!-- What nuget.org shows for every package. Each project under src\ adds its own Description.
+       build\package\README.md is the page nuget.org renders: it is shared by every package, so
+       it describes HkdfGuard as a whole and links only to absolute URLs. -->
+  <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('.Test')) And '$(MSBuildProjectName)' != 'HkdfGuard.Benchmarks'">
+    <Authors>Torin Blair</Authors>
+    <PackageProjectUrl>https://github.com/runsecure/hkdfguard-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/runsecure/hkdfguard-dotnet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>hkdfguard;encryption;secrets;key-management;aes-gcm;tpm;secure-enclave;kms;security</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="!$(MSBuildProjectName.EndsWith('.Test')) And '$(MSBuildProjectName)' != 'HkdfGuard.Benchmarks'">
+    <None Include="$(MSBuildThisFileDirectory)build\package\README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 
   <!-- Every *.Test project shares these: not packable, and xUnit's own API available without a
        per-file using directive. -->

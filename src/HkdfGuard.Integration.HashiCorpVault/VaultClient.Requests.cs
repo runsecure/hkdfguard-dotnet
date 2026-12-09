@@ -156,12 +156,61 @@ public sealed partial class VaultClient
                 if (!IsSuccess(response.StatusCode) && path != HealthPath)
                     throw VaultResponseException.Create(response, content.WrittenSpan, request.Method, request.RequestUri!);
 
+                if (IsTokenLookup(path))
+                    RedactLookedUpToken(content.WrittenBytes);
+
                 return Parse<T>(content.WrittenSpan);
             }
         }
         catch (OperationCanceledException e) when (timeout?.IsCancellationRequested == true && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"Vault didn't answer {method} {path} within {_options.RequestTimeout}.", e);
+        }
+    }
+
+    // auth/token/lookup and lookup-self, under any namespace prefix: the two endpoints that answer
+    // with the token itself, as data.id.
+    private static bool IsTokenLookup(string path)
+        => path.EndsWith("/auth/token/lookup", StringComparison.Ordinal) || path.EndsWith("/auth/token/lookup-self", StringComparison.Ordinal);
+
+    // Overwrites the token a lookup response repeats (data.id) with '*', in the pinned buffer and
+    // before it is parsed. Every other token a response carries is protected as it's read; this one
+    // comes back as plain data, which would leave the token the caller already holds - and only
+    // holds protected - as an ordinary string on the heap. Its length is kept, so the JSON stays as
+    // it was. A body that isn't JSON is left for Parse to refuse.
+    internal static void RedactLookedUpToken(Span<byte> body)
+    {
+        try
+        {
+            // Malformed JSON throws rather than ending early: the reader is given the whole body.
+            var reader = new Utf8JsonReader(body);
+            reader.Read();
+            if (reader.TokenType != JsonTokenType.StartObject)
+                return;
+
+            for (reader.Read(); reader.TokenType == JsonTokenType.PropertyName; reader.Read())
+            {
+                var isData = reader.ValueTextEquals("data"u8);
+                reader.Read();
+                if (!isData || reader.TokenType != JsonTokenType.StartObject)
+                {
+                    reader.Skip();
+                    continue;
+                }
+
+                for (reader.Read(); reader.TokenType == JsonTokenType.PropertyName; reader.Read())
+                {
+                    var isId = reader.ValueTextEquals("id"u8);
+                    reader.Read();
+                    if (isId && reader.TokenType == JsonTokenType.String)
+                        body.Slice((int)reader.TokenStartIndex + 1, reader.ValueSpan.Length).Fill((byte)'*');
+                    else
+                        reader.Skip();
+                }
+            }
+        }
+        catch (JsonException)
+        {
         }
     }
 
@@ -255,14 +304,21 @@ public sealed partial class VaultClient
     private Uri? RedirectTarget(HttpResponseMessage response, HttpRequestMessage request, ref int redirects)
     {
         var status = response.StatusCode;
-        if (status is not (HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect))
+        if ((int)status is < 300 or > 399 || status == HttpStatusCode.NotModified) // 304 points nowhere
             return null;
 
         var from = request.RequestUri!;
-        if (response.Headers.Location is not { } location)
-            throw new VaultRedirectException(status, "could not read the redirect location", null, request.Method, from);
-        if (!location.IsAbsoluteUri)
+        var location = response.Headers.Location;
+        if (location is { IsAbsoluteUri: false })
             location = new Uri(from, location);
+
+        // Any other 3xx - 303, which would turn a write into a GET, among them - is never followed,
+        // and is never a success either: nothing was read or written.
+        if (status is not (HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect))
+            throw new VaultRedirectException(status, "this redirect status is not followed", location, request.Method, from);
+        if (location is null)
+            throw new VaultRedirectException(status, "could not read the redirect location", null, request.Method, from);
 
         if (!_options.FollowRedirects)
             throw new VaultRedirectException(status, "redirects are disabled", location, request.Method, from);
@@ -372,7 +428,9 @@ public sealed partial class VaultClient
         return request;
     }
 
-    private static bool IsSuccess(HttpStatusCode status) => (int)status is >= 200 and <= 399;
+    // 2xx, or 304 (a conditional read's "not modified"). No other 3xx gets here: RedirectTarget
+    // follows it or throws.
+    private static bool IsSuccess(HttpStatusCode status) => (int)status is >= 200 and <= 299 || status == HttpStatusCode.NotModified;
 
     // query, sorted by name (values of one name keep their order) as Go's url.Values.Encode sorts it.
     private static string QueryString(List<KeyValuePair<string, string>>? query)
@@ -395,15 +453,26 @@ public sealed partial class VaultClient
     {
         if (!IsValidGenericPath(path))
             throw new ArgumentException(
-                "The path must be '/'-separated segments with none empty, '.' or '..', and no '?', '#', '%', '\\' or control character; " +
+                "The path must be '/'-separated segments with none empty, '.' or '..' (with or without spaces around it), no space at " +
+                "either end, and no '?', '#', '%', '\\' or control character; " +
                 "escape or validate names that come from outside the application before putting them in a path.", nameof(path));
-        return V1Path(path);
+
+        // The rules above are what System.Uri is known to rewrite. This asks it directly: built
+        // against a stand-in host, the path it would send must decode to the path given, so anything
+        // else it trims, resolves or folds is refused too, not sent somewhere the caller didn't name.
+        var v1 = V1Path(path);
+        var sent = new Uri("https://vault.invalid" + v1, UriKind.Absolute).AbsolutePath;
+        if (!string.Equals(Uri.UnescapeDataString(sent), v1, StringComparison.Ordinal))
+            throw new ArgumentException("The path isn't one System.Uri sends as it is written, so it could reach a path other than the one intended.", nameof(path));
+        return v1;
     }
 
     /// <summary>
     /// Whether path is safe for the generic methods: one optional leading and one optional trailing
     /// '/', between them non-empty segments other than "." and "..", and no '?', '#', '%', '\' or
     /// control character. Any other character, non-ASCII included, is sent percent-encoded as itself.
+    /// White space isn't allowed at either end of the path, or around a "." or ".." segment:
+    /// System.Uri trims a trailing space, so "a/b/.. " would be sent as "a/".
     /// </summary>
     internal static bool IsValidGenericPath(ReadOnlySpan<char> path)
     {
@@ -411,7 +480,7 @@ public sealed partial class VaultClient
             path = path[1..];
         if (path.EndsWith('/'))
             path = path[..^1];
-        if (path.IsEmpty)
+        if (path.IsEmpty || char.IsWhiteSpace(path[0]) || char.IsWhiteSpace(path[^1]))
             return false;
 
         foreach (var c in path)
@@ -423,7 +492,7 @@ public sealed partial class VaultClient
         foreach (var range in path.Split('/'))
         {
             var segment = path[range];
-            if (segment.IsEmpty || segment is "." or "..")
+            if (segment.IsEmpty || segment.Trim() is "." or "..")
                 return false;
         }
 

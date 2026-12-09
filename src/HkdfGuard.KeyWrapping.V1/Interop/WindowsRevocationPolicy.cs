@@ -15,8 +15,14 @@ internal static class WindowsRevocationPolicy
     /// <summary>CERT_E_REVOKED: a certificate was explicitly revoked by its issuer.</summary>
     internal const int CertificateRevoked = unchecked((int)0x800B010C);
 
+    /// <summary>
+    /// CRYPT_E_REVOKED: the same verdict as CryptoAPI's revocation providers report it, which
+    /// WinVerifyTrust can hand back unmapped.
+    /// </summary>
+    internal const int CryptRevoked = unchecked((int)0x80092010);
+
     /// <summary>Whether a revocation pass that returned <paramref name="status"/> refuses the load.</summary>
-    internal static bool Refuses(int status) => status == CertificateRevoked;
+    internal static bool Refuses(int status) => status is CertificateRevoked or CryptRevoked;
 
     /// <summary>Throws if <paramref name="status"/> refuses loading <paramref name="path"/>.</summary>
     /// <exception cref="SecurityException">A certificate in the signer's chain has been revoked.</exception>

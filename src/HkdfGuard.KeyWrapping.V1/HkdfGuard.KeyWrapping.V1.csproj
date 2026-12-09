@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <Description>HkdfGuard key wrapper over the native HkdfGuard KMS library for the current operating system: TPM2 on Linux, Secure Enclave on macOS, the Platform Crypto Provider (TPM) on Windows. The native library is installed separately and is not in this package.</Description>
+  </PropertyGroup>
+
+  <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

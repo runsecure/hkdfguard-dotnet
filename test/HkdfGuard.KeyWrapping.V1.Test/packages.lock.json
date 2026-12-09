@@ -109,29 +109,29 @@
       "hkdfguard.abstractions": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.cache": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )",
-          "HkdfGuard.SecureFile": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )",
+          "HkdfGuard.SecureFile": "[0.9.2, )"
         }
       },
       "hkdfguard.cryptoprovider.aesgcm256": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.dataencryptionkey": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.diagnostics": {
@@ -143,23 +143,23 @@
       "hkdfguard.encryptedconfiguration": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.DataEncryptionKey": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )",
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.DataEncryptionKey": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.15, )"
         }
       },
       "hkdfguard.keywrapping.v1": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.securefile": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )"
         }
       },
       "Microsoft.Extensions.Configuration": {

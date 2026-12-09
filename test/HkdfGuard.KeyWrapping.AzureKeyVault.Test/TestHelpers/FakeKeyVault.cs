@@ -62,6 +62,25 @@ internal sealed class FakeKeyVault : IDisposable
     /// <summary>Purges one version of a key, as deleting it from the vault would.</summary>
     public void Purge(string name, string version) => _keys[name].RemoveAll(v => v.Version == version);
 
+    private readonly HashSet<string> _disabled = new(StringComparer.Ordinal);
+
+    /// <summary>Disables one version of a key, as an operator revoking it would.</summary>
+    public void Disable(string version) => _disabled.Add(version);
+
+    /// <summary>Enables a version again.</summary>
+    public void Enable(string version) => _disabled.Remove(version);
+
+    /// <summary>
+    /// Get Key, as the wrapper's signing key check makes it: whether the version keyId names is
+    /// enabled, or Key Vault's 404 if it isn't there. Recorded as "get key-id".
+    /// </summary>
+    public Task<bool> IsEnabledAsync(Uri keyId, CancellationToken cancellationToken)
+    {
+        Record("get", keyId);
+        Resolve(keyId);
+        return Task.FromResult(!_disabled.Contains(new KeyVaultKeyIdentifier(keyId).Version));
+    }
+
     public RSA PublicWrappingKey() => (RSA)_keys[WrappingKeyName][^1].Key;
 
     public CryptographyClient Client(Uri keyId) => new Client(this, keyId);
@@ -151,7 +170,8 @@ internal sealed class Client(FakeKeyVault vault, Uri keyId) : CryptographyClient
     {
         vault.Record("verify", keyId);
         Assert.Equal(SignatureAlgorithm.ES256, algorithm);
-        // As the Azure SDK does: the public key is fetched once, then every verify is local.
+        // As the Azure SDK does: the public key is fetched once, then every verify is local - and
+        // whether the version is enabled is never looked at.
         var (id, ec) = _verifyKey ??= vault.Resolve(keyId);
         var valid = ((ECDsa)ec).VerifyData(data, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         return Task.FromResult(CryptographyModelFactory.VerifyResult(id, valid, algorithm));

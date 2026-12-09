@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>Base of the HkdfGuard secret pipeline writers. Reads named secrets from a secret store in a deployment pipeline, encrypts them, and writes them as one file per secret or as one JSON file for the HkdfGuard caches to read.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Pipeline.Test" />
   </ItemGroup>

@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <Description>Reads key files, secret files and certificates only from trusted locations. A file is refused unless it, and every folder above it, can be modified only by the administrators of the operating system and the principals you add.</Description>
+  </PropertyGroup>
+
+  <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

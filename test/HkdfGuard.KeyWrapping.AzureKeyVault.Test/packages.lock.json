@@ -209,14 +209,14 @@
       "hkdfguard.abstractions": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.cryptoprovider.aesgcm256": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.Diagnostics": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.diagnostics": {
@@ -229,14 +229,14 @@
         "type": "Project",
         "dependencies": {
           "Azure.Security.KeyVault.Keys": "[4.10.2, )",
-          "HkdfGuard.Abstractions": "[0.9.1, )",
-          "HkdfGuard.SecureFile": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.SecureFile": "[0.9.2, )"
         }
       },
       "hkdfguard.securefile": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.1, )"
+          "HkdfGuard.Abstractions": "[0.9.2, )"
         }
       },
       "Azure.Security.KeyVault.Keys": {

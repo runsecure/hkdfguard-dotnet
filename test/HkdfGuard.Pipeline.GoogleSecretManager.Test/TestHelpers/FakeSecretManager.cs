@@ -46,6 +46,9 @@ internal sealed class FakeSecretManager : CallInvoker
     /// <summary>Every receive buffer a response was deserialized from, to check it was zeroed.</summary>
     public ConcurrentQueue<byte[]> ReceiveBuffers { get; } = new();
 
+    /// <summary>The method object of every call, as the interceptor handed it over.</summary>
+    public ConcurrentQueue<IMethod> Methods { get; } = new();
+
     /// <summary>Every payload deserialized, to check the writer zeroed it.</summary>
     public ConcurrentQueue<ByteString> Payloads { get; } = new();
 
@@ -55,6 +58,7 @@ internal sealed class FakeSecretManager : CallInvoker
 
     public override TResponse BlockingUnaryCall<TRequest, TResponse>(Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
     {
+        Methods.Enqueue(method);
         if (method.FullName != AccessSecretVersion)
         {
             UnexpectedCalls.Enqueue(method.FullName);
@@ -106,6 +110,7 @@ internal sealed class FakeSecretManager : CallInvoker
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
     {
         Interlocked.Increment(ref _asyncCalls);
+        Methods.Enqueue(method);
         Task<TResponse> response;
         try
         {

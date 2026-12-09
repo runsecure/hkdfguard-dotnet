@@ -124,6 +124,53 @@ public class SecretJsonBodyTests
         Assert.Equal($$"""{"pad":"{{padding}}","value":""}""", redacted);
     }
 
+    // A stream that, like Azure.Core's read-timeout wrapper around a response body, overrides only
+    // the array overloads of Read. Records every array it was asked to fill.
+    private sealed class ArrayOnlyStream(byte[] content) : Stream
+    {
+        private int _position;
+
+        public List<byte[]> BuffersFilled { get; } = [];
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            BuffersFilled.Add(buffer);
+            var read = Math.Min(count, content.Length - _position);
+            content.AsSpan(_position, read).CopyTo(buffer.AsSpan(offset));
+            _position += read;
+            return read;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task ABodyStreamWithOnlyArrayReads_IsReadStraightIntoBuffersThatAreZeroed_NeverThroughAPooledOne()
+    {
+        var cache = await CreateCacheAsync();
+        var padding = new string('x', 100_000); // several reads, and the buffer grows
+        var body = new ArrayOnlyStream(Encoding.UTF8.GetBytes($$"""{"pad":"{{padding}}","value":"s3cret-in-the-body"}"""));
+        cache.OnFetch = (_, sink) => SecretJsonBody.Capture(body, sink, "value");
+
+        var result = new byte[64];
+        var written = cache.Decrypt("item", result);
+
+        Assert.Equal("s3cret-in-the-body"u8.ToArray(), result[..written]);
+        // Stream's own Read(Span<byte>) would have handed the stream an array rented from the
+        // shared pool and returned it holding the body. Every array the stream filled was instead
+        // one of Capture's own, zeroed once done with.
+        Assert.NotEmpty(body.BuffersFilled);
+        Assert.All(body.BuffersFilled, buffer => Assert.True(buffer.All(b => b == 0), "a buffer the body was read into still holds it"));
+    }
+
     [Fact]
     public async Task ABodyAtTheLimit_IsRefused()
     {

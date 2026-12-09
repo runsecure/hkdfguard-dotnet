@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HkdfGuard key wrapper that wraps and unwraps data encryption keys under a symmetric AWS KMS key.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.KeyWrapping.AwsKms.Test" />
   </ItemGroup>

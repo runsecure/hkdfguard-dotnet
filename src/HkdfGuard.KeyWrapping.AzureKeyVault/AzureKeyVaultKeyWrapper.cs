@@ -37,11 +37,16 @@ namespace HkdfGuard.KeyWrapping.AzureKeyVault;
 /// <para>
 /// A kept client is replaced once it is <see cref="ClientLifetime"/> old (5 minutes unless
 /// configured otherwise). The Azure SDK verifies a signature in this process, with a public key it
-/// fetched once and never checks again, so a client kept for good would go on accepting key files
-/// signed under a version you have since disabled or purged - after a signing identity is
-/// compromised, exactly the files you are trying to refuse. A fresh client asks Key Vault again, so
-/// disabling or purging a signing key version stops a running process accepting it within one
-/// lifetime. The cost is one key read per key version per lifetime.
+/// fetched once and never checks again - and it never looks at whether that key version is
+/// enabled. Left to the SDK, a signing key version you have disabled would go on verifying for
+/// good - after a signing identity is compromised, exactly the files you are trying to refuse. So
+/// each time the wrapper makes a client for a signing key version it first reads that version from
+/// Key Vault itself, and refuses a wrapped DEK signed under one that is disabled or no longer
+/// there. Disabling or purging a signing key version therefore stops a running process accepting
+/// it within one lifetime. The cost is two key reads per signing key version per lifetime. An
+/// identity not allowed to read the key (no <c>get</c>) is not refused for that: the SDK can't
+/// read the public key either, so it has Key Vault verify each signature, and Key Vault refuses a
+/// disabled version itself.
 /// </para>
 /// <para>
 /// The optional context is bound into the signature, and must be given again, exactly, to reveal
@@ -71,6 +76,8 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
     private readonly Uri _wrappingKeyId;
     private readonly Uri _signingKeyId;
     private readonly Func<Uri, CryptographyClient> _clientFactory;
+    // Whether the signing key version a key identifier names may be verified under: see SigningKeyStatus.
+    private readonly Func<Uri, CancellationToken, Task<bool>> _signingKeyEnabled;
     // Each kept client with the TimeProvider timestamp it was created at.
     private readonly ConcurrentDictionary<Uri, (CryptographyClient Client, long CreatedAt)> _clients = new();
     private readonly TimeProvider _timeProvider;
@@ -86,7 +93,9 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
     /// it; null binds none. Not secret.</param>
     /// <param name="keyFileTrust">Who besides the operating system's administrators may have
     /// written a key file <see cref="ReadKeyFileAsync"/> reads; null trusts administrators only.</param>
-    /// <param name="options">Options for the Key Vault clients; null for the defaults.</param>
+    /// <param name="options">Options for the Key Vault clients; null for the defaults. The client
+    /// that reads a signing key version to check it is enabled takes their transport, retry and
+    /// diagnostics settings; pipeline policies added to them apply to the cryptography clients only.</param>
     /// <param name="clientLifetime">How long a Key Vault client is kept for a key version before a
     /// fresh one replaces it, which bounds how long a disabled or purged signing key version keeps
     /// verifying in a running process; null for <see cref="DefaultClientLifetime"/>.</param>
@@ -98,11 +107,12 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
     public AzureKeyVaultKeyWrapper(Uri wrappingKeyId, Uri signingKeyId, TokenCredential credential,
         string? context = null, KeyFileTrust? keyFileTrust = null, CryptographyClientOptions? options = null,
         TimeSpan? clientLifetime = null)
-        : this(wrappingKeyId, signingKeyId, ClientFactory(credential, options), context, keyFileTrust, clientLifetime)
+        : this(wrappingKeyId, signingKeyId, ClientFactory(credential, options), SigningKeyStatus(credential, options), context, keyFileTrust, clientLifetime)
     {
     }
 
     internal AzureKeyVaultKeyWrapper(Uri wrappingKeyId, Uri signingKeyId, Func<Uri, CryptographyClient> clientFactory,
+        Func<Uri, CancellationToken, Task<bool>> signingKeyEnabled,
         string? context, KeyFileTrust? keyFileTrust, TimeSpan? clientLifetime = null, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(wrappingKeyId);
@@ -122,6 +132,7 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
         _wrappingKeyId = wrappingKeyId;
         _signingKeyId = signingKeyId;
         _clientFactory = clientFactory;
+        _signingKeyEnabled = signingKeyEnabled;
         _context = WrappedDekEnvelope.EncodeContext(context);
         _keyFileTrust = keyFileTrust ?? KeyFileTrust.AdministratorsOnly;
         ClientLifetime = lifetime;
@@ -178,8 +189,8 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
     /// <exception cref="CryptographicException">wrapped is over <see cref="WrappedKeyLimits.MaxBytes"/>
     /// bytes, isn't a wrapped DEK this wrapper wrote, names a key version other than one a versioned
     /// key identifier pins, its signature doesn't verify (forged, tampered with, or under a different
-    /// context), Key Vault refused it, or Key Vault could not be reached (the Azure exception is the
-    /// inner exception)</exception>
+    /// context), it was signed under a key version that is disabled, Key Vault refused it, or Key
+    /// Vault could not be reached (the Azure exception is the inner exception)</exception>
     public async ValueTask<int> UnwrapAsync(ReadOnlyMemory<byte> wrapped, Memory<byte> result, CancellationToken cancellationToken = default)
     {
         try
@@ -199,13 +210,15 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
             // The signature first: nothing reaches UnwrapKey that a principal allowed to sign didn't make.
             var signed = WrappedDekEnvelope.SignedData(wrapped.Span[..parts.UnsignedLength], _context);
             var signingKeyVersion = parts.SigningKeyVersion;
-            await CallAsync(VersionId(_signingKey, signingKeyVersion),
+            var signingKeyVersionId = VersionId(_signingKey, signingKeyVersion);
+            await CallAsync(signingKeyVersionId,
                     client => client.VerifyDataAsync(SignatureAlgorithm.ES256, signed, parts.Signature, cancellationToken),
                     verify => verify.IsValid
                         ? verify
                         : throw new CryptographicException(
                             $"The wrapped DEK's signature doesn't verify under '{_signingKey.Name}' version {signingKeyVersion}: it was tampered with, wrapped under a different context, or not made by a principal allowed to sign."),
-                    "verify", _signingKey)
+                    "verify", _signingKey,
+                    beforeNewClient: () => RequireSigningVersionEnabledAsync(signingKeyVersionId, signingKeyVersion, cancellationToken))
                 .ConfigureAwait(false);
 
             var revealed = await CallAsync(VersionId(_wrappingKey, parts.WrappingKeyVersion),
@@ -276,6 +289,70 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
         return keyId => new CryptographyClient(keyId, credential, options ?? new CryptographyClientOptions());
     }
 
+    /// <summary>
+    /// Answers whether a signing key version may be verified under, by reading it from Key Vault:
+    /// true if it is enabled, false if it is disabled (or Key Vault doesn't say). The Azure SDK
+    /// verifies with the version's public key in this process and never looks, so without this a
+    /// disabled version would verify for as long as it exists.
+    /// <para>
+    /// True too when the identity may not read the key (403): the SDK can't read the public key
+    /// either, so it sends each signature to Key Vault to verify, and Key Vault refuses a disabled
+    /// version itself. A version that isn't there, or any other failure, throws.
+    /// </para>
+    /// </summary>
+    internal static Func<Uri, CancellationToken, Task<bool>> SigningKeyStatus(TokenCredential credential, CryptographyClientOptions? options)
+    {
+        var keyOptions = KeyClientOptionsFrom(options);
+        // One per wrapper: every signing key version is in the one vault. Made on first use, as the
+        // cryptography clients are; a second made by a concurrent first call is simply dropped.
+        KeyClient? keys = null;
+        return async (keyId, cancellationToken) =>
+        {
+            var id = new KeyVaultKeyIdentifier(keyId);
+            keys ??= new KeyClient(id.VaultUri, credential, keyOptions);
+            try
+            {
+                var key = await keys.GetKeyAsync(id.Name, id.Version, cancellationToken).ConfigureAwait(false);
+                return key.Value.Properties.Enabled == true;
+            }
+            catch (RequestFailedException e) when (e.Status == 403)
+            {
+                return true;
+            }
+        };
+    }
+
+    // The settings of the caller's cryptography client options that a key client has too. The two
+    // option types share no more than their base, and policies added to one can't be read back.
+    private static KeyClientOptions KeyClientOptionsFrom(CryptographyClientOptions? options)
+    {
+        var keyOptions = new KeyClientOptions();
+        if (options is null)
+            return keyOptions;
+
+        keyOptions.Transport = options.Transport;
+        keyOptions.DisableChallengeResourceVerification = options.DisableChallengeResourceVerification;
+        keyOptions.Retry.Mode = options.Retry.Mode;
+        keyOptions.Retry.MaxRetries = options.Retry.MaxRetries;
+        keyOptions.Retry.Delay = options.Retry.Delay;
+        keyOptions.Retry.MaxDelay = options.Retry.MaxDelay;
+        keyOptions.Retry.NetworkTimeout = options.Retry.NetworkTimeout;
+        keyOptions.Diagnostics.ApplicationId = options.Diagnostics.ApplicationId;
+        keyOptions.Diagnostics.IsLoggingEnabled = options.Diagnostics.IsLoggingEnabled;
+        keyOptions.Diagnostics.IsTelemetryEnabled = options.Diagnostics.IsTelemetryEnabled;
+        keyOptions.Diagnostics.IsDistributedTracingEnabled = options.Diagnostics.IsDistributedTracingEnabled;
+        return keyOptions;
+    }
+
+    // Refuses a wrapped DEK signed under a key version that is disabled, before a client that would
+    // verify under it is made (see SigningKeyStatus).
+    private async Task RequireSigningVersionEnabledAsync(Uri keyId, string version, CancellationToken cancellationToken)
+    {
+        if (!await CallAsync(() => _signingKeyEnabled(keyId, cancellationToken), "get", _signingKey).ConfigureAwait(false))
+            throw new CryptographicException(
+                $"The wrapped DEK was signed under '{_signingKey.Name}' version {version}, which is disabled in Key Vault; key files signed under a disabled version are refused.");
+    }
+
     // The number of clients kept, for tests.
     internal int CachedClientCount => _clients.Count;
 
@@ -320,10 +397,12 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
     // accepted: the versions unwrap uses come from the wrapped DEK, so a payload naming a version
     // Key Vault refuses, or whose signature doesn't verify, leaves nothing behind. A kept client is
     // used for ClientLifetime and then dropped, so the next call fetches the key again and a version
-    // disabled or purged since is refused (see the class remarks). CryptographyClient holds nothing
-    // to dispose, so a client that isn't kept is simply dropped.
+    // purged since is refused. beforeNewClient runs each time a client is about to be made, and
+    // throws to refuse the key version: verify uses it to refuse a signing version disabled since,
+    // which a fresh client alone would not (see the class remarks). CryptographyClient holds
+    // nothing to dispose, so a client that isn't kept is simply dropped.
     private async Task<TResult> CallAsync<T, TResult>(Uri keyId, Func<CryptographyClient, Task<T>> call, Func<T, TResult> accept,
-        string operation, KeyVaultKeyIdentifier key)
+        string operation, KeyVaultKeyIdentifier key, Func<Task>? beforeNewClient = null)
     {
         if (_clients.TryGetValue(keyId, out var cached))
         {
@@ -335,6 +414,9 @@ public sealed class AzureKeyVaultKeyWrapper : IKeyWrapper
         }
 
         var createdAt = _timeProvider.GetTimestamp();
+        if (beforeNewClient is not null)
+            await beforeNewClient().ConfigureAwait(false);
+
         var client = _clientFactory(keyId);
         var result = accept(await CallAsync(() => call(client), operation, key).ConfigureAwait(false));
         // Keep the newer of this client and one a concurrent call kept meanwhile.

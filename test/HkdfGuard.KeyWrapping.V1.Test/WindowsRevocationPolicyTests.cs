@@ -18,6 +18,15 @@ public class WindowsRevocationPolicyTests
         Assert.Contains("revoked", ex.Message);
     }
 
+    [Fact]
+    public void ARevocationReportedWithCryptoApisOwnCode_RefusesTheLoadToo()
+    {
+        Assert.True(WindowsRevocationPolicy.Refuses(unchecked((int)0x80092010))); // CRYPT_E_REVOKED
+
+        var ex = Assert.Throws<SecurityException>(() => WindowsRevocationPolicy.Verify(Path, unchecked((int)0x80092010)));
+        Assert.Contains("revoked", ex.Message);
+    }
+
     [Theory]
     [InlineData(0)]                                // success: checked, not revoked
     [InlineData(unchecked((int)0x80092013))]       // CRYPT_E_REVOCATION_OFFLINE: servers unreachable

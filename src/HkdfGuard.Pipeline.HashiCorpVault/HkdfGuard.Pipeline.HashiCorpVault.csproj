@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <Description>HkdfGuard secret pipeline writer for a HashiCorp Vault KV secrets engine (version 1 or 2): reads named secrets in a deployment pipeline and writes them encrypted for the HkdfGuard caches to read.</Description>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Pipeline.HashiCorpVault.Test" />
   </ItemGroup>
