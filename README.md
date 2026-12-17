@@ -1238,12 +1238,15 @@ hkdfguard provision --service-name hkdfguard.integrationtest   # elevated on Win
 dotnet test test/HkdfGuard.KeyWrapping.V1.Test --settings native.runsettings
 ```
 
-On a Linux host with a TPM, the package installs no policy or TPM derivation secret, so nothing
-can be provisioned until root adds them. `scripts/provision-linux-test-key.sh` does that for a test
-host: run it once with `sudo` from the account that runs the tests (which must be in the `tss`
-group). It creates the derivation secret if there is none, writes a policy that requires the TPM
-and pins the test service's TPM Name, and confirms it as that account. It never replaces a
-policy it didn't write or an existing secret; `--remove` removes its policy again. With it in place,
+On a Linux host with a TPM, the package installs no policy, so nothing can be provisioned until
+root adds one. `scripts/provision-linux-test-key.sh` does that for a test host running hkdfguard
+0.9.4 or later: run it with `sudo` from the account that runs the tests (which must be in the `tss`
+group and the TPM key directory's group, `hkdfguard`). It writes a policy that requires the TPM,
+provisions the test service and `<service>.other` as root, pins the TPM's storage root key and both
+keys' Names, makes each key's authValue file readable by the test account's own group, and confirms
+that account can use both keys. Re-running it keeps the keys and their pins. It never replaces a
+policy it didn't write; `--reprovision` replaces both test keys, and `--remove` retires them and
+removes its policy. With it in place,
 `LinuxNativeIntegrationTests` also run: they check the exact Linux status codes, the native
 library's own service-name and length checks, that a failed unwrap zeroes the caller's buffer,
 that tampering anywhere in a payload is refused, and that a key file written by

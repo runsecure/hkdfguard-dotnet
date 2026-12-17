@@ -188,15 +188,30 @@ public sealed class NativeInteropIntegrationTests : IDisposable
         HkdfGuardNative.ReleaseWrappedKey(Service, second);
     }
 
+    // A payload ends with its ciphertext and tag, then the 32-byte fingerprint of the KEK that
+    // wrapped it.
+    private const int PayloadFingerprintLength = 32;
+
     [WrappedKeysFact]
-    public void AnAlteredPayload_IsRefused()
+    public void APayloadWithAnAlteredTag_FailsAuthentication()
+    {
+        var payload = NewPayload();
+        payload[^(PayloadFingerprintLength + 1)] ^= 0x01;
+
+        var status = HkdfGuardNative.EncryptWrapped(Service, payload, AeadAlgorithm.Aes256Gcm, default, "x"u8, new byte[41], out _);
+
+        Assert.Equal(NativeStatus.PayloadAuthFailed, status);
+    }
+
+    [WrappedKeysFact]
+    public void APayloadWithAnAlteredFingerprint_NamesAnotherKek()
     {
         var payload = NewPayload();
         payload[^1] ^= 0x01;
 
         var status = HkdfGuardNative.EncryptWrapped(Service, payload, AeadAlgorithm.Aes256Gcm, default, "x"u8, new byte[41], out _);
 
-        Assert.Equal(NativeStatus.PayloadAuthFailed, status);
+        Assert.Equal(NativeStatus.KekFingerprintMismatch, status);
     }
 
     // --- Protected-secret files ----------------------------------------------------------------

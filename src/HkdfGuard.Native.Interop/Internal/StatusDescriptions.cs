@@ -75,7 +75,7 @@ internal static class StatusDescriptions
         NativeStatus.EnvelopeReplayed => "the envelope was already accepted, or is older than one already accepted",
         NativeStatus.EnvelopeAuthFailed => "the delivered key failed authentication after decapsulation",
         NativeStatus.SignedDeliveryRequired => "a plaintext key was refused by the policy's require_signed_delivery",
-        NativeStatus.NotSupported => "the installed native library lacks the functions this call needs; install a current release",
+        NativeStatus.NotSupported => "the installed native library lacks the functions this call needs: it is older than 0.9.4, or broken; install 0.9.4 or later",
         _ => null,
     };
 

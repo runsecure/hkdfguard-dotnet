@@ -235,10 +235,12 @@ documentation MUST be updated to say so. The checks don't change.
 
 ### 5.2 Versions and capabilities
 
-- With key wrapping removed, every .NET use of the library needs encrypt and decrypt, and the
-  certificate source needs the secret functions. On Windows and macOS, `MinimumLibraryVersion`
-  becomes the first release of each that exports both groups. That is expected to be 0.9.4, in
-  step with Linux; confirm it against the releases before this ships.
+- **0.9.4 is the minimum on every platform.** It is the first release, on Linux, macOS and
+  Windows alike, with native encrypt and decrypt, wrapped-key sessions, protected secrets and the
+  current wrapped-payload format, and it ships with this pre-release. On Windows and macOS
+  `MinimumLibraryVersion` is 0.9.4 (`new Version(0, 9, 4)`; Mach-O `0x0000_0904`), and the loader
+  refuses anything older before loading it. Linux libraries carry no version the loader can
+  read, so there the export probe below is the check.
 - At first load, the library records which function groups it exports, with
   `NativeLibrary.TryGetExport` on the verified handle. That is Linux's only version signal; on
   Windows and macOS it backs up the version check. Because the ABI is the same everywhere, a
@@ -249,15 +251,17 @@ documentation MUST be updated to say so. The checks don't change.
   - `Hardening`: `hkdfguard_harden_process_with_flags`.
   - `Wrapped`: `hkdfguard_encrypt_wrapped`, `hkdfguard_decrypt_wrapped` and
     `hkdfguard_wrapped_key_release` (ADR-0005), with `hkdfguard_generate_and_wrap_dek`. Only
-    native ephemeral keys need it (§8.5). Until a minimum version that includes it is set, its
-    absence is not a broken install, only an unsupported feature.
+    native ephemeral keys need it (§8.5).
+
+  Every 0.9.4 library exports all four groups, so a missing group means an older or broken
+  install. Calls into it return `NotSupported`; only the features that need it fail, and their
+  message says to install 0.9.4 or later.
 - A call into a group the library lacks returns `NativeStatus.NotSupported` without calling
   native code. The higher-level packages turn that into `PlatformNotSupportedException`, naming
   the library path, its version where known, and what is needed.
 
-Native status: Linux 0.9.4 exports all three groups. macOS and Windows add `Aead` and
-`Secrets` in their next releases, with the same ABI. This .NET release ships once all three
-platforms have released (§16).
+Native status: Linux, macOS and Windows all release these functions as 0.9.4, with the same
+ABI, deployed with this pre-release (§16).
 
 ADR-0005 (`Wrapped`) is accepted, and Linux 0.9.4 implements it: the 0.9.4-1 package
 (`libhkdfguard1`, built 2026-12-16) exports all four `Wrapped` functions and
@@ -265,11 +269,9 @@ ADR-0005 (`Wrapped`) is accepted, and Linux 0.9.4 implements it: the 0.9.4-1 pac
 same release changes the wrapped-payload format in place (ADR-0005 decision 11): every payload
 now records when its DEK was created, so payloads grow by 8 bytes (`HKDFGUARD_WRAPPED_MAX_LEN`
 284, `HKDFGUARD_SECRET_WRAPPED_MAX_LEN` 510), and key files and protected-secret files written by earlier
-builds fail with `FileMalformed` or `PayloadMalformed` and must be wrapped again. Builds
-installed before that change also report 0.9.4 but lack `Wrapped`, so on Linux only the export
-probe tells them apart. Ask the native maintainers to release it under a new version (0.9.5,
-say), and set Windows' and macOS's `MinimumLibraryVersion` to the first release of each with the
-new payload format, since .NET can't read the old one through them. The messages for
+builds fail with `FileMalformed` or `PayloadMalformed` and must be wrapped again. Linux
+development builds made before that change also report 0.9.4 but lack `Wrapped`; the export
+probe tells them apart, and none of them was released. The messages for
 `FileMalformed` and `PayloadMalformed` add: "a file written by an hkdfguard build before 0.9.4's
 payload change must be wrapped again".
 
@@ -1100,9 +1102,9 @@ Resolved:
   (§7.2, §8.3). This differs from native §13, which expects a marker at the `enc::v<n>::`
   layer; that bullet should be updated in `hkdfguard-native-linux` to match.
 
-- **Platform reach.** Windows and macOS add encrypt, decrypt and the secret functions with the
-  same C ABI as Linux. This .NET release waits for their releases, and supports all three
-  platforms from its first version (§5.2).
+- **Platform reach and minimum version.** Linux, macOS and Windows all ship these functions, with
+  the same C ABI, as 0.9.4, deployed with this pre-release. 0.9.4 is the minimum on every
+  platform; this .NET release supports all three from its first version (§5.2).
 - **Certificate passwords on Windows and macOS.** `NativeSecretSource` works on all three, beside
   the OS certificate stores (`CertificateOptions.Windows` / `.MacOS`), which still need no
   password.
