@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>The one place HkdfGuard calls the native HkdfGuard library for the current operating system: it loads the library only from its install location after verifying it, and exposes encrypt and decrypt, wrapped-key sessions, protected secrets and process hardening. The native library is installed separately and is not in this package.</Description>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HkdfGuard.Native.Interop.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
+  </ItemGroup>
+
+  <!--
+    No native library is packed into this package. Each platform's native library is installed
+    separately, to a fixed location, and loaded only from there after verification:
+      Windows: %ProgramFiles%\HkdfGuard\v1\HkdfGuard.dll        (WindowsNativeLibraryLoader)
+      macOS:   /Library/Application Support/HkdfGuard/v1/libhkdfguard.dylib, or
+               ~/.hkdfguard/v1/libhkdfguard.dylib               (MacOsNativeLibraryLoader)
+      Linux:   /usr/lib/<multiarch>/libhkdfguard.so.1, or
+               /usr/lib64/libhkdfguard.so.1 (libhkdfguard1 package) (LinuxNativeLibraryLoader)
+    Every function is called through a pointer taken from that verified handle, never resolved by
+    name through the runtime's library search.
+  -->
+
+</Project>
