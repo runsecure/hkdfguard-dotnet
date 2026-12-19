@@ -4,7 +4,7 @@ namespace HkdfGuard.SecureFile.Test;
 
 /// <summary>
 /// The Linux and macOS key-file location rules, checked against simulated filesystems so they run
-/// on every platform. TrustedKeyFileTests runs them against the real filesystem.
+/// on every platform. TrustedFileTests runs them against the real filesystem.
 /// </summary>
 public class UnixKeyFileChecksTests
 {

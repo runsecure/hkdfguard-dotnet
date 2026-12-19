@@ -168,8 +168,8 @@ Each retirement is logged to the Windows Application event log as event 1004.
 
 The tool reports the native library's status codes, and the .NET library reports the same codes
 in its exception messages. The table is shared, number for number, by the Windows, Linux and macOS
-native libraries; the full list with meanings is the `DescribeStatus` table in
-[`AbstractHkdfGuardKmsLibrary.cs`](../../src/HkdfGuard.KeyWrapping.V1/Interop/AbstractHkdfGuardKmsLibrary.cs).
+native libraries; the full list with meanings is
+[`NativeStatus.cs`](../../src/HkdfGuard.Native.Interop/NativeStatus.cs).
 
 Reading a key file (`hkdfguard_open_file`) can fail with:
 

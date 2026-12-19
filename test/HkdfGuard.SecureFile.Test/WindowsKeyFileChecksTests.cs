@@ -8,7 +8,7 @@ namespace HkdfGuard.SecureFile.Test;
 
 /// <summary>
 /// The Windows key-file location rules, checked against in-memory security descriptors and paths.
-/// TrustedKeyFileTests runs them against real files.
+/// TrustedFileTests runs them against real files.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public class WindowsKeyFileChecksTests

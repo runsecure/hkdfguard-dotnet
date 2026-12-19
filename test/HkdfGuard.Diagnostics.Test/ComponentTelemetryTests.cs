@@ -11,7 +11,6 @@ public class ComponentTelemetryTests
         [HkdfGuardTelemetry.DataProtection],
         [HkdfGuardTelemetry.EncryptedConfiguration],
         [HkdfGuardTelemetry.CryptoProviderAesGcm256],
-        [HkdfGuardTelemetry.KeyWrapping],
     ];
 
     [Theory]
@@ -143,28 +142,25 @@ public class ComponentTelemetryTests
     }
 
     [Fact]
-    public void EnableSensitiveLogging_CryptoProviderAesGcm256AndKeyWrapping_AreIndependentFromRootAndEachOther()
+    public void EnableSensitiveLogging_CryptoProviderAesGcm256_IsIndependentFromRoot()
     {
         var originalRoot = HkdfGuardTelemetry.Root.EnableSensitiveLogging;
         var originalCryptoProvider = HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging;
-        var originalKeyWrapping = HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging;
         try
         {
             HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = false;
-            HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging = false;
 
             HkdfGuardTelemetry.Root.EnableSensitiveLogging = true;
             Assert.False(HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging);
-            Assert.False(HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging);
 
             HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = true;
-            Assert.False(HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging);
+            HkdfGuardTelemetry.Root.EnableSensitiveLogging = false;
+            Assert.True(HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging);
         }
         finally
         {
             HkdfGuardTelemetry.Root.EnableSensitiveLogging = originalRoot;
             HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = originalCryptoProvider;
-            HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging = originalKeyWrapping;
         }
     }
 }

@@ -18,7 +18,7 @@ public class NativeImportSearchPathTests
         const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         var offenders = new List<string>();
         var imports = 0;
-        foreach (var type in typeof(TrustedKeyFile).Assembly.GetTypes())
+        foreach (var type in typeof(TrustedFile).Assembly.GetTypes())
         {
             foreach (var method in type.GetMethods(All))
             {

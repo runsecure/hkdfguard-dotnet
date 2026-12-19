@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using HkdfGuard.SecureFile.Test.TestHelpers;
 
 namespace HkdfGuard.SecureFile.Test;
@@ -57,8 +58,8 @@ public class TrustedFileTests
     [Fact]
     public async Task ReadContents_AppliesNoKeyFileRules()
     {
-        // TrustedKeyFile refuses exactly 32 bytes as a probable plaintext key; TrustedFile leaves
-        // the contents to its caller.
+        // Exactly 32 bytes looks like a plaintext key, but TrustedFile leaves the contents to its
+        // caller.
         var contents = RandomNumberGenerator.GetBytes(32);
 
         Assert.Equal(contents, await ReadContents(new MemoryStream(contents)));
@@ -135,6 +136,104 @@ public class TrustedFileTests
 
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await TrustedFile.ReadAsync(path, WindowsTempDirectory.TrustCurrentUser, Limit));
+    }
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ReadAsync_Windows_ARelativePath_IsReadFromTheWorkingDirectory()
+    {
+        using var dir = new WindowsTempDirectory();
+        var contents = RandomNumberGenerator.GetBytes(40);
+        var path = dir.Write("secret.enc", contents);
+
+        var relative = Path.GetRelativePath(Environment.CurrentDirectory, path);
+        Assert.Equal(contents, await TrustedFile.ReadAsync(relative, WindowsTempDirectory.TrustCurrentUser, Limit));
+    }
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ReadAsync_Windows_AFileOthersMayWrite_IsRefused_EvenWithTheUserTrusted()
+    {
+        using var dir = new WindowsTempDirectory();
+        var path = dir.Write("secret.enc", RandomNumberGenerator.GetBytes(40));
+        var file = new FileInfo(path);
+        var security = file.GetAccessControl();
+        security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), System.Security.AccessControl.FileSystemRights.Write,
+            System.Security.AccessControl.AccessControlType.Allow));
+        file.SetAccessControl(security);
+
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            await TrustedFile.ReadAsync(path, WindowsTempDirectory.TrustCurrentUser, Limit));
+        Assert.Contains("grants", ex.Message);
+    }
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ReadAsync_Windows_AShortName_IsExpanded_AndTheRealPathChecked()
+    {
+        using var dir = new WindowsTempDirectory();
+        var contents = RandomNumberGenerator.GetBytes(40);
+        var path = dir.Write("a-long-secret-file-name.enc", contents);
+        var shortPath = WindowsTempDirectory.ShortPath(path);
+
+        // Path.GetFullPath expands 8.3 names, so the folders checked are the real ones.
+        Assert.Equal(contents, await TrustedFile.ReadAsync(shortPath, WindowsTempDirectory.TrustCurrentUser, Limit));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            await TrustedFile.ReadAsync(shortPath, KeyFileTrust.AdministratorsOnly, Limit));
+    }
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ReadAsync_Windows_AMissingFile_IsNotFound()
+    {
+        using var dir = new WindowsTempDirectory();
+
+        await Assert.ThrowsAsync<FileNotFoundException>(async () =>
+            await TrustedFile.ReadAsync(Path.Combine(dir.Path, "missing.enc"), WindowsTempDirectory.TrustCurrentUser, Limit));
+    }
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ReadAsync_Windows_AFileOpenForWriting_IsRefused()
+    {
+        using var dir = new WindowsTempDirectory();
+        var path = dir.Write("secret.enc", RandomNumberGenerator.GetBytes(40));
+        await using var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await TrustedFile.ReadAsync(path, WindowsTempDirectory.TrustCurrentUser, Limit));
+    }
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public async Task ReadAsync_Windows_AUncPath_IsRefusedWithoutBeingOpened()
+    {
+        var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            await TrustedFile.ReadAsync(@"\\hkdfguard-no-such-server.invalid\share\secret.enc", KeyFileTrust.AdministratorsOnly, Limit));
+        Assert.Contains("UNC", ex.Message);
+    }
+
+    [UnixFact]
+    [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
+    public async Task ReadAsync_Unix_AFileTheUserOwns_IsRefusedByDefault()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"secrets-{Guid.NewGuid():N}"));
+        try
+        {
+            var path = Path.Combine(dir.FullName, "secret.enc");
+            await File.WriteAllBytesAsync(path, RandomNumberGenerator.GetBytes(40));
+            if (UnixNative.GetStatusOrNull(path)!.Value.OwnerId == 0)
+                return; // running as root, whose files are trusted
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+                await TrustedFile.ReadAsync(path, KeyFileTrust.AdministratorsOnly, Limit));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
     }
 
     [UnixFact]

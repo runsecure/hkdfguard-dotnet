@@ -13,10 +13,10 @@
     install location - the same publisher, pinned root and Artifact Signing profile the library's
     own loader requires - so an elevated session never runs an impostor.
 
-    Once provisioned, the native tests in HkdfGuard.KeyWrapping.V1.Test run automatically on this
+    Once provisioned, the native tests in HkdfGuard.Native.Interop.Test run automatically on this
     machine instead of being reported as skipped:
 
-        dotnet test test/HkdfGuard.KeyWrapping.V1.Test
+        dotnet test test/HkdfGuard.Native.Interop.Test
 
 .PARAMETER ServiceName
     The service whose KEK to provision. Defaults to the name the tests use.
@@ -189,7 +189,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host ''
 Write-Host "Service '$ServiceName' is provisioned. The native integration tests now run on this machine:"
-Write-Host '    dotnet test test/HkdfGuard.KeyWrapping.V1.Test'
+Write-Host '    dotnet test test/HkdfGuard.Native.Interop.Test'
 
 # Every port now shares one test KEK; retire the per-platform one an earlier version of this script
 # provisioned, unless asked to keep it. Nothing is said when it isn't there.

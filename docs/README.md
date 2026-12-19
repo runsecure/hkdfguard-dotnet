@@ -9,12 +9,6 @@ file.
 **Running HkdfGuard in production** (installing, provisioning, creating key files): see the
 [`hkdfguard` reference](reference/cli.md).
 
-**Using AWS KMS as the KEK** instead of the native TPM, Secure Enclave or Platform Crypto
-Provider: see [Wrap keys with AWS KMS](how-to/use-aws-kms.md). **Using Azure Key Vault:** see
-[Wrap keys with Azure Key Vault](how-to/use-azure-key-vault.md). **Using Google Cloud KMS:** see
-[Wrap keys with Google Cloud KMS](how-to/use-google-kms.md). **Using HashiCorp Vault transit:**
-see [Wrap keys with HashiCorp Vault transit](how-to/use-hashicorp-vault-transit.md).
-
 **Filling `${name}` items in a connection string or config file** from protected caches or remote
 secret stores: see [Resolve configuration templates from protected caches](how-to/resolve-configuration-templates.md).
 
@@ -28,14 +22,6 @@ secret stores: see [Resolve configuration templates from protected caches](how-t
 | Tutorial | [Getting started](getting-started.md) | Draft |
 | How-to | Provision a service on each platform | Planned |
 | How-to | Create key files in a deployment pipeline | Planned |
-| How-to | [Wrap keys with AWS KMS](how-to/use-aws-kms.md) | Draft |
-| How-to | [Run the AWS KMS integration tests](how-to/run-aws-kms-integration-tests.md) | Draft |
-| How-to | [Wrap keys with Azure Key Vault](how-to/use-azure-key-vault.md) | Draft |
-| How-to | [Run the Azure Key Vault integration tests](how-to/run-azure-key-vault-integration-tests.md) | Draft |
-| How-to | [Wrap keys with Google Cloud KMS](how-to/use-google-kms.md) | Draft |
-| How-to | [Run the Google Cloud KMS integration tests](how-to/run-google-kms-integration-tests.md) | Draft |
-| How-to | [Wrap keys with HashiCorp Vault transit](how-to/use-hashicorp-vault-transit.md) | Draft |
-| How-to | [Run the HashiCorp Vault transit integration tests](how-to/run-hashicorp-vault-transit-integration-tests.md) | Draft |
 | How-to | [Resolve configuration templates from protected caches](how-to/resolve-configuration-templates.md) | Draft |
 | How-to | [Call Vault's API with the HashiCorp Vault client](how-to/use-hashicorp-vault-client.md) | Draft |
 | How-to | Rotate keys | Planned (see the README's *Key rotation* section for now) |

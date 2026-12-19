@@ -7,10 +7,9 @@ namespace HkdfGuard.SecureFile;
 
 /// <summary>
 /// Reads a file only after its location passes the platform's checks (WindowsKeyFileChecks,
-/// UnixKeyFileChecks) - the same symbolic-link, ownership and permission checks
-/// <see cref="TrustedKeyFile"/> applies - but with none of a key file's rules about its contents:
-/// for secret files, certificates and anything else that must come from where only the operating
-/// system's administrators and <see cref="KeyFileTrust"/> principals could have put it. What the
+/// UnixKeyFileChecks) - symbolic-link, ownership and permission checks - with no rules about its
+/// contents: for secret files, certificates and anything else that must come from where only the
+/// operating system's administrators and <see cref="KeyFileTrust"/> principals could have put it. What the
 /// contents must look like is the caller's to check.
 /// <para>
 /// The caller says how large the file may be. At most one byte past that is read, whatever the
