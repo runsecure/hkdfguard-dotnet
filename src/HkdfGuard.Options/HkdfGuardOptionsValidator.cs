@@ -7,7 +7,7 @@ namespace HkdfGuard.Options;
 /// <summary>
 /// Validates an HkdfGuardOptions instance against the same constraints KeyRingBuilder itself
 /// enforces (EphemeralKeyRotationHours 1-1193, EphemeralKeyRetentionHours 1-87600, at least one key
-/// source, a service name with any key file), plus what
+/// source, a service name with any key file or native ephemeral key, known algorithms and storage), plus what
 /// ApplyTo needs to hold before it ever touches a KeyRingBuilder - a valid ServiceName (see ServiceNames), every
 /// KeyFile having a path, and version numbers that don't collide across KeyFiles/EphemeralKeys
 /// (KeyRing.Add throws on a duplicate version at Build time; catching it here up front gives a
@@ -45,11 +45,22 @@ public sealed class HkdfGuardOptionsValidator : IValidateOptions<HkdfGuardOption
         if (options.KeyFiles.Count > 0 && options.ServiceName is null)
             failures.Add("ServiceName is required with key files: it names the KEK they are wrapped under.");
 
+        if (options.Algorithm is { } algorithm && !Enum.IsDefined(algorithm))
+            failures.Add($"Algorithm must be {nameof(AeadAlgorithm.Aes256Gcm)} or {nameof(AeadAlgorithm.ChaCha20Poly1305)}.");
+
+        if (options.EphemeralKeyStorage is { } storage && !Enum.IsDefined(storage))
+            failures.Add($"EphemeralKeyStorage must be {nameof(EphemeralKeyStorage.Managed)} or {nameof(EphemeralKeyStorage.Native)}.");
+
+        if (options.EphemeralKeyStorage == EphemeralKeyStorage.Native && options.EphemeralKeys.Count > 0 && options.ServiceName is null)
+            failures.Add("ServiceName is required with native ephemeral keys: it names the KEK they are wrapped under.");
+
         // ReSharper disable once ForeachCanBeConvertedToQueryUsingAnotherGetEnumerator
         foreach (var keyFile in options.KeyFiles)
         {
             if (string.IsNullOrWhiteSpace(keyFile.Path))
                 failures.Add($"KeyFiles version {keyFile.Version} is missing a path.");
+            if (keyFile.Algorithm is { } keyAlgorithm && !Enum.IsDefined(keyAlgorithm))
+                failures.Add($"KeyFiles version {keyFile.Version} has an unknown algorithm; it must be {nameof(AeadAlgorithm.Aes256Gcm)} or {nameof(AeadAlgorithm.ChaCha20Poly1305)}.");
         }
 
         var duplicateVersions = options.KeyFiles.Select(k => k.Version)

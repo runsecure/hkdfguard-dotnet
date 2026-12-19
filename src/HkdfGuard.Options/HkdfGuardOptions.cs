@@ -1,3 +1,5 @@
+using HkdfGuard.Abstractions;
+
 namespace HkdfGuard.Options;
 
 /// <summary>
@@ -14,6 +16,18 @@ public sealed class HkdfGuardOptions
     /// The service name identifying this ring's KEK to the native library. Required with any key file.
     /// </summary>
     public string? ServiceName { get; set; }
+
+    /// <summary>
+    /// The ring's default algorithm ("Aes256Gcm" or "ChaCha20Poly1305" in configuration), used by
+    /// every key without one of its own. Unset keeps KeyRingBuilder's default, AES-256-GCM.
+    /// </summary>
+    public AeadAlgorithm? Algorithm { get; set; }
+
+    /// <summary>
+    /// Where ephemeral keys live ("Managed" or "Native" in configuration). Unset keeps
+    /// KeyRingBuilder's default, Managed. Native needs ServiceName and a KEK for it on the host.
+    /// </summary>
+    public EphemeralKeyStorage? EphemeralKeyStorage { get; set; }
 
     /// <summary>
     /// How many hours between scheduled ephemeral key rotations - each adds a fresh ephemeral key

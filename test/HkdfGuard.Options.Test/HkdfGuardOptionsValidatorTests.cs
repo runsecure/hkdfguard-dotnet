@@ -1,3 +1,4 @@
+using HkdfGuard.Abstractions;
 using HkdfGuard.DataEncryptionKey;
 
 namespace HkdfGuard.Options.Test;
@@ -242,5 +243,45 @@ public class HkdfGuardOptionsValidatorTests
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Failures!, f => f.StartsWith("ServiceName is required with key files"));
+    }
+
+    [Fact]
+    public void Validate_KnownAlgorithmsAndStorage_Succeed()
+    {
+        var options = ValidOptions();
+        options.Algorithm = AeadAlgorithm.ChaCha20Poly1305;
+        options.EphemeralKeyStorage = EphemeralKeyStorage.Native;
+        options.KeyFiles = [new KeyFileOptions { Version = 0, Path = "/tmp/dek.bin", Algorithm = AeadAlgorithm.Aes256Gcm }];
+
+        Assert.True(new HkdfGuardOptionsValidator().Validate(null, options).Succeeded);
+    }
+
+    [Fact]
+    public void Validate_UnknownAlgorithmsOrStorage_Fail()
+    {
+        var options = ValidOptions();
+        options.Algorithm = (AeadAlgorithm)3;
+        options.EphemeralKeyStorage = (EphemeralKeyStorage)7;
+        options.KeyFiles = [new KeyFileOptions { Version = 0, Path = "/tmp/dek.bin", Algorithm = (AeadAlgorithm)0 }];
+
+        var result = new HkdfGuardOptionsValidator().Validate(null, options);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Failures!, f => f.StartsWith("Algorithm must be"));
+        Assert.Contains(result.Failures!, f => f.StartsWith("EphemeralKeyStorage must be"));
+        Assert.Contains(result.Failures!, f => f.StartsWith("KeyFiles version 0 has an unknown algorithm"));
+    }
+
+    [Fact]
+    public void Validate_NativeEphemeralKeysWithoutServiceName_Fails()
+    {
+        var options = ValidOptions();
+        options.ServiceName = null;
+        options.EphemeralKeyStorage = EphemeralKeyStorage.Native;
+
+        var result = new HkdfGuardOptionsValidator().Validate(null, options);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Failures!, f => f.StartsWith("ServiceName is required with native ephemeral keys"));
     }
 }

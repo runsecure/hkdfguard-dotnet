@@ -12,7 +12,8 @@ namespace HkdfGuard.DataEncryptionKey;
 /// It sets no limits of its own. A provider refuses to encrypt once its key has reached its
 /// encryption budget or, for a key file or native ephemeral key, the native policy's
 /// encrypt_max_age_seconds: Encrypt then throws EncryptionLimitReachedException, and Decrypt keeps
-/// working.
+/// working. A ring holding this key as an ephemeral version is told, so it can rotate early (see
+/// KeyRing); the call still throws.
 /// </para>
 /// </summary>
 public sealed class DataEncryptionKey : IDataEncryptionKey, IDisposable, IAsyncDisposable
@@ -32,6 +33,13 @@ public sealed class DataEncryptionKey : IDataEncryptionKey, IDisposable, IAsyncD
 
     /// <inheritdoc/>
     public AeadAlgorithm Algorithm { get; }
+
+    /// <summary>
+    /// Told when Encrypt fails with EncryptionLimitReachedException. Set by the KeyRing on its
+    /// ephemeral keys only, so key files never rotate early. Run quietly: whatever it throws, the
+    /// caller sees the original exception.
+    /// </summary>
+    internal Action<EncryptionLimitReachedException>? EncryptionLimitReached { get; set; }
 
     /// <inheritdoc/>
     public byte[] Encrypt(Span<byte> plaintext)
@@ -77,11 +85,25 @@ public sealed class DataEncryptionKey : IDataEncryptionKey, IDisposable, IAsyncD
             // listener that threw before it was called.
             ArrayUtility.ZeroMemory(plaintext);
             ComponentTelemetry.RecordException(activity, ex);
+            if (ex is EncryptionLimitReachedException limit)
+                ReportLimitQuietly(limit);
             throw;
         }
         finally
         {
             activity?.Dispose();
+        }
+    }
+
+    private void ReportLimitQuietly(EncryptionLimitReachedException limit)
+    {
+        try
+        {
+            EncryptionLimitReached?.Invoke(limit);
+        }
+        catch
+        {
+            // Deliberately ignored: the caller must see why its Encrypt failed, not this.
         }
     }
 

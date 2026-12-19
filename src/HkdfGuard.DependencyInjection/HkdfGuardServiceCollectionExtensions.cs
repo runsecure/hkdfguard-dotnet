@@ -18,7 +18,8 @@ public static class HkdfGuardServiceCollectionExtensions
     /// await builder.Services.AddKeyRingAsync(ring => ring
     ///     .WithCryptoProviderFactory(new NativeCryptoProviderFactory(logger))
     ///     .WithServiceName("com.company.orders")
-    ///     .WithKeyFile(1, "/etc/hkdfguard/keys/com.company.orders/v1.key"));
+    ///     .WithKeyFile(1, "/etc/hkdfguard/keys/com.company.orders/v1.key")           // AES-256-GCM
+    ///     .WithKeyFile(2, "/etc/hkdfguard/keys/com.company.orders/v2.key", AeadAlgorithm.ChaCha20Poly1305));
     /// </code>
     /// The container owns the ring and disposes it - asynchronously, with DisposeAsync - at
     /// shutdown. If a KeyRing is already registered this does nothing, and the configuration is

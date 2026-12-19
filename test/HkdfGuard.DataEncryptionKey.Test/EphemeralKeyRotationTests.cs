@@ -215,6 +215,23 @@ public class EphemeralKeyRotationTests
         Assert.Equal(callsAtDispose, factory.CreateEphemeralCalls.Count);
     }
 
+    [Fact]
+    public async Task Dispose_WhileARotationIsWaitingOnTheNativeLibrary_CancelsIt_AndDoesNotThrow()
+    {
+        var factory = new FlakyFactory { HangUntilCancelled = true };
+        var ring = await Builder(factory)
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1)
+            .WithEphemeralKeyRotationForTesting(Fast)
+            .BuildAsync();
+        factory.Armed = true;
+        await factory.Hanging.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var exception = await Record.ExceptionAsync(async () => await ring.DisposeAsync());
+
+        Assert.Null(exception);
+    }
+
     // --- Retention ---------------------------------------------------------------------------
 
     [Fact]
@@ -252,8 +269,10 @@ public class EphemeralKeyRotationTests
     }
 
     [Fact]
-    public async Task WithoutRotation_NothingIsEverRetired()
+    public async Task WithoutScheduledRotation_TheStartupKeyIsNeverRetired()
     {
+        // Retention is configured - an early rotation can still supersede a key - but nothing
+        // supersedes the startup key while it can encrypt.
         await using var ring = await Builder(new RecordingCryptoProviderFactory())
             .WithEphemeralKey(1)
             .WithoutEphemeralKeyRotation()
@@ -262,7 +281,8 @@ public class EphemeralKeyRotationTests
 
         await Task.Delay(Fast * 3);
 
-        Assert.Null(ring.EphemeralKeyRetention);
+        Assert.Equal(Fast, ring.EphemeralKeyRetention);
+        Assert.Equal(1, ring.CurrentVersion);
         Assert.True(ring.TryGet(1, out _));
     }
 
@@ -440,6 +460,7 @@ public class EphemeralKeyRotationTests
         lock (rotations)
             rotation = Assert.Single(rotations);
         Assert.Equal(42, rotation.GetTagItem(HkdfGuard.Diagnostics.AttributeNames.KeyVersion));
+        Assert.Equal("schedule", rotation.GetTagItem(HkdfGuard.Diagnostics.AttributeNames.Trigger));
     }
 
     // --- A logger or telemetry listener that throws ---------------------------------------------
@@ -611,7 +632,8 @@ public class EphemeralKeyRotationTests
         }
     }
 
-    // Creates real managed providers, but once armed fails a set number of ephemeral keys first.
+    // Creates real managed providers - for native ephemeral keys too - but once armed fails a set
+    // number of ephemeral keys first, or hangs a native one until cancelled.
     private sealed class FlakyFactory : ICryptoProviderFactory
     {
         private readonly ManagedCryptoProviderFactory _inner = new();
@@ -619,14 +641,24 @@ public class EphemeralKeyRotationTests
 
         public volatile bool Armed;
         public int FailuresBeforeSuccess { get; init; }
+        public bool HangUntilCancelled { get; init; }
+        public TaskCompletionSource Hanging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ValueTask<ICryptoProvider> OpenKeyFileAsync(string serviceName, string keyFilePath, AeadAlgorithm algorithm,
             CancellationToken cancellationToken = default)
             => _inner.OpenKeyFileAsync(serviceName, keyFilePath, algorithm, cancellationToken);
 
-        public ValueTask<ICryptoProvider> CreateNativeEphemeralAsync(string serviceName, AeadAlgorithm algorithm,
+        public async ValueTask<ICryptoProvider> CreateNativeEphemeralAsync(string serviceName, AeadAlgorithm algorithm,
             CancellationToken cancellationToken = default)
-            => _inner.CreateNativeEphemeralAsync(serviceName, algorithm, cancellationToken);
+        {
+            if (Armed && HangUntilCancelled)
+            {
+                Hanging.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return CreateEphemeral(algorithm);
+        }
 
         public ICryptoProvider CreateEphemeral(AeadAlgorithm algorithm)
         {

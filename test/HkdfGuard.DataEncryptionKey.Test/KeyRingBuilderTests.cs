@@ -299,4 +299,122 @@ public class KeyRingBuilderTests
 
         AssertDisposed(Assert.Single(factory.CreatedProviders));
     }
+
+    // --- Algorithms (D7) and ephemeral key storage (§8.5) ----------------------------------------
+
+    [Fact]
+    public void Algorithm_DefaultsToAes256Gcm_AndWithAlgorithmSetsIt()
+    {
+        var builder = new KeyRingBuilder();
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, builder.Algorithm);
+
+        Assert.Same(builder, builder.WithAlgorithm(AeadAlgorithm.ChaCha20Poly1305));
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, builder.Algorithm);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void AnUnknownAlgorithm_IsRefusedEverywhereItCanBeGiven(int algorithm)
+    {
+        var unknown = (AeadAlgorithm)algorithm;
+        var builder = new KeyRingBuilder();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithAlgorithm(unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithKeyFile(1, "v1.key", unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithEphemeralKey(1, unknown));
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, builder.Algorithm);
+    }
+
+    [Fact]
+    public async Task EachKey_GetsItsOwnAlgorithm_OrTheRingsDefault()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        var v1 = AbsentKeyFile("v1.key");
+        var v2 = AbsentKeyFile("v2.key");
+
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithAlgorithm(AeadAlgorithm.ChaCha20Poly1305)
+            .WithKeyFile(1, v1)
+            .WithKeyFile(2, v2, AeadAlgorithm.Aes256Gcm)
+            .WithEphemeralKey(3)
+            .WithEphemeralKey(4, AeadAlgorithm.Aes256Gcm)
+            .BuildAsync();
+
+        Assert.Equal([(Service, v1, AeadAlgorithm.ChaCha20Poly1305), (Service, v2, AeadAlgorithm.Aes256Gcm)], factory.OpenKeyFileCalls);
+        Assert.Equal([AeadAlgorithm.ChaCha20Poly1305, AeadAlgorithm.Aes256Gcm], factory.CreateEphemeralCalls);
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, ring.Get(1).Algorithm);
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, ring.Get(2).Algorithm);
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, ring.Get(3).Algorithm);
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, ring.Get(4).Algorithm);
+    }
+
+    [Fact]
+    public async Task ValuesUnderKeysOfDifferentAlgorithms_AllDecrypt_ByTheirVersion()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithEphemeralKey(1, AeadAlgorithm.ChaCha20Poly1305)
+            .WithoutEphemeralKeyRotation()
+            .BuildAsync();
+        var protector = ring.CreateProtector("mixed");
+        var underChaCha = protector.Encrypt("chacha");
+        ring.Add(2, new DataEncryptionKey(CryptoProvider.Managed.InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
+        var underAes = protector.Encrypt("aes");
+
+        var result = new char[64];
+        Assert.Equal("chacha", new string(result, 0, protector.Decrypt(underChaCha, result)));
+        Assert.Equal("aes", new string(result, 0, protector.Decrypt(underAes, result)));
+    }
+
+    [Fact]
+    public void EphemeralKeyStorage_DefaultsToManaged_AndAnUnknownOneIsRefused()
+    {
+        var builder = new KeyRingBuilder();
+        Assert.Equal(EphemeralKeyStorage.Managed, builder.EphemeralKeyStorage);
+
+        Assert.Same(builder, builder.WithEphemeralKeyStorage(EphemeralKeyStorage.Native));
+        Assert.Equal(EphemeralKeyStorage.Native, builder.EphemeralKeyStorage);
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithEphemeralKeyStorage((EphemeralKeyStorage)2));
+    }
+
+    [Fact]
+    public async Task NativeEphemeralKeys_AreCreatedByTheNativePath_WithTheServiceNameAndAlgorithm()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1, AeadAlgorithm.ChaCha20Poly1305)
+            .WithEphemeralKey(2)
+            .BuildAsync();
+
+        Assert.Equal([(Service, AeadAlgorithm.ChaCha20Poly1305), (Service, AeadAlgorithm.Aes256Gcm)], factory.CreateNativeEphemeralCalls);
+        Assert.Empty(factory.CreateEphemeralCalls);
+        Assert.Equal(2, ring.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task NativeEphemeralKeys_WithoutAServiceName_AreRefusedBeforeCreatingAnything()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => new KeyRingBuilder()
+            .WithCryptoProviderFactory(factory)
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1)
+            .BuildAsync());
+
+        Assert.Equal("A service name is required with native ephemeral keys - call WithServiceName first.", exception.Message);
+        Assert.Empty(factory.CreatedProviders);
+    }
+
+    [Fact]
+    public async Task NativeEphemeralKeys_FromTheManagedFactory_AreNotSupported_AndNeverFallBack()
+    {
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(() => ConfiguredBuilder(new ManagedCryptoProviderFactory())
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1)
+            .BuildAsync());
+    }
 }

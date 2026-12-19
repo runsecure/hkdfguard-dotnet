@@ -85,6 +85,20 @@ public class CacheMetricsAndLoggerTests
     }
 
     [Fact]
+    public void EphemeralKeyRotationStarted_WritesAnInformationEntryNamingTheVersionAndWhy()
+    {
+        var logger = new CapturingLogger();
+
+        logger.EphemeralKeyRotationStarted(5, "the key has reached its encryption limit");
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Information, entry.Level);
+        Assert.Equal(14, entry.EventId.Id);
+        Assert.Equal("EphemeralKeyRotationStarted", entry.EventId.Name);
+        Assert.Equal("Early ephemeral key rotation started: version 5 can no longer encrypt (the key has reached its encryption limit).", entry.Message);
+    }
+
+    [Fact]
     public void EphemeralKeyRotationFailed_WritesAnErrorEntryNamingTheVersionStillCurrent()
     {
         var logger = new CapturingLogger();
@@ -108,6 +122,7 @@ public class CacheMetricsAndLoggerTests
         logger.OperationFailed("hkdfguard.cache.add", new InvalidOperationException());
         logger.EphemeralKeyRotated(1);
         logger.EphemeralKeyRotationFailed(1, new InvalidOperationException());
+        logger.EphemeralKeyRotationStarted(1, "limit");
 
         Assert.Empty(logger.Entries);
     }

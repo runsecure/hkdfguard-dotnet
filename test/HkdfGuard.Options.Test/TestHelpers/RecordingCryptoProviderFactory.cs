@@ -28,6 +28,21 @@ internal sealed class RecordingCryptoProviderFactory : ICryptoProviderFactory
     /// <summary>Runs after each provider is created - e.g. to cancel a build partway through.</summary>
     public Action? AfterEachCreate { get; set; }
 
+    /// <summary>
+    /// When set, every provider created refuses to encrypt after this many encryptions
+    /// (EncryptionLimitReachedException), as a key at its budget or age limit does.
+    /// </summary>
+    public long? EncryptionLimit { get; set; }
+
+    private ICryptoProvider New(AeadAlgorithm algorithm, byte[]? dek = null)
+    {
+        if (EncryptionLimit is not { } limit)
+            return dek is null ? InMemoryCryptoProvider.Create(algorithm) : InMemoryCryptoProvider.FromDek(algorithm, dek);
+
+        var key = dek ?? System.Security.Cryptography.RandomNumberGenerator.GetBytes(AeadCryptoSession.KeyLength);
+        return new InMemoryCryptoProvider(algorithm, key, new EncryptionBudget(warningThreshold: limit, limit: limit));
+    }
+
     public ValueTask<ICryptoProvider> OpenKeyFileAsync(string serviceName, string keyFilePath, AeadAlgorithm algorithm,
         CancellationToken cancellationToken = default)
     {
@@ -38,28 +53,28 @@ internal sealed class RecordingCryptoProviderFactory : ICryptoProviderFactory
         if (OpenKeyFileErrors.TryGetValue(keyFilePath, out var error))
             throw error;
 
-        ICryptoProvider provider = KeyFileDeks.TryGetValue(keyFilePath, out var dek)
-            ? InMemoryCryptoProvider.FromDek(algorithm, (byte[])dek.Clone())
-            : InMemoryCryptoProvider.Create(algorithm);
+        var provider = New(algorithm, KeyFileDeks.TryGetValue(keyFilePath, out var dek) ? (byte[])dek.Clone() : null);
         return ValueTask.FromResult(Created(provider));
     }
 
     public ValueTask<ICryptoProvider> CreateNativeEphemeralAsync(string serviceName, AeadAlgorithm algorithm,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         CreateNativeEphemeralCalls.Add((serviceName, algorithm));
-        return ValueTask.FromResult(Created(InMemoryCryptoProvider.Create(algorithm)));
+        return ValueTask.FromResult(Created(New(algorithm)));
     }
 
     public ICryptoProvider CreateEphemeral(AeadAlgorithm algorithm)
     {
         CreateEphemeralCalls.Add(algorithm);
-        return Created(InMemoryCryptoProvider.Create(algorithm));
+        return Created(New(algorithm));
     }
 
     private ICryptoProvider Created(ICryptoProvider provider)
     {
-        CreatedProviders.Add(provider);
+        lock (CreatedProviders)
+            CreatedProviders.Add(provider);
         AfterEachCreate?.Invoke();
         return provider;
     }

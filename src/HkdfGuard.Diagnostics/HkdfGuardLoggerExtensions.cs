@@ -20,14 +20,14 @@ public static partial class HkdfGuardLoggerExtensions
     // Event IDs 3-5 (the refresh loop's KeyRefreshFailed, KeyAccessSuspended, KeyAccessResumed)
     // and 11-13 (the key-file age entries) were removed with what logged them; they are not reused.
 
-    /// <summary>A scheduled rotation added a fresh ephemeral key, which is now the current version.</summary>
+    /// <summary>A rotation (scheduled or early) added a fresh ephemeral key, which is now the current version.</summary>
     [LoggerMessage(EventId = 6, Level = LogLevel.Information,
         Message = "Ephemeral key rotated: version {KeyVersion} is now current.")]
     public static partial void EphemeralKeyRotated(this ILogger logger, int keyVersion);
 
     /// <summary>
-    /// A scheduled rotation could not add a new key; the current version stays in use and the next
-    /// interval tries again.
+    /// A rotation (scheduled or early) could not add a new key; the current version stays in use and
+    /// the next interval, or the next refused encrypt, tries again.
     /// </summary>
     [LoggerMessage(EventId = 7, Level = LogLevel.Error,
         Message = "Ephemeral key rotation failed; version {KeyVersion} stays current until the next attempt.")]
@@ -53,4 +53,13 @@ public static partial class HkdfGuardLoggerExtensions
     [LoggerMessage(EventId = 9, Level = LogLevel.Error,
         Message = "Ephemeral key version {KeyVersion} was removed from the ring, but disposing it failed.")]
     public static partial void EphemeralKeyRetirementFailed(this ILogger logger, int keyVersion, Exception exception);
+
+    /// <summary>
+    /// The current ephemeral key refused to encrypt - its encryption budget or the native policy's
+    /// encrypt_max_age_seconds ran out - so an early rotation has started, ahead of the schedule.
+    /// EphemeralKeyRotated or EphemeralKeyRotationFailed follows.
+    /// </summary>
+    [LoggerMessage(EventId = 14, Level = LogLevel.Information,
+        Message = "Early ephemeral key rotation started: version {KeyVersion} can no longer encrypt ({Reason}).")]
+    public static partial void EphemeralKeyRotationStarted(this ILogger logger, int keyVersion, string reason);
 }

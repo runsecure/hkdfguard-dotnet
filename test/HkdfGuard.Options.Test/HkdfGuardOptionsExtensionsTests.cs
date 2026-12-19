@@ -1,3 +1,4 @@
+using HkdfGuard.Abstractions;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Options.Test.TestHelpers;
@@ -159,5 +160,44 @@ public class HkdfGuardOptionsExtensionsTests
     {
         Assert.Throws<ArgumentNullException>(() => ((HkdfGuardOptions)null!).ApplyTo(new KeyRingBuilder()));
         Assert.Throws<ArgumentNullException>(() => new HkdfGuardOptions().ApplyTo(null!));
+    }
+
+    [Fact]
+    public void ApplyTo_SetsTheAlgorithmAndEphemeralKeyStorage_AndLeavesThemWhenUnset()
+    {
+        var set = new HkdfGuardOptions { Algorithm = AeadAlgorithm.ChaCha20Poly1305, EphemeralKeyStorage = EphemeralKeyStorage.Native }
+            .ApplyTo(new KeyRingBuilder());
+        var unset = new HkdfGuardOptions().ApplyTo(new KeyRingBuilder());
+
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, set.Algorithm);
+        Assert.Equal(EphemeralKeyStorage.Native, set.EphemeralKeyStorage);
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, unset.Algorithm);
+        Assert.Equal(EphemeralKeyStorage.Managed, unset.EphemeralKeyStorage);
+    }
+
+    [Fact]
+    public async Task ApplyTo_GivesEachKeyFileItsAlgorithm_OrTheDefault_AndUsesTheNativePathForEphemeralKeys()
+    {
+        var v1 = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}", "v1.key");
+        var v2 = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}", "v2.key");
+        var factory = new RecordingCryptoProviderFactory();
+        var options = new HkdfGuardOptions
+        {
+            ServiceName = "my.service",
+            Algorithm = AeadAlgorithm.ChaCha20Poly1305,
+            EphemeralKeyStorage = EphemeralKeyStorage.Native,
+            KeyFiles =
+            [
+                new KeyFileOptions { Version = 1, Path = v1 },
+                new KeyFileOptions { Version = 2, Path = v2, Algorithm = AeadAlgorithm.Aes256Gcm },
+            ],
+            EphemeralKeys = [3],
+        };
+
+        await using var ring = await options.ApplyTo(new KeyRingBuilder()).WithCryptoProviderFactory(factory).BuildAsync();
+
+        Assert.Equal([("my.service", v1, AeadAlgorithm.ChaCha20Poly1305), ("my.service", v2, AeadAlgorithm.Aes256Gcm)], factory.OpenKeyFileCalls);
+        Assert.Equal([("my.service", AeadAlgorithm.ChaCha20Poly1305)], factory.CreateNativeEphemeralCalls);
+        Assert.Empty(factory.CreateEphemeralCalls);
     }
 }

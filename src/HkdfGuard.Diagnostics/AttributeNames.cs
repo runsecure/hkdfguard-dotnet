@@ -22,4 +22,7 @@ public static class AttributeNames
 
     /// <summary>The AEAD a key is used with, by its AeadAlgorithm name ("Aes256Gcm", "ChaCha20Poly1305").</summary>
     public const string Algorithm = "hkdfguard.algorithm";
+
+    /// <summary>What started an ephemeral key rotation: "schedule" (the timer) or "limit" (the current key refused to encrypt).</summary>
+    public const string Trigger = "hkdfguard.trigger";
 }
