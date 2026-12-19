@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DependencyInjection.Test.TestHelpers;
 using Microsoft.Extensions.DependencyInjection;

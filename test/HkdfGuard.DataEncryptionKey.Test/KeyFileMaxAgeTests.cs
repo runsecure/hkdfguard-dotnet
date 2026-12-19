@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 using Microsoft.Extensions.Logging;
 

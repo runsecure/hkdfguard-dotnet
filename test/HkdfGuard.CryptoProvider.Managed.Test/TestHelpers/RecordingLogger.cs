@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+namespace HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 
 /// <summary>
 /// An ILogger&lt;T&gt; that records every entry. Thread-safe: the provider logs from its background

@@ -31,11 +31,11 @@ public static class ActivityNames
         public const string FormatProviderGetMaxDecryptedLength = "hkdfguard.data_protection.format.get_max_decrypted_length";
     }
 
-    public static class CryptoProviderAesGcm256
+    public static class CryptoProviderManaged
     {
-        public const string Encrypt = "hkdfguard.crypto_provider_aes_gcm256.encrypt";
-        public const string Decrypt = "hkdfguard.crypto_provider_aes_gcm256.decrypt";
-        public const string BackgroundRefresh = "hkdfguard.crypto_provider_aes_gcm256.background_refresh";
+        public const string Encrypt = "hkdfguard.crypto_provider_managed.encrypt";
+        public const string Decrypt = "hkdfguard.crypto_provider_managed.decrypt";
+        public const string BackgroundRefresh = "hkdfguard.crypto_provider_managed.background_refresh";
     }
 
     public static class EncryptedConfiguration

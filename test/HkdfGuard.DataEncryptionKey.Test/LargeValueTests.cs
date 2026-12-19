@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 

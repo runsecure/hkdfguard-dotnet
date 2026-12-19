@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Diagnostics;
 using Microsoft.Extensions.Logging;

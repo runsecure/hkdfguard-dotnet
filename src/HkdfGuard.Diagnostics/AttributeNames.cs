@@ -21,6 +21,9 @@ public static class AttributeNames
     public const string EncryptionLimit = "hkdfguard.encryption_limit";
     public const string ConsecutiveFailures = "hkdfguard.consecutive_failures";
 
+    /// <summary>The AEAD a key is used with, by its AeadAlgorithm name ("Aes256Gcm", "ChaCha20Poly1305").</summary>
+    public const string Algorithm = "hkdfguard.algorithm";
+
     /// <summary>The path of a key file - carried by the key-file age entries as their KeyFilePath value.</summary>
     public const string KeyFilePath = "hkdfguard.key_file.path";
 }

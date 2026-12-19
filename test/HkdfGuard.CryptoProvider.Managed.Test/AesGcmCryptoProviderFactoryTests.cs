@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 public class AesGcmCryptoProviderFactoryTests
 {

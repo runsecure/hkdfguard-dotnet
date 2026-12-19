@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
+using HkdfGuard.Abstractions;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 public class EncryptionBudgetTests
 {
@@ -32,11 +33,11 @@ public class EncryptionBudgetTests
         budget.Consume();
         budget.Consume();
 
-        var exception = Assert.Throws<CryptographicException>(() => budget.Consume());
+        var exception = Assert.Throws<EncryptionLimitReachedException>(() => budget.Consume());
 
         Assert.Contains("limit of 2", exception.Message);
         Assert.Equal(2, budget.Count);
-        Assert.Throws<CryptographicException>(() => budget.Consume());
+        Assert.Throws<EncryptionLimitReachedException>(() => budget.Consume());
     }
 
     [Fact]

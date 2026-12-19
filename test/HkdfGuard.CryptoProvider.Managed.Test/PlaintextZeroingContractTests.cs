@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 /// <summary>
 /// ICryptoProvider's contract, which IDataEncryptionKey passes on to its callers: Encrypt zeroes

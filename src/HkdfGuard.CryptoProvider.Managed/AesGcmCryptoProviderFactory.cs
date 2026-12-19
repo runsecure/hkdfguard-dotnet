@@ -1,7 +1,7 @@
 using HkdfGuard.Abstractions;
 using Microsoft.Extensions.Logging;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256;
+namespace HkdfGuard.CryptoProvider.Managed;
 
 /// <param name="logger">Handed to every provider this factory creates, which logs each failed
 /// background refresh, key-access suspension and resumption, and an approaching encryption limit

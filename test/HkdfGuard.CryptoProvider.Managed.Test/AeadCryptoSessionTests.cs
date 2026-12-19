@@ -1,15 +1,22 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.Abstractions;
+using HkdfGuard.CryptoProvider.Managed;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
-public class AesGcmCryptoSessionTests
+public class AeadCryptoSessionTests
 {
-    [Fact]
-    public void EncryptDecrypt_RoundTrips()
+    public static TheoryData<AeadAlgorithm> Algorithms => [AeadAlgorithm.Aes256Gcm, AeadAlgorithm.ChaCha20Poly1305];
+
+    private static AeadCryptoSession NewSession(AeadAlgorithm algorithm, byte[]? key = null, EncryptionBudget? budget = null)
+        => AeadCryptoSession.Create(algorithm, key ?? RandomNumberGenerator.GetBytes(32), budget ?? new EncryptionBudget());
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void EncryptDecrypt_RoundTrips(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var plaintext = "hello world"u8.ToArray();
         var expectedPlaintext = (byte[])plaintext.Clone();
         var encrypted = new byte[plaintext.Length + 28];
@@ -24,10 +31,11 @@ public class AesGcmCryptoSessionTests
         Assert.Equal(expectedPlaintext, decrypted);
     }
 
-    [Fact]
-    public void EncryptDecrypt_RoundTrips_WithAad()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void EncryptDecrypt_RoundTrips_WithAad(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var plaintext = "hello world"u8.ToArray();
         var expectedPlaintext = (byte[])plaintext.Clone();
         var aad = "context"u8.ToArray();
@@ -41,10 +49,11 @@ public class AesGcmCryptoSessionTests
         Assert.Equal(expectedPlaintext, decrypted);
     }
 
-    [Fact]
-    public void Decrypt_WithWrongAad_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Decrypt_WithWrongAad_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var plaintext = "hello world"u8.ToArray();
         var encrypted = new byte[plaintext.Length + 28];
         cipher.Encrypt(plaintext, "correct-aad"u8.ToArray(), encrypted);
@@ -54,10 +63,11 @@ public class AesGcmCryptoSessionTests
             cipher.Decrypt(encrypted, "wrong-aad"u8.ToArray(), decrypted));
     }
 
-    [Fact]
-    public void Decrypt_WithTamperedCiphertext_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Decrypt_WithTamperedCiphertext_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var plaintext = "hello world"u8.ToArray();
         var encrypted = new byte[plaintext.Length + 28];
         cipher.Encrypt(plaintext, encrypted);
@@ -67,46 +77,51 @@ public class AesGcmCryptoSessionTests
         Assert.Throws<AuthenticationTagMismatchException>(() => cipher.Decrypt(encrypted, decrypted));
     }
 
-    [Fact]
-    public void Encrypt_WithTooSmallResultBuffer_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Encrypt_WithTooSmallResultBuffer_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var plaintext = "hello world"u8.ToArray();
         var tooSmall = new byte[plaintext.Length];
 
         Assert.Throws<ArgumentException>(() => cipher.Encrypt(plaintext, tooSmall));
     }
 
-    [Fact]
-    public void Decrypt_WithTooShortCiphertext_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Decrypt_WithTooShortCiphertext_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var tooShort = new byte[10];
         var result = new byte[4];
 
         Assert.Throws<ArgumentException>(() => cipher.Decrypt(tooShort, result));
     }
 
-    [Fact]
-    public void Constructor_WithInvalidKeySize_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Constructor_WithInvalidKeySize_Throws(AeadAlgorithm algorithm)
     {
         var invalidKey = RandomNumberGenerator.GetBytes(10);
 
-        Assert.Throws<ArgumentException>(() => new AesGcmCryptoSession(invalidKey));
+        Assert.Throws<ArgumentException>(() => NewSession(algorithm, invalidKey));
     }
 
-    [Fact]
-    public void Constructor_WithAllZeroKey_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Constructor_WithAllZeroKey_Throws(AeadAlgorithm algorithm)
     {
         var zeroKey = new byte[32];
 
-        Assert.Throws<ArgumentException>(() => new AesGcmCryptoSession(zeroKey));
+        Assert.Throws<ArgumentException>(() => NewSession(algorithm, zeroKey));
     }
 
-    [Fact]
-    public void Encrypt_WithAllZeroPlaintext_RoundTrips()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Encrypt_WithAllZeroPlaintext_RoundTrips(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var encrypted = new byte[11 + 28];
 
         var written = cipher.Encrypt(new byte[11], encrypted);
@@ -117,10 +132,11 @@ public class AesGcmCryptoSessionTests
         Assert.All(decrypted, b => Assert.Equal(0, b));
     }
 
-    [Fact]
-    public void Encrypt_WithEmptyPlaintext_RoundTripsToAnAuthenticatedEmptyMessage()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Encrypt_WithEmptyPlaintext_RoundTripsToAnAuthenticatedEmptyMessage(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var encrypted = new byte[28];
 
         var written = cipher.Encrypt(Span<byte>.Empty, "aad"u8, encrypted);
@@ -130,28 +146,31 @@ public class AesGcmCryptoSessionTests
         Assert.Throws<AuthenticationTagMismatchException>(() => cipher.Decrypt(encrypted, "other"u8, Span<byte>.Empty));
     }
 
-    [Fact]
-    public void Decrypt_WithEmptyCiphertext_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Decrypt_WithEmptyCiphertext_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
 
         Assert.Throws<ArgumentException>(() => cipher.Decrypt(ReadOnlySpan<byte>.Empty, new byte[4]));
     }
 
-    [Fact]
-    public void Decrypt_WithNonZeroButTooShortCiphertext_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Decrypt_WithNonZeroButTooShortCiphertext_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var tooShort = RandomNumberGenerator.GetBytes(10); // non-zero, but shorter than nonce + tag
         var result = new byte[4];
 
         Assert.Throws<ArgumentException>(() => cipher.Decrypt(tooShort, result));
     }
 
-    [Fact]
-    public void Decrypt_WithTooSmallResultBuffer_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Decrypt_WithTooSmallResultBuffer_Throws(AeadAlgorithm algorithm)
     {
-        using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        using var cipher = NewSession(algorithm);
         var plaintext = "hello world"u8.ToArray();
         var encrypted = new byte[plaintext.Length + 28];
         cipher.Encrypt(plaintext, encrypted);
@@ -173,10 +192,11 @@ public class AesGcmCryptoSessionTests
         Assert.NotEqual(keyClone, key);
     }
 
-    [Fact]
-    public void Dispose_ThenEncrypt_Throws()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Dispose_ThenEncrypt_Throws(AeadAlgorithm algorithm)
     {
-        var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        var cipher = NewSession(algorithm);
         cipher.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => cipher.Encrypt("hello"u8.ToArray(), new byte[33]));
@@ -289,11 +309,12 @@ public class AesGcmCryptoSessionTests
         Assert.Equal(0, cipher.IdleInstanceCount);
     }
 
-    [Fact]
-    public void TryEncrypt_OnADisposedSession_ReturnsFalse_LeavingPlaintextAndTheCountUntouched()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void TryEncrypt_OnADisposedSession_ReturnsFalse_LeavingPlaintextAndTheCountUntouched(AeadAlgorithm algorithm)
     {
         var budget = new EncryptionBudget();
-        var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32), budget);
+        var cipher = NewSession(algorithm, budget: budget);
         cipher.Dispose();
         var plaintext = "still here"u8.ToArray();
 
@@ -304,10 +325,11 @@ public class AesGcmCryptoSessionTests
         Assert.Equal(0, budget.Count);
     }
 
-    [Fact]
-    public void Encrypt_OnADisposedSession_Throws_AndStillZeroesThePlaintext()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Encrypt_OnADisposedSession_Throws_AndStillZeroesThePlaintext(AeadAlgorithm algorithm)
     {
-        var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        var cipher = NewSession(algorithm);
         cipher.Dispose();
         var plaintext = "secret"u8.ToArray();
 
@@ -316,10 +338,11 @@ public class AesGcmCryptoSessionTests
         Assert.All(plaintext, b => Assert.Equal(0, b));
     }
 
-    [Fact]
-    public void TryDecrypt_OnADisposedSession_ReturnsFalse_AndDecryptThrows()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void TryDecrypt_OnADisposedSession_ReturnsFalse_AndDecryptThrows(AeadAlgorithm algorithm)
     {
-        var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+        var cipher = NewSession(algorithm);
         var ciphertext = new byte[4 + 28];
         cipher.Encrypt("abcd"u8.ToArray(), ciphertext);
         cipher.Dispose();
@@ -339,14 +362,15 @@ public class AesGcmCryptoSessionTests
         Assert.Throws<ObjectDisposedException>(() => cipher.Rent());
     }
 
-    [Fact]
-    public void EncryptDecrypt_WithSensitiveLoggingEnabled_StillRoundTrips()
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void EncryptDecrypt_WithSensitiveLoggingEnabled_StillRoundTrips(AeadAlgorithm algorithm)
     {
-        var original = HkdfGuard.Diagnostics.HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging;
-        HkdfGuard.Diagnostics.HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = true;
+        var original = HkdfGuard.Diagnostics.HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging;
+        HkdfGuard.Diagnostics.HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging = true;
         try
         {
-            using var cipher = new AesGcmCryptoSession(RandomNumberGenerator.GetBytes(32));
+            using var cipher = NewSession(algorithm);
             var plaintext = "hello world"u8.ToArray();
             var encrypted = new byte[plaintext.Length + 28];
             var written = cipher.Encrypt((byte[])plaintext.Clone(), "aad"u8, encrypted);
@@ -358,7 +382,100 @@ public class AesGcmCryptoSessionTests
         }
         finally
         {
-            HkdfGuard.Diagnostics.HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = original;
+            HkdfGuard.Diagnostics.HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging = original;
         }
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Create_GivesASessionForTheAlgorithm(AeadAlgorithm algorithm)
+    {
+        using var cipher = NewSession(algorithm);
+
+        Assert.Equal(algorithm, cipher.Algorithm);
+        Assert.IsType(algorithm == AeadAlgorithm.Aes256Gcm ? typeof(AesGcmCryptoSession) : typeof(ChaCha20Poly1305CryptoSession), cipher);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void Create_WithAnUnassignedAlgorithm_Throws(int algorithm)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => NewSession((AeadAlgorithm)algorithm));
+    }
+
+    [Fact]
+    public void TheTwoAlgorithms_UnderOneDek_NeverOpenEachOthersValues()
+    {
+        var dek = RandomNumberGenerator.GetBytes(32);
+        using var aes = NewSession(AeadAlgorithm.Aes256Gcm, (byte[])dek.Clone());
+        using var chacha = NewSession(AeadAlgorithm.ChaCha20Poly1305, dek);
+        var fromAes = new byte[5 + 28];
+        var fromChaCha = new byte[5 + 28];
+        aes.Encrypt("hello"u8.ToArray(), fromAes);
+        chacha.Encrypt("hello"u8.ToArray(), fromChaCha);
+
+        Assert.ThrowsAny<CryptographicException>(() => chacha.Decrypt(fromAes, new byte[5]));
+        Assert.ThrowsAny<CryptographicException>(() => aes.Decrypt(fromChaCha, new byte[5]));
+    }
+
+    [Fact]
+    public void ChaCha_FromDek_ZeroesTheDek_AndHoldsOnlyKChachaInPinnedMemory()
+    {
+        var dek = RandomNumberGenerator.GetBytes(32);
+        var expected = new byte[32];
+        AeadKeys.DeriveChaCha20Poly1305Key(dek, expected);
+
+        var cipher = ChaCha20Poly1305CryptoSession.FromDek(dek, new EncryptionBudget());
+
+        Assert.All(dek, b => Assert.Equal(0, b));
+        Assert.Equal(expected, cipher.Key);
+        Assert.Equal(GC.MaxGeneration, GC.GetGeneration(cipher.Key));
+
+        cipher.Dispose();
+
+        Assert.All(cipher.Key, b => Assert.Equal(0, b));
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(0)]
+    public void ChaCha_FromDek_WithABadDek_Throws_AndStillZeroesIt(int zeroOrShort)
+    {
+        var dek = zeroOrShort == 0 ? new byte[32] : RandomNumberGenerator.GetBytes(zeroOrShort);
+
+        Assert.Throws<ArgumentException>(() => ChaCha20Poly1305CryptoSession.FromDek(dek, new EncryptionBudget()));
+
+        Assert.All(dek, b => Assert.Equal(0, b));
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Encrypt_PastTheBudget_ThrowsEncryptionLimitReached_AndDecryptStillWorks(AeadAlgorithm algorithm)
+    {
+        using var cipher = NewSession(algorithm, budget: new EncryptionBudget(warningThreshold: 1, limit: 1));
+        var encrypted = new byte[5 + 28];
+        cipher.Encrypt("hello"u8.ToArray(), encrypted);
+
+        Assert.Throws<EncryptionLimitReachedException>(() => cipher.Encrypt("again"u8.ToArray(), new byte[5 + 28]));
+
+        var decrypted = new byte[5];
+        cipher.Decrypt(encrypted, decrypted);
+        Assert.Equal("hello"u8.ToArray(), decrypted);
+    }
+
+    [Fact]
+    public void ChaCha_Pool_BuildsAnotherInstanceWhenNoneIsIdle()
+    {
+        using var cipher = ChaCha20Poly1305CryptoSession.FromDek(RandomNumberGenerator.GetBytes(32), new EncryptionBudget());
+
+        var first = cipher.Rent();
+        var second = cipher.Rent();
+
+        Assert.NotSame(first, second);
+        Assert.Equal(2, cipher.InstanceCount);
+        cipher.Return(first);
+        cipher.Return(second);
+        Assert.Equal(2, cipher.IdleInstanceCount);
     }
 }

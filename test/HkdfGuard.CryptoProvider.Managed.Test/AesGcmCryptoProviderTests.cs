@@ -1,11 +1,11 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 using HkdfGuard.Diagnostics;
 using Microsoft.Extensions.Logging;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 public class AesGcmCryptoProviderTests
 {
@@ -156,7 +156,7 @@ public class AesGcmCryptoProviderTests
     public async Task BackgroundRefresh_WhenTheKeyWrapperRevealsAWrongLengthKey_RecordsItAndKeepsTheCurrentSession()
     {
         var failures = new List<Activity>();
-        using var listener = ListenTo(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh, failures);
+        using var listener = ListenTo(ActivityNames.CryptoProviderManaged.BackgroundRefresh, failures);
         var wrapper = new FakeKeyWrapper();
         using var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1);
         var plaintext = "still works"u8.ToArray();
@@ -177,7 +177,7 @@ public class AesGcmCryptoProviderTests
     public async Task BackgroundRefresh_WhenTheKeyWrapperFails_RecordsItAndKeepsTheCurrentSession()
     {
         var failures = new List<Activity>();
-        using var listener = ListenTo(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh, failures);
+        using var listener = ListenTo(ActivityNames.CryptoProviderManaged.BackgroundRefresh, failures);
         var wrapper = new FakeKeyWrapper();
         using var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1);
         var plaintext = "still works"u8.ToArray();
@@ -213,7 +213,7 @@ public class AesGcmCryptoProviderTests
     {
         var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == "HkdfGuard.CryptoProvider.AesGcm256",
+            ShouldListenTo = source => source.Name == "HkdfGuard.CryptoProvider.Managed",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
@@ -327,7 +327,7 @@ public class AesGcmCryptoProviderTests
         var written = provider.Encrypt((byte[])plaintext.Clone(), ciphertext);
         provider.Encrypt((byte[])plaintext.Clone(), new byte[ciphertext.Length]);
 
-        var exception = Assert.Throws<CryptographicException>(() => provider.Encrypt((byte[])plaintext.Clone(), new byte[ciphertext.Length]));
+        var exception = Assert.Throws<EncryptionLimitReachedException>(() => provider.Encrypt((byte[])plaintext.Clone(), new byte[ciphertext.Length]));
         Assert.Contains("must be rotated", exception.Message);
         Assert.Equal(2, provider.EncryptionCount);
 
@@ -350,14 +350,14 @@ public class AesGcmCryptoProviderTests
         provider.Encrypt("four"u8.ToArray(), new byte[64]);
 
         Assert.Equal(4, provider.EncryptionCount);
-        Assert.Throws<CryptographicException>(() => provider.Encrypt("five"u8.ToArray(), new byte[64]));
+        Assert.Throws<EncryptionLimitReachedException>(() => provider.Encrypt("five"u8.ToArray(), new byte[64]));
     }
 
     [Fact]
     public async Task Encrypt_CrossingTheWarningThreshold_RaisesTheBudgetWarningEventOnce()
     {
         var encrypts = new List<Activity>();
-        using var listener = ListenTo(ActivityNames.CryptoProviderAesGcm256.Encrypt, encrypts);
+        using var listener = ListenTo(ActivityNames.CryptoProviderManaged.Encrypt, encrypts);
         var wrapper = new FakeKeyWrapper { FixedKey = RandomNumberGenerator.GetBytes(32) };
         // The listener sees every AES-GCM encrypt span in the process, including those of tests
         // running in parallel, so this test's warning is identified by a limit no other test uses.
@@ -477,7 +477,7 @@ public class AesGcmCryptoProviderTests
     public async Task FailClosed_AfterTheConfiguredConsecutiveFailures_SuspendsOperationsUntilARefreshSucceeds()
     {
         var refreshes = new List<Activity>();
-        using var listener = ListenTo(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh, refreshes);
+        using var listener = ListenTo(ActivityNames.CryptoProviderManaged.BackgroundRefresh, refreshes);
         var wrapper = new FakeKeyWrapper { FixedKey = RandomNumberGenerator.GetBytes(32) };
         using var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1, maxRefreshFailures: 2);
         var plaintext = "survives"u8.ToArray();
@@ -697,7 +697,7 @@ public class AesGcmCryptoProviderTests
     {
         var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == "HkdfGuard.CryptoProvider.AesGcm256",
+            ShouldListenTo = source => source.Name == "HkdfGuard.CryptoProvider.Managed",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStarted = activity =>
             {
@@ -719,7 +719,7 @@ public class AesGcmCryptoProviderTests
     [InlineData("stop")]
     public async Task ATelemetryListenerThatThrows_NeitherStopsTheRefreshLoop_NorKeepsTheKeyInUse(string throwIn)
     {
-        using var listener = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh);
+        using var listener = ThrowingListener(ActivityNames.CryptoProviderManaged.BackgroundRefresh);
         ThrowIn.Value = throwIn;
         var wrapper = new FakeKeyWrapper { FixedKey = RandomNumberGenerator.GetBytes(32) };
         var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1, maxRefreshFailures: 2);
@@ -748,8 +748,8 @@ public class AesGcmCryptoProviderTests
     public async Task ATelemetryListenerThatThrows_LeavesTheNextRefreshWithoutAStaleParentActivity()
     {
         var refreshes = new List<Activity>();
-        using var recording = ListenTo(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh, refreshes);
-        using var throwing = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh);
+        using var recording = ListenTo(ActivityNames.CryptoProviderManaged.BackgroundRefresh, refreshes);
+        using var throwing = ThrowingListener(ActivityNames.CryptoProviderManaged.BackgroundRefresh);
         ThrowIn.Value = "stop";
         await using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 1);
         ThrowIn.Value = null;
@@ -768,7 +768,7 @@ public class AesGcmCryptoProviderTests
     [InlineData("stop")]
     public async Task Encrypt_WhenATelemetryListenerThrows_StillZeroesThePlaintext_AndTheProviderStaysUsable(string throwIn)
     {
-        using var listener = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.Encrypt);
+        using var listener = ThrowingListener(ActivityNames.CryptoProviderManaged.Encrypt);
         await using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
         var plaintext = "do not leave me behind"u8.ToArray();
 
@@ -789,7 +789,7 @@ public class AesGcmCryptoProviderTests
     [InlineData("stop")]
     public async Task Decrypt_WhenATelemetryListenerThrows_Throws_AndTheProviderStaysUsable(string throwIn)
     {
-        using var listener = ThrowingListener(ActivityNames.CryptoProviderAesGcm256.Decrypt);
+        using var listener = ThrowingListener(ActivityNames.CryptoProviderManaged.Decrypt);
         await using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
         var ciphertext = new byte[64];
         var written = provider.Encrypt("value"u8.ToArray(), ciphertext);

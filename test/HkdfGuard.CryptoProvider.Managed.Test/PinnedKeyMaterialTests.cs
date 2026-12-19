@@ -1,9 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
-using HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 /// <summary>
 /// Key material that outlives one call sits on the Pinned Object Heap, where the GC never leaves a

@@ -2,7 +2,7 @@ using BenchmarkDotNet.Attributes;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Benchmarks.Infrastructure;
 using HkdfGuard.Cache;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.EncryptedConfiguration;
 using HkdfGuard.Integration.ConfigurationResolver;

@@ -11,7 +11,7 @@
     <ProjectReference Include="..\..\src\HkdfGuard.Integration.HashiCorpVault\HkdfGuard.Integration.HashiCorpVault.csproj" />
     <ProjectReference Include="..\..\tools\HkdfGuard.Integration.HashiCorpVault.Generator\HkdfGuard.Integration.HashiCorpVault.Generator.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
-    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj" />
   </ItemGroup>
 
 </Project>

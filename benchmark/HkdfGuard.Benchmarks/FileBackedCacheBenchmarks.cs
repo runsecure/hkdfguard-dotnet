@@ -4,7 +4,7 @@ using BenchmarkDotNet.Attributes;
 using HkdfGuard.Benchmarks.Infrastructure;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.JsonSecretsFile;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.SecureFile.Test.TestHelpers;

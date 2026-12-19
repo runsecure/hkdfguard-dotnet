@@ -1,5 +1,5 @@
 using BenchmarkDotNet.Attributes;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.Benchmarks.Infrastructure;
 

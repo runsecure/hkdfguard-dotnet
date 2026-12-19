@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Cache.Test;
 

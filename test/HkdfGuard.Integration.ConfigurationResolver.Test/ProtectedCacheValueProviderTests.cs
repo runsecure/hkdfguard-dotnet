@@ -10,7 +10,7 @@ using ConfigurationResolver.Tokens;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 
 namespace HkdfGuard.Integration.ConfigurationResolver.Test;

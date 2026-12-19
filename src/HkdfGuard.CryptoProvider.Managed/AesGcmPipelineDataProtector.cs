@@ -4,7 +4,7 @@ using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256;
+namespace HkdfGuard.CryptoProvider.Managed;
 
 /// <summary>
 /// AES-256-GCM IPipelineDataProtector: generates a random 32-byte key in memory at construction

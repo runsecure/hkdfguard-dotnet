@@ -4,7 +4,7 @@ using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
 using Microsoft.Extensions.Logging;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256;
+namespace HkdfGuard.CryptoProvider.Managed;
 
 /// <summary>
 /// Tracks one cached AesGcmCryptoSession, bound to a single wrapped DEK. A background timer,
@@ -335,7 +335,7 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
                 // both are done quietly, as its logger is: an exception from one would otherwise end
                 // this loop for good - no refresh would ever run again, and the key would stay in
                 // use however long its KEK had been gone.
-                var activity = StartActivityQuietly(ActivityNames.CryptoProviderAesGcm256.BackgroundRefresh);
+                var activity = StartActivityQuietly(ActivityNames.CryptoProviderManaged.BackgroundRefresh);
                 try
                 {
                     await RefreshOnceAsync(activity, cancellationToken).ConfigureAwait(false);
@@ -400,7 +400,7 @@ public sealed class AesGcmCryptoProvider : ICryptoProvider
         var current = Activity.Current;
         try
         {
-            return HkdfGuardTelemetry.CryptoProviderAesGcm256.ActivitySource.StartActivity(name);
+            return HkdfGuardTelemetry.CryptoProviderManaged.ActivitySource.StartActivity(name);
         }
         catch
         {

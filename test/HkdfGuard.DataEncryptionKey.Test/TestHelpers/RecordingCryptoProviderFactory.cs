@@ -1,5 +1,5 @@
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 

@@ -4,7 +4,7 @@ using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.Diagnostics;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 public class AesGcmPipelineDataProtectorTests
 {
@@ -322,7 +322,7 @@ public class AesGcmPipelineDataProtectorTests
         protector.Encrypt("two", Id);
 
         Assert.Equal(2, protector.EncryptionCount);
-        Assert.Throws<CryptographicException>(() => protector.Encrypt("three", Id));
+        Assert.Throws<EncryptionLimitReachedException>(() => protector.Encrypt("three", Id));
         Assert.Equal("one", Decrypt(protector, formatted, Id));
     }
 

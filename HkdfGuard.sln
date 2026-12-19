@@ -20,9 +20,9 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.Benchmarks", "ben
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.Abstractions.Test", "test\HkdfGuard.Abstractions.Test\HkdfGuard.Abstractions.Test.csproj", "{41444582-CDB2-48B9-ADAB-C6B0CDC53F07}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.CryptoProvider.AesGcm256.Test", "test\HkdfGuard.CryptoProvider.AesGcm256.Test\HkdfGuard.CryptoProvider.AesGcm256.Test.csproj", "{FE070B99-4958-47A6-A847-42ED8C8A93A6}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.CryptoProvider.Managed.Test", "test\HkdfGuard.CryptoProvider.Managed.Test\HkdfGuard.CryptoProvider.Managed.Test.csproj", "{FE070B99-4958-47A6-A847-42ED8C8A93A6}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.CryptoProvider.AesGcm256", "src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj", "{62E19F78-00FF-4362-9936-D8DCF801635E}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.CryptoProvider.Managed", "src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj", "{62E19F78-00FF-4362-9936-D8DCF801635E}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HkdfGuard.DataEncryptionKey", "src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj", "{9A2E502A-E421-4348-8E1E-7A358EA86AFB}"
 EndProject

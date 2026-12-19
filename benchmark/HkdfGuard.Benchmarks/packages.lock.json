@@ -170,7 +170,7 @@
           "HkdfGuard.SecureFile": "[0.9.2, )"
         }
       },
-      "hkdfguard.cryptoprovider.aesgcm256": {
+      "hkdfguard.cryptoprovider.managed": {
         "type": "Project",
         "dependencies": {
           "HkdfGuard.Abstractions": "[0.9.2, )",
@@ -204,13 +204,6 @@
         "dependencies": {
           "ConfigurationResolver": "[0.9.1, )",
           "HkdfGuard.Abstractions": "[0.9.2, )"
-        }
-      },
-      "hkdfguard.keywrapping.v1": {
-        "type": "Project",
-        "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
-          "HkdfGuard.Diagnostics": "[0.9.2, )"
         }
       },
       "hkdfguard.pipeline": {

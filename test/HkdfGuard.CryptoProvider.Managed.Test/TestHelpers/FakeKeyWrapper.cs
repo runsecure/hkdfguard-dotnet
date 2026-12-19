@@ -1,6 +1,6 @@
 using HkdfGuard.Abstractions;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+namespace HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 
 /// <summary>
 /// An IKeyWrapper that always reveals a fresh random key, tracking how many times Decrypt was

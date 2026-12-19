@@ -1,6 +1,6 @@
-using HkdfGuard.CryptoProvider.AesGcm256.Test.TestHelpers;
+using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
 
-namespace HkdfGuard.CryptoProvider.AesGcm256.Test;
+namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 /// <summary>
 /// A provider created on a thread with a single-threaded SynchronizationContext (a UI thread,

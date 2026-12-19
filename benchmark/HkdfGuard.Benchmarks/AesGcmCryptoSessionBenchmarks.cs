@@ -7,7 +7,7 @@ namespace HkdfGuard.Benchmarks;
 
 /// <summary>
 /// Benchmarks AesGcmCryptoSession.Encrypt/Decrypt (via AesGcmCryptoProvider, since the session type
-/// itself is internal to HkdfGuard.CryptoProvider.AesGcm256) - the raw symmetric-cipher cost
+/// itself is internal to HkdfGuard.CryptoProvider.Managed) - the raw symmetric-cipher cost
 /// underlying every higher-level operation in this library, isolated from key derivation and
 /// storage. The key is bound once at construction, so unlike Encrypt's plaintext argument (zeroed
 /// as a side effect once it's done with it, refreshed from a pristine template before every

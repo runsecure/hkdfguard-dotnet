@@ -5,7 +5,7 @@ using ConfigurationResolver.Providers;
 using ConfigurationResolver.Tokens;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Diagnostics;
 using HkdfGuard.Integration.ConfigurationResolver.Test.TestHelpers;
