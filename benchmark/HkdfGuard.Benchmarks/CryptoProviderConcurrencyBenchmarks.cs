@@ -1,12 +1,13 @@
 using System.Security.Cryptography;
 using BenchmarkDotNet.Attributes;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Benchmarks.Infrastructure;
 using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Benchmarks;
 
 /// <summary>
-/// AesGcmCryptoProvider under contention. Each session keeps a pool (a ConcurrentStack) of AesGcm
+/// InMemoryCryptoProvider under contention. Each session keeps a pool (a ConcurrentStack) of cipher
 /// instances, one per concurrent operation, plus a shared Interlocked encryption budget; a single
 /// threaded benchmark never exercises either past one instance. A fixed total of operations is
 /// split across Threads parallel workers each invocation, so the reported time is per operation:
@@ -18,22 +19,25 @@ public class CryptoProviderConcurrencyBenchmarks
 {
     private const int TotalOperations = 8192;
     private const int PayloadSize = 64;
-    private const int Overhead = 28;
+    private static readonly int ValueLength = AeadValue.GetLength(PayloadSize);
 
     [Params(1, 2, 4, 8)]
     public int Threads { get; set; }
 
-    private AesGcmCryptoProvider _provider = null!;
+    [Params(AeadAlgorithm.Aes256Gcm, AeadAlgorithm.ChaCha20Poly1305)]
+    public AeadAlgorithm Algorithm { get; set; }
+
+    private InMemoryCryptoProvider _provider = null!;
     private byte[] _plaintext = null!;
-    private byte[] _ciphertext = null!;
+    private byte[] _value = null!;
 
     [GlobalSetup]
-    public async Task GlobalSetup()
+    public void GlobalSetup()
     {
-        _provider = await BenchmarkKeys.CreateProviderAsync();
+        _provider = BenchmarkKeys.CreateProvider(algorithm: Algorithm);
         _plaintext = RandomNumberGenerator.GetBytes(PayloadSize);
-        _ciphertext = new byte[PayloadSize + Overhead];
-        _provider.Encrypt((byte[])_plaintext.Clone(), _ciphertext);
+        _value = new byte[ValueLength];
+        _provider.Encrypt((byte[])_plaintext.Clone(), default, _value);
     }
 
     [Benchmark(OperationsPerInvoke = TotalOperations)]
@@ -41,11 +45,11 @@ public class CryptoProviderConcurrencyBenchmarks
         => Parallel.For(0, Threads, new ParallelOptions { MaxDegreeOfParallelism = Threads }, _ =>
         {
             var scratch = new byte[PayloadSize];
-            var result = new byte[PayloadSize + Overhead];
+            var value = new byte[ValueLength];
             for (var i = 0; i < TotalOperations / Threads; i++)
             {
                 _plaintext.CopyTo(scratch, 0);
-                _provider.Encrypt(scratch, result);
+                _provider.Encrypt(scratch, default, value);
             }
         });
 
@@ -55,7 +59,7 @@ public class CryptoProviderConcurrencyBenchmarks
         {
             var result = new byte[PayloadSize];
             for (var i = 0; i < TotalOperations / Threads; i++)
-                _provider.Decrypt(_ciphertext, result);
+                _provider.Decrypt(_value, default, result);
         });
 
     [GlobalCleanup]

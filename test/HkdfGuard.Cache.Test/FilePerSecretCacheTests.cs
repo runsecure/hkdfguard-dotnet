@@ -21,8 +21,7 @@ public sealed class FilePerSecretCacheTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     private static async Task<IDataEncryptionKey> NewKeyAsync()
-        => new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        => new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 
     private static async Task<KeyRing> NewRingAsync() => TestRing.For(await NewKeyAsync());
 
@@ -319,8 +318,7 @@ public sealed class FilePerSecretCacheTests : IDisposable
     public async Task AValueUnderAKeyVersionTheRingDoesntHold_Throws()
     {
         var ring = await NewRingAsync();
-        File.WriteAllText(Path.Join(Folder, "item"), new DefaultFormatProvider().Format(
-            new KeyTrackingValue { KeyVersion = 7, Value = RandomNumberGenerator.GetBytes(40) }));
+        File.WriteAllText(Path.Join(Folder, "item"), new DefaultFormatProvider().Format(7, System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(40)))));
 
         Assert.Throws<KeyNotFoundException>(() => CreateCache(ring).Decrypt("item", new byte[64]));
     }

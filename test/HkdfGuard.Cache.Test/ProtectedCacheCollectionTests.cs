@@ -11,8 +11,7 @@ public class ProtectedCacheCollectionTests
 {
     private static async Task<ProtectedCache> CreateCacheAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         return new ProtectedCache(TestRing.For(dataProtectionKey));
     }
 

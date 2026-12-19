@@ -35,7 +35,6 @@ public static class ActivityNames
     {
         public const string Encrypt = "hkdfguard.crypto_provider_managed.encrypt";
         public const string Decrypt = "hkdfguard.crypto_provider_managed.decrypt";
-        public const string BackgroundRefresh = "hkdfguard.crypto_provider_managed.background_refresh";
     }
 
     public static class EncryptedConfiguration

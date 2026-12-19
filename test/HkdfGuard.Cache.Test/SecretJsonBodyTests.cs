@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
 using HkdfGuard.CryptoProvider.Managed;
 
@@ -9,8 +10,7 @@ namespace HkdfGuard.Cache.Test;
 public class SecretJsonBodyTests
 {
     private static async Task<FakeRemoteSecretCache> CreateCacheAsync()
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))), SecretNameMatching.Exact);
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))), SecretNameMatching.Exact);
 
     // Runs Capture inside a fetch, as a provider's pipeline does; returns the redacted body and the value cached.
     private static async Task<(string Redacted, byte[] Cached)> CaptureAsync(string body, string text = "value", string? base64 = null)

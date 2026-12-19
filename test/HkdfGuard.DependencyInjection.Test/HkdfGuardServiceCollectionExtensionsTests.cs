@@ -1,7 +1,5 @@
-using System.Security.Cryptography;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
-using HkdfGuard.DependencyInjection.Test.TestHelpers;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace HkdfGuard.DependencyInjection.Test;
@@ -12,9 +10,7 @@ public class HkdfGuardServiceCollectionExtensionsTests
 
     private static KeyRingBuilder Configure(KeyRingBuilder builder, int version)
         => builder
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-            .WithKeyRefreshInterval(60)
+            .WithCryptoProviderFactory(new ManagedCryptoProviderFactory())
             .WithEphemeralKey(version);
 
     [Fact]
@@ -114,9 +110,7 @@ public class HkdfGuardServiceCollectionExtensionsTests
 
         // No key files or ephemeral keys: BuildAsync rejects the configuration.
         await Assert.ThrowsAsync<InvalidOperationException>(() => services.AddKeyRingAsync(builder => builder
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-            .WithKeyRefreshInterval(60)));
+            .WithCryptoProviderFactory(new ManagedCryptoProviderFactory())));
 
         Assert.Empty(services);
     }

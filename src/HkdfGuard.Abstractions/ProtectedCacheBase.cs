@@ -169,7 +169,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     {
         if (TryGetEntry(name, out var entry))
         {
-            maxLength = entry.Value.Length;
+            maxLength = AeadValue.GetMaxPlaintextLength(entry.Value.Length);
             return true;
         }
 
@@ -179,7 +179,9 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
 
     /// <inheritdoc/>
     public async ValueTask<int> GetMaxDecryptedLengthAsync(string name, CancellationToken cancellationToken = default)
-        => (await GetEntryAsync(name, cancellationToken).ConfigureAwait(false))?.Value.Length ?? 0;
+        => await GetEntryAsync(name, cancellationToken).ConfigureAwait(false) is { } entry
+            ? AeadValue.GetMaxPlaintextLength(entry.Value.Length)
+            : 0;
 
     private static System.Diagnostics.Activity? StartDecryptActivity(string name)
     {
@@ -201,14 +203,13 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
 
     private int DecryptEntry(string name, KeyTrackingValue entry, Span<char> result)
     {
-        // AEAD ciphertext is always at least as long as the plaintext it encloses, so
-        // entry.Value.Length is a safe upper bound for the decrypted UTF8 byte count. On the
-        // stack, or pinned when too large: never somewhere the GC can copy it, nor a pooled
-        // array another caller would later be handed.
-        var encrypted = entry.Value;
-        Span<byte> plaintextBytes = encrypted.Length <= ArrayUtility.MaxStackBytes
-            ? stackalloc byte[encrypted.Length]
-            : ArrayUtility.AllocatePinned<byte>(encrypted.Length);
+        // An upper bound on the decrypted UTF8 byte count, from the value's length. On the stack,
+        // or pinned when too large: never somewhere the GC can copy it, nor a pooled array another
+        // caller would later be handed.
+        var maxLength = AeadValue.GetMaxPlaintextLength(entry.Value.Length);
+        Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+            ? stackalloc byte[maxLength]
+            : ArrayUtility.AllocatePinned<byte>(maxLength);
         try
         {
             var decryptedLength = DecryptEntry(name, entry, plaintextBytes);

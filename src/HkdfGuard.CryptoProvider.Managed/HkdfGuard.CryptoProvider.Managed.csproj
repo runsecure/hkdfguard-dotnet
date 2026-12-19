@@ -6,6 +6,12 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.CryptoProvider.Managed.Test" />
+    <!-- InMemoryCryptoProvider.FromDek: these suites read values a pipeline protector or the corpus wrote. -->
+    <InternalsVisibleTo Include="HkdfGuard.DataEncryptionKey.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.EncryptedConfiguration.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.Cache.JsonSecretsFile.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.Options.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>

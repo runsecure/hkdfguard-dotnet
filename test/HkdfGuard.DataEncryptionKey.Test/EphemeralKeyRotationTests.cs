@@ -18,9 +18,8 @@ public class EphemeralKeyRotationTests
     private static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(150);
 
     private static KeyRingBuilder Builder(ICryptoProviderFactory factory) => new KeyRingBuilder()
-        .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-        .WithCryptoProviderFactory(factory)
-        .WithKeyRefreshInterval(60);
+        .WithServiceName("my.service")
+        .WithCryptoProviderFactory(factory);
 
     private static string EncryptedVersion(string formatted) => formatted.Split("::")[1];
 
@@ -103,7 +102,7 @@ public class EphemeralKeyRotationTests
     public async Task ARingWithAnEphemeralKey_AddsAFreshCurrentVersionEachInterval_AndOldValuesStillDecrypt()
     {
         var logger = new RecordingLogger<KeyRing>();
-        await using var ring = await Builder(new AesGcmCryptoProviderFactory())
+        await using var ring = await Builder(new ManagedCryptoProviderFactory())
             .WithEphemeralKey(1)
             .WithEphemeralKeyRotationForTesting(Fast)
             .WithLogger(logger)
@@ -128,26 +127,17 @@ public class EphemeralKeyRotationTests
     [Fact]
     public async Task ARingOfKeyFilesOnly_NeverRotates()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            await File.WriteAllBytesAsync(path, "wrapped"u8.ToArray());
-            var factory = new RecordingCryptoProviderFactory();
-            await using var ring = await Builder(factory)
-                .WithKeyFile(4, path)
-                .WithEphemeralKeyRotationForTesting(Fast)
-                .BuildAsync();
+        var factory = new RecordingCryptoProviderFactory();
+        await using var ring = await Builder(factory)
+            .WithKeyFile(4, Path.Combine(Path.GetTempPath(), $"hkdfguard-absent-{Guid.NewGuid():N}.key"))
+            .WithEphemeralKeyRotationForTesting(Fast)
+            .BuildAsync();
 
-            await Task.Delay(Fast * 3);
+        await Task.Delay(Fast * 3);
 
-            Assert.Null(ring.EphemeralKeyRotationInterval);
-            Assert.Equal(4, ring.CurrentVersion);
-            Assert.Empty(factory.CreateEphemeralExpirySecondsCalls);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Null(ring.EphemeralKeyRotationInterval);
+        Assert.Equal(4, ring.CurrentVersion);
+        Assert.Empty(factory.CreateEphemeralCalls);
     }
 
     [Fact]
@@ -160,24 +150,23 @@ public class EphemeralKeyRotationTests
 
         Assert.Null(ring.EphemeralKeyRotationInterval);
         Assert.Equal(1, ring.CurrentVersion);
-        Assert.Single(factory.CreateEphemeralExpirySecondsCalls);
+        Assert.Single(factory.CreateEphemeralCalls);
     }
 
     [Fact]
-    public async Task RotatedKeys_AreCreatedWithTheRingsExpiryAndRefreshPolicy()
+    public async Task RotatedKeys_AreCreatedExactlyAsTheStartupEphemeralKeyWas()
     {
         var factory = new RecordingCryptoProviderFactory();
         await using var ring = await Builder(factory)
-            .WithMaxRefreshFailures(7)
             .WithEphemeralKey(1)
             .WithEphemeralKeyRotationForTesting(Fast)
             .BuildAsync();
 
         await Task.Delay(Fast * 3);
 
-        Assert.True(factory.CreateEphemeralExpirySecondsCalls.Count >= 2);
-        Assert.All(factory.CreateEphemeralExpirySecondsCalls, e => Assert.Equal(60, e));
-        Assert.All(factory.MaxRefreshFailuresCalls, m => Assert.Equal(7, m));
+        Assert.True(factory.CreateEphemeralCalls.Count >= 2);
+        Assert.All(factory.CreateEphemeralCalls, a => Assert.Equal(AeadAlgorithm.Aes256Gcm, a));
+        Assert.Empty(factory.CreateNativeEphemeralCalls);
     }
 
     [Fact]
@@ -207,10 +196,10 @@ public class EphemeralKeyRotationTests
         var ring = await Builder(factory).WithEphemeralKey(1).WithEphemeralKeyRotationForTesting(Fast).BuildAsync();
 
         await ring.DisposeAsync();
-        var callsAtDispose = factory.CreateEphemeralExpirySecondsCalls.Count;
+        var callsAtDispose = factory.CreateEphemeralCalls.Count;
         await Task.Delay(Fast * 3);
 
-        Assert.Equal(callsAtDispose, factory.CreateEphemeralExpirySecondsCalls.Count);
+        Assert.Equal(callsAtDispose, factory.CreateEphemeralCalls.Count);
     }
 
     [Fact]
@@ -220,23 +209,10 @@ public class EphemeralKeyRotationTests
         var ring = await Builder(factory).WithEphemeralKey(1).WithEphemeralKeyRotationForTesting(Fast).BuildAsync();
 
         ring.Dispose();
-        var callsAtDispose = factory.CreateEphemeralExpirySecondsCalls.Count;
+        var callsAtDispose = factory.CreateEphemeralCalls.Count;
         await Task.Delay(Fast * 3);
 
-        Assert.Equal(callsAtDispose, factory.CreateEphemeralExpirySecondsCalls.Count);
-    }
-
-    [Fact]
-    public async Task Dispose_WhileARotationIsWaitingOnTheKeyWrapper_CancelsIt_AndDoesNotThrow()
-    {
-        var factory = new FlakyFactory { HangUntilCancelled = true };
-        var ring = await Builder(factory).WithEphemeralKey(1).WithEphemeralKeyRotationForTesting(Fast).BuildAsync();
-        factory.Armed = true;
-        await factory.Hanging.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-        var exception = await Record.ExceptionAsync(async () => await ring.DisposeAsync());
-
-        Assert.Null(exception);
+        Assert.Equal(callsAtDispose, factory.CreateEphemeralCalls.Count);
     }
 
     // --- Retention ---------------------------------------------------------------------------
@@ -262,8 +238,8 @@ public class EphemeralKeyRotationTests
         Assert.False(ring.TryGet(1, out _));
         Assert.Throws<KeyNotFoundException>(() => protector.Decrypt(underV1, new char[64]));
         Assert.Contains(logger.Entries, e => e.EventId == 8 && e.Level == LogLevel.Information && e.Message.Contains("version 1 "));
-        var first = Assert.IsType<AesGcmCryptoProvider>(factory.CreatedProviders[0]);
-        Assert.Throws<ObjectDisposedException>(() => first.Encrypt(new byte[1], new byte[64]));
+        var first = Assert.IsType<InMemoryCryptoProvider>(factory.CreatedProviders[0]);
+        Assert.Throws<ObjectDisposedException>(() => first.Encrypt(new byte[1], default, new byte[64]));
 
         // The current key and the one just before it are still within retention.
         var current = ring.CurrentVersion;
@@ -620,8 +596,11 @@ public class EphemeralKeyRotationTests
         public bool Disposed { get; private set; }
         public bool ThrowOnDispose { get; init; }
 
+        public AeadAlgorithm Algorithm => AeadAlgorithm.Aes256Gcm;
         public byte[] Encrypt(Span<byte> plaintext) => [];
         public byte[] Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad) => [];
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value) => 0;
+        public int GetValueBufferLength(int plaintextLength) => AeadValue.GetLength(plaintextLength);
         public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => 0;
         public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result) => 0;
 
@@ -632,34 +611,29 @@ public class EphemeralKeyRotationTests
         }
     }
 
-    // Creates real providers, but once armed can fail a set number of times or hang until cancelled.
+    // Creates real managed providers, but once armed fails a set number of ephemeral keys first.
     private sealed class FlakyFactory : ICryptoProviderFactory
     {
-        private readonly AesGcmCryptoProviderFactory _inner = new();
+        private readonly ManagedCryptoProviderFactory _inner = new();
         private int _failures;
 
         public volatile bool Armed;
         public int FailuresBeforeSuccess { get; init; }
-        public bool HangUntilCancelled { get; init; }
-        public TaskCompletionSource Hanging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<ICryptoProvider> CreateAsync(IKeyWrapper wrapper, byte[] wrapped, int expirySeconds,
-            int? maxRefreshFailures = null, CancellationToken cancellationToken = default)
-            => _inner.CreateAsync(wrapper, wrapped, expirySeconds, maxRefreshFailures, cancellationToken);
+        public ValueTask<ICryptoProvider> OpenKeyFileAsync(string serviceName, string keyFilePath, AeadAlgorithm algorithm,
+            CancellationToken cancellationToken = default)
+            => _inner.OpenKeyFileAsync(serviceName, keyFilePath, algorithm, cancellationToken);
 
-        public async ValueTask<ICryptoProvider> CreateEphemeralAsync(IKeyWrapper wrapper, int expirySeconds,
-            int? maxRefreshFailures = null, CancellationToken cancellationToken = default)
+        public ValueTask<ICryptoProvider> CreateNativeEphemeralAsync(string serviceName, AeadAlgorithm algorithm,
+            CancellationToken cancellationToken = default)
+            => _inner.CreateNativeEphemeralAsync(serviceName, algorithm, cancellationToken);
+
+        public ICryptoProvider CreateEphemeral(AeadAlgorithm algorithm)
         {
-            if (Armed && HangUntilCancelled)
-            {
-                Hanging.TrySetResult();
-                await Task.Delay(Timeout.Infinite, cancellationToken);
-            }
-
             if (Armed && Interlocked.Increment(ref _failures) <= FailuresBeforeSuccess)
                 throw new CryptographicException("KEK unavailable");
 
-            return await _inner.CreateEphemeralAsync(wrapper, expirySeconds, maxRefreshFailures, cancellationToken);
+            return _inner.CreateEphemeral(algorithm);
         }
     }
 }

@@ -1,16 +1,16 @@
 using System.Globalization;
-using HkdfGuard.DataEncryptionKey.Utilities;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
 
 namespace HkdfGuard.DataEncryptionKey.FormatProvider;
 
 /// <summary>
-/// The <c>enc::v{version}::{base64}</c> wire format. Formatted values are capped at
-/// <see cref="MaxEncryptedLength"/> characters (4096 by default, which leaves room for about 3 KB
-/// of UTF-8 plaintext): Parse rejects anything longer before decoding it, so oversized input can't
-/// force a large allocation ahead of any cryptographic check, and Format refuses to produce a value
-/// Parse would then reject.
+/// The <c>enc::v{version}::{value}</c> wire format, where the value is the providers' value form
+/// (<see cref="AeadValue"/>): canonical base64 text, copied in and out byte for byte, never decoded
+/// here. Formatted values are capped at <see cref="MaxEncryptedLength"/> characters (4096 by
+/// default, which leaves room for about 3 KB of UTF-8 plaintext): Parse rejects anything longer
+/// before copying it, so oversized input can't force a large allocation ahead of any cryptographic
+/// check, and Format refuses to produce a value Parse would then reject.
 /// </summary>
 public class DefaultFormatProvider : IEncryptedFormatProvider
 {
@@ -33,29 +33,39 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
     /// <summary>Longest formatted value, in characters, that Format will produce or Parse will accept.</summary>
     public int MaxEncryptedLength { get; }
 
-    public string Format(KeyTrackingValue value)
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentException">The formatted value would be over <see cref="MaxEncryptedLength"/></exception>
+    public string Format(int keyVersion, ReadOnlySpan<byte> value)
     {
         using var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.FormatProviderFormat);
 
         try
         {
-            ArgumentNullException.ThrowIfNull(value);
-            ArgumentNullException.ThrowIfNull(value.Value);
-
             if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
                 HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.FormatProviderFormat,
-                    (AttributeNames.KeyVersion, value.KeyVersion), (AttributeNames.ValueLength, value.Value.Length));
+                    (AttributeNames.KeyVersion, keyVersion), (AttributeNames.ValueLength, value.Length));
 
-            var base64 = Base64ConversionUtility.ToBase64String(value.Value);
-            var version = value.KeyVersion.ToString(CultureInfo.InvariantCulture);
-            var length = EncPrefix.Length + Delimiter.Length * 2 + VersionPrefix.Length + version.Length
-                         + Base64ConversionUtility.GetBase64Length(value.Value);
+            // Invariant culture: the version must read back identically on any machine/locale.
+            Span<char> version = stackalloc char[11]; // "-2147483648"
+            keyVersion.TryFormat(version, out var versionLength, provider: CultureInfo.InvariantCulture);
+            var length = Marker.Length + versionLength + Delimiter.Length + value.Length;
             if (length > MaxEncryptedLength)
                 throw new ArgumentException(
                     $"The formatted value would be {length} characters, over the {MaxEncryptedLength}-character limit.", nameof(value));
 
-            // Invariant culture: the version must read back identically on any machine/locale.
-            return string.Create(CultureInfo.InvariantCulture, $"{EncPrefix}{Delimiter}{VersionPrefix}{value.KeyVersion}{Delimiter}{base64}");
+            // The value is ASCII base64, so widening each byte is the whole conversion. Providers
+            // produce only canonical values, so it isn't validated again here.
+            // The value is ciphertext, not secret, so an ordinary buffer is fine past the stack limit.
+            Span<char> text = length <= ArrayUtility.MaxStackChars ? stackalloc char[length] : new char[length];
+            Marker.CopyTo(text);
+            var position = Marker.Length;
+            version[..versionLength].CopyTo(text[position..]);
+            position += versionLength;
+            Delimiter.CopyTo(text[position..]);
+            position += Delimiter.Length;
+            for (var i = 0; i < value.Length; i++)
+                text[position + i] = (char)value[i];
+            return new string(text);
         }
         catch (Exception ex)
         {
@@ -80,11 +90,13 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
                 throw new FormatException(
                     $"Invalid encrypted format. Expected '{EncPrefix}{Delimiter}{VersionPrefix}<version>{Delimiter}<base64>'.");
 
-            if (!Base64ConversionUtility.IsBase64(base64))
-                throw new FormatException("Encrypted value is not valid base64.");
+            if (!AeadValue.IsCanonical(base64))
+                throw new FormatException("Encrypted value is not a canonical value: padded standard base64 of at least 40 characters.");
 
-            var value = new byte[Base64ConversionUtility.GetBinaryLength(base64)];
-            Base64ConversionUtility.FromBase64(base64, value);
+            // Narrowing each char is the whole conversion: the value stays base64 text.
+            var value = new byte[base64.Length];
+            for (var i = 0; i < base64.Length; i++)
+                value[i] = (byte)base64[i];
 
             return new KeyTrackingValue
             {
@@ -113,9 +125,9 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
                 throw new FormatException(
                     $"Invalid encrypted format. Expected '{EncPrefix}{Delimiter}{VersionPrefix}<version>{Delimiter}<base64>'.");
 
-            return Base64ConversionUtility.IsBase64(base64)
-                ? Base64ConversionUtility.GetBinaryLength(base64)
-                : throw new FormatException("Encrypted value is not valid base64.");
+            return AeadValue.IsCanonical(base64)
+                ? AeadValue.GetMaxPlaintextLength(base64.Length)
+                : throw new FormatException("Encrypted value is not a canonical value: padded standard base64 of at least 40 characters.");
         }
         catch (Exception ex)
         {
@@ -125,7 +137,7 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
     }
 
     // Shared by Parse and GetMaxDecryptedLength so both agree on exactly what counts as
-    // well-formed - only GetMaxDecryptedLength skips the actual Base64 decode/allocation.
+    // well-formed - only GetMaxDecryptedLength skips copying the value.
     private bool TryParseSegments(ReadOnlySpan<char> encrypted, out int version, out ReadOnlySpan<char> base64)
     {
         version = 0;
@@ -163,11 +175,6 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
         Span<char> canonical = stackalloc char[11]; // "-2147483648"
         if (!version.TryFormat(canonical, out var canonicalLength, provider: CultureInfo.InvariantCulture)
             || !digits.SequenceEqual(canonical[..canonicalLength]))
-            return false;
-
-        // Only the canonical form Format writes: no whitespace. Base64 validation skips it, but the
-        // decoded length is computed from the raw text, so it would leave trailing zero bytes.
-        if (base64Segment.ContainsAny(" \t\r\n"))
             return false;
 
         base64 = base64Segment;

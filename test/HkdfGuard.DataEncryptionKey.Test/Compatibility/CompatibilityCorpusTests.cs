@@ -78,12 +78,11 @@ public class CompatibilityCorpusTests
         Assert.Equal(entry.Plaintext, new string(result, 0, written));
     }
 
-    private static async Task<KeyRing> RingAsync(Corpus corpus, int version)
+    private static Task<KeyRing> RingAsync(Corpus corpus, int version)
     {
         var ring = new KeyRing(new DefaultFormatProvider());
-        ring.Add(version, new DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(Convert.FromBase64String(corpus.Dek)), "wrapped"u8.ToArray(), 60)));
-        return ring;
+        ring.Add(version, new DataEncryptionKey(InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, Convert.FromBase64String(corpus.Dek))));
+        return Task.FromResult(ring);
     }
 
     private static Corpus Load()

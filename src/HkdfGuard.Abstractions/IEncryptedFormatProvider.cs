@@ -1,17 +1,29 @@
 namespace HkdfGuard.Abstractions;
 
+/// <summary>
+/// Writes a key version and its value (<see cref="AeadValue"/>) into the stored string, and reads
+/// them back. The value is already text - <c>base64(nonce ‖ ciphertext ‖ tag)</c> as ASCII bytes -
+/// so a format provider only copies it, widening or narrowing each byte.
+/// </summary>
 public interface IEncryptedFormatProvider
 {
-    public string Format(KeyTrackingValue value);
+    /// <summary>The stored string for <paramref name="value"/>, encrypted under <paramref name="keyVersion"/>.</summary>
+    /// <param name="keyVersion">The KeyRing version whose key wrote the value</param>
+    /// <param name="value">The value, as ASCII bytes; providers produce only canonical values</param>
+    public string Format(int keyVersion, ReadOnlySpan<byte> value);
 
+    /// <summary>
+    /// The key version and value in a stored string. <see cref="KeyTrackingValue.Value"/> is the
+    /// value as ASCII bytes, not decoded.
+    /// </summary>
+    /// <exception cref="FormatException">encrypted isn't in this format, or its value isn't canonical</exception>
     public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted);
 
     /// <summary>
     /// Computes an upper bound on the decrypted plaintext's length (bytes or chars - safe for
-    /// either, since UTF8-decoded char count never exceeds byte count) from the Base64 payload's
-    /// length alone, without decoding it. AEAD ciphertext is always at least as long as the
-    /// plaintext it encloses, so the actual decrypted length is this value or less - always safe
-    /// to size a result buffer to what this returns.
+    /// either, since UTF8-decoded char count never exceeds byte count) from the value's length
+    /// alone, without decoding it (AeadValue.GetMaxPlaintextLength). The actual decrypted length is
+    /// this value or less - always safe to size a result buffer to what this returns.
     /// </summary>
     /// <param name="encrypted">The formatted, encrypted string</param>
     /// <returns>An upper bound on the decrypted length</returns>

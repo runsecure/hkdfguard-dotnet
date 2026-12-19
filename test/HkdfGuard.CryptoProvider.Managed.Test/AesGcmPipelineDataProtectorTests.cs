@@ -376,32 +376,12 @@ public class AesGcmPipelineDataProtectorTests
         Assert.Throws<ArgumentNullException>(() => new AesGcmPipelineDataProtector(null!, Version));
     }
 
-    // A KeyRing whose only key, at `version`, reveals `key` - what the ring looks like once the
-    // pipeline's key has been wrapped and registered.
-    private static async Task<KeyRing> RingHoldingAsync(byte[] key, int version)
+    // A KeyRing whose only key, at `version`, is `key` - what the ring looks like once the
+    // pipeline's key has been wrapped on the host and its key file opened.
+    private static Task<KeyRing> RingHoldingAsync(byte[] key, int version)
     {
         var ring = new KeyRing(new DefaultFormatProvider());
-        var provider = await AesGcmCryptoProvider.CreateAsync(new FixedKeyWrapper(key), [1], 60);
-        ring.Add(version, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(provider));
-        return ring;
-    }
-
-    private sealed class FixedKeyWrapper(byte[] key) : IKeyWrapper
-    {
-        // Test-only: a plain read. Real key wrappers must refuse a key file another account could have replaced.
-        public async ValueTask<byte[]> ReadKeyFileAsync(string path, CancellationToken cancellationToken = default)
-            => await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-
-        public ValueTask<int> WrapAsync(ReadOnlyMemory<byte> plaintext, Memory<byte> result, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-
-        public ValueTask<int> UnwrapAsync(ReadOnlyMemory<byte> wrapped, Memory<byte> result, CancellationToken cancellationToken = default)
-        {
-            key.CopyTo(result);
-            return ValueTask.FromResult(key.Length);
-        }
-
-        public ValueTask<int> GenerateAndWrapAsync(Memory<byte> result, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
+        ring.Add(version, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, key)));
+        return Task.FromResult(ring);
     }
 }

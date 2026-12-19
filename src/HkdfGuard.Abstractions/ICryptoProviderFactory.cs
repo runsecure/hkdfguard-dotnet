@@ -1,31 +1,36 @@
 namespace HkdfGuard.Abstractions;
 
 /// <summary>
-/// Mints ICryptoProviders for a KeyRing. Creation is asynchronous because building a provider
-/// reveals its first key through the IKeyWrapper, which for a network-backed key wrapper is a
-/// remote call. Every provider then refreshes its revealed key every <c>expirySeconds</c>;
-/// <c>maxRefreshFailures</c> is the refresh-failure policy: a value makes the provider fail closed -
-/// dispose its key and refuse every operation - once that many consecutive refreshes have failed,
-/// until one succeeds again, while null keeps serving on the last good key no matter how many
-/// refreshes fail (fail open). It defaults to failing closed, after
-/// <see cref="RefreshFailurePolicy.DefaultMaxRefreshFailures"/> failures.
+/// Mints the ICryptoProviders a KeyRing holds, one per key version. HkdfGuard.DataEncryptionKey
+/// keeps no reference to native code: key files and native ephemeral keys reach the native library
+/// only through a factory that has one.
 /// </summary>
 public interface ICryptoProviderFactory
 {
-    /// <param name="wrapper">Reveals the DEK.</param>
-    /// <param name="wrapped">The wrapped DEK payload (e.g. a key file's bytes). Owned by the
-    /// provider from here on; zeroed when it's disposed.</param>
-    /// <param name="expirySeconds">Session lifetime and background refresh interval, 1-300.</param>
-    /// <param name="maxRefreshFailures">Consecutive failed refreshes tolerated before failing
-    /// closed, at least 1; null to fail open.</param>
-    /// <param name="cancellationToken">Cancels the first key reveal.</param>
-    public ValueTask<ICryptoProvider> CreateAsync(IKeyWrapper wrapper, byte[] wrapped, int expirySeconds,
-        int? maxRefreshFailures = RefreshFailurePolicy.DefaultMaxRefreshFailures, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// A provider over the DEK in a key file, which only the native library reads.
+    /// </summary>
+    /// <param name="serviceName">The service whose KEK the key file is wrapped under</param>
+    /// <param name="keyFilePath">The key file's full path, as Path.GetFullPath gives it</param>
+    /// <param name="algorithm">The one algorithm the key file's DEK is used with</param>
+    /// <param name="cancellationToken">Cancels opening the key file</param>
+    /// <exception cref="PlatformNotSupportedException">This factory opens no key files</exception>
+    public ValueTask<ICryptoProvider> OpenKeyFileAsync(string serviceName, string keyFilePath,
+        AeadAlgorithm algorithm, CancellationToken cancellationToken = default);
 
-    /// <param name="wrapper">Generates and wraps a fresh DEK (IKeyWrapper.GenerateAndWrapAsync), then reveals it.</param>
-    /// <param name="expirySeconds">Session lifetime and background refresh interval, 1-300.</param>
-    /// <param name="maxRefreshFailures">See <see cref="CreateAsync"/>.</param>
-    /// <param name="cancellationToken">Cancels generating and first revealing the key.</param>
-    public ValueTask<ICryptoProvider> CreateEphemeralAsync(IKeyWrapper wrapper, int expirySeconds,
-        int? maxRefreshFailures = RefreshFailurePolicy.DefaultMaxRefreshFailures, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// A provider over a fresh DEK the native library generates, wraps under the service's KEK and
+    /// keeps; the ring holds only the wrapped payload, in memory.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">This factory has no native library, or the
+    /// library can't hold wrapped keys</exception>
+    public ValueTask<ICryptoProvider> CreateNativeEphemeralAsync(string serviceName,
+        AeadAlgorithm algorithm, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A provider over a fresh random DEK held in pinned managed memory, with no KEK: protected
+    /// only by the process's memory, and gone with the provider.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">This platform has no managed implementation of the algorithm</exception>
+    public ICryptoProvider CreateEphemeral(AeadAlgorithm algorithm);
 }

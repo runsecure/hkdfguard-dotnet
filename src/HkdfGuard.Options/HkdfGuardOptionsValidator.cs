@@ -6,8 +6,8 @@ namespace HkdfGuard.Options;
 
 /// <summary>
 /// Validates an HkdfGuardOptions instance against the same constraints KeyRingBuilder itself
-/// enforces (KeyRefreshInterval 1-300, MaxRefreshFailures 1-100, EphemeralKeyRotationHours 1-1193,
-/// EphemeralKeyRetentionHours 1-87600, KeyFileMaxAgeDays 1-3650, at least one key source), plus what
+/// enforces (EphemeralKeyRotationHours 1-1193, EphemeralKeyRetentionHours 1-87600, at least one key
+/// source, a service name with any key file), plus what
 /// ApplyTo needs to hold before it ever touches a KeyRingBuilder - a valid ServiceName (see ServiceNames), every
 /// KeyFile having a path, and version numbers that don't collide across KeyFiles/EphemeralKeys
 /// (KeyRing.Add throws on a duplicate version at Build time; catching it here up front gives a
@@ -22,9 +22,6 @@ public sealed class HkdfGuardOptionsValidator : IValidateOptions<HkdfGuardOption
     {
         if (options.DisableEphemeralKeyRotation && options.EphemeralKeyRotationHours is not null)
             yield return "DisableEphemeralKeyRotation and EphemeralKeyRotationHours can't both be set: one turns rotation off, the other schedules it.";
-
-        if (options.FailOpenOnRefreshFailure && options.MaxRefreshFailures is not null)
-            yield return "FailOpenOnRefreshFailure and MaxRefreshFailures can't both be set: one fails open, the other fails closed.";
     }
 
     public ValidateOptionsResult Validate(string? name, HkdfGuardOptions options)
@@ -34,25 +31,19 @@ public sealed class HkdfGuardOptionsValidator : IValidateOptions<HkdfGuardOption
         if (ServiceNames.GetProblem(options.ServiceName) is { } serviceNameProblem)
             failures.Add($"ServiceName is invalid: {serviceNameProblem}");
 
-        if (options.KeyRefreshInterval is < 1 or > 300)
-            failures.Add("KeyRefreshInterval must be between 1 and 300 seconds.");
-
-        if (options.MaxRefreshFailures is < 1 or > RefreshFailurePolicy.MaxAllowedRefreshFailures)
-            failures.Add($"MaxRefreshFailures must be between 1 and {RefreshFailurePolicy.MaxAllowedRefreshFailures}.");
-
         if (options.EphemeralKeyRotationHours is < 1 or > HkdfGuardOptions.MaxEphemeralKeyRotationHours)
             failures.Add($"EphemeralKeyRotationHours must be between 1 and {HkdfGuardOptions.MaxEphemeralKeyRotationHours}.");
 
         if (options.EphemeralKeyRetentionHours is < 1 or > HkdfGuardOptions.MaxEphemeralKeyRetentionHours)
             failures.Add($"EphemeralKeyRetentionHours must be between 1 and {HkdfGuardOptions.MaxEphemeralKeyRetentionHours}.");
 
-        if (options.KeyFileMaxAgeDays is < KeyRingBuilder.MinKeyFileMaxAgeDays or > KeyRingBuilder.MaxKeyFileMaxAgeDays)
-            failures.Add($"KeyFileMaxAgeDays must be between {KeyRingBuilder.MinKeyFileMaxAgeDays} and {KeyRingBuilder.MaxKeyFileMaxAgeDays}.");
-
         failures.AddRange(Conflicts(options));
 
         if (options.KeyFiles.Count == 0 && options.EphemeralKeys.Count == 0)
             failures.Add("At least one key file or ephemeral key is required.");
+
+        if (options.KeyFiles.Count > 0 && options.ServiceName is null)
+            failures.Add("ServiceName is required with key files: it names the KEK they are wrapped under.");
 
         // ReSharper disable once ForeachCanBeConvertedToQueryUsingAnotherGetEnumerator
         foreach (var keyFile in options.KeyFiles)

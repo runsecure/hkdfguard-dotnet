@@ -1,6 +1,5 @@
-using System.Security.Cryptography;
 using System.Text;
-using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
+using HkdfGuard.Abstractions;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 
 namespace HkdfGuard.CryptoProvider.Managed.Test;
@@ -17,20 +16,21 @@ public class PinnedKeyMaterialTests
 
     private static bool IsPinned(Array array) => GC.GetGeneration(array) == GC.MaxGeneration;
 
-    [Fact]
-    public async Task Provider_RevealsEachKeyIntoAPinnedArray_AndKeepsDoingSoAcrossRefreshes()
+    [Theory]
+    [InlineData(AeadAlgorithm.Aes256Gcm)]
+    [InlineData(AeadAlgorithm.ChaCha20Poly1305)]
+    public void InMemoryProvider_HoldsItsKeyInAPinnedArray_AndZeroesItOnDispose(AeadAlgorithm algorithm)
     {
-        var wrapper = new FakeKeyWrapper { FixedKey = RandomNumberGenerator.GetBytes(32) };
-        using var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1);
-        var first = provider.CurrentSession!;
+        var provider = InMemoryCryptoProvider.Create(algorithm);
+        var key = provider.Session!.Key;
 
-        Assert.True(IsPinned(first.Key));
+        Assert.True(IsPinned(key));
+        Assert.False(key.All(b => b == 0));
 
-        await Task.Delay(TimeSpan.FromSeconds(1.3)); // one background refresh
-        var refreshed = provider.CurrentSession!;
+        provider.Dispose();
 
-        Assert.NotSame(first, refreshed);
-        Assert.True(IsPinned(refreshed.Key));
+        Assert.Null(provider.Session);
+        Assert.All(key, b => Assert.Equal(0, b));
     }
 
     [Fact]

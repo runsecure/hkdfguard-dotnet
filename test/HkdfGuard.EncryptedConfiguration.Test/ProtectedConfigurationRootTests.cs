@@ -14,7 +14,7 @@ public class ProtectedConfigurationRootTests
     private static async Task<KeyRing> CreateKeyRingAsync()
     {
         var ring = new KeyRing(new DefaultFormatProvider());
-        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         ring.Add(1, key);
         return ring;
     }
@@ -315,7 +315,7 @@ public class ProtectedConfigurationRootTests
         var dek = Convert.FromBase64String(new string(pipeline.GetKeyAsBase64()));
 
         using var keyRing = new KeyRing(new DefaultFormatProvider());
-        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(dek), [1], 60)));
+        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, dek)));
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Database:Password"] = formatted }).Build();
         var sut = new ProtectedConfigurationRoot(configuration, keyRing);
 
@@ -374,7 +374,7 @@ public class ProtectedConfigurationRootTests
     public async Task WithAFormatProviderThatMarksNothing_AValueThatDoesntParse_IsStillMissing()
     {
         var keyRing = new KeyRing(new UnmarkedFormatProvider());
-        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60)));
+        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
         var configurationRoot = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Odd"] = "enc::v1::cut sho" })
             .Build();
@@ -389,7 +389,7 @@ public class ProtectedConfigurationRootTests
     {
         private readonly DefaultFormatProvider _inner = new();
 
-        public string Format(KeyTrackingValue value) => _inner.Format(value);
+        public string Format(int keyVersion, ReadOnlySpan<byte> value) => _inner.Format(keyVersion, value);
 
         public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted) => _inner.Parse(encrypted);
 

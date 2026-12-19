@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using HkdfGuard.Abstractions;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
@@ -17,5 +18,5 @@ internal static class TestRing
     }
 
     public static async Task<HkdfGuard.DataEncryptionKey.DataEncryptionKey> NewKeyAsync()
-        => new(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        => new(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 }

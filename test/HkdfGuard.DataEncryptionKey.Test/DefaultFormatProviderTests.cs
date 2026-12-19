@@ -1,90 +1,133 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 
 namespace HkdfGuard.DataEncryptionKey.Test;
 
+/// <summary>
+/// The enc::v{version}::{value} wire format over the value form: Format copies a provider's value in
+/// as written, Parse refuses anything but a canonical value (spec §8.1, native §3.4).
+/// </summary>
 public class DefaultFormatProviderTests
 {
     private readonly DefaultFormatProvider _provider = new();
+
+    // A canonical value: the base64 of a random sealed message of sealedLength bytes.
+    private static byte[] CanonicalValue(int sealedLength = 40)
+        => Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(sealedLength)));
+
+    // A canonical value as text, for building formatted strings by hand.
+    private static string Canonical(int sealedLength = 40) => Encoding.ASCII.GetString(CanonicalValue(sealedLength));
 
     [Fact]
     public void FormatParseGetMaxDecryptedLength_WithSensitiveLoggingEnabled_StillWorkCorrectly()
     {
         using var _ = new SensitiveLoggingScope(true);
 
-        var value = new KeyTrackingValue { KeyVersion = 2, Value = "abc"u8.ToArray() };
-        var formatted = _provider.Format(value);
+        var value = CanonicalValue();
+        var formatted = _provider.Format(2, value);
         var parsed = _provider.Parse(formatted.AsSpan());
         var maxLength = _provider.GetMaxDecryptedLength(formatted.AsSpan());
 
-        Assert.Equal(value.Value, parsed.Value);
-        Assert.Equal(parsed.Value.Length, maxLength);
+        Assert.Equal(value, parsed.Value);
+        Assert.Equal(AeadValue.GetMaxPlaintextLength(value.Length), maxLength);
     }
 
-    [Fact]
-    public void FormatThenParse_RoundTrips()
+    [Theory]
+    [InlineData(28)] // an empty plaintext: "==" padding
+    [InlineData(29)] // "=" padding
+    [InlineData(30)] // no padding
+    [InlineData(1000)]
+    public void FormatThenParse_RoundTripsTheValueByteForByte(int sealedLength)
     {
-        var value = new KeyTrackingValue { KeyVersion = 7, Value = "hello"u8.ToArray() };
+        var value = CanonicalValue(sealedLength);
 
-        var formatted = _provider.Format(value);
-        Assert.StartsWith("enc::v7::", formatted);
+        var formatted = _provider.Format(7, value);
 
+        Assert.Equal("enc::v7::" + Encoding.ASCII.GetString(value), formatted);
         var parsed = _provider.Parse(formatted.AsSpan());
         Assert.Equal(7, parsed.KeyVersion);
-        Assert.Equal(value.Value, parsed.Value);
+        Assert.Equal(value, parsed.Value);
     }
 
     [Fact]
-    public void Format_WithEmptyValue_RoundTrips()
+    public void FormatThenParse_RoundTripsWhatAKeyWrote_AndItDecrypts()
     {
-        var value = new KeyTrackingValue { KeyVersion = 1, Value = [] };
+        using var key = new DataEncryptionKey(CryptoProvider.Managed.InMemoryCryptoProvider.Create(AeadAlgorithm.ChaCha20Poly1305));
+        var value = key.Encrypt("hello"u8.ToArray(), "aad"u8);
 
-        var formatted = _provider.Format(value);
-        var parsed = _provider.Parse(formatted.AsSpan());
+        var parsed = _provider.Parse(_provider.Format(3, value));
+        var result = new byte[_provider.GetMaxDecryptedLength(_provider.Format(3, value))];
 
-        Assert.Equal(1, parsed.KeyVersion);
-        Assert.Empty(parsed.Value);
+        Assert.Equal("hello"u8.ToArray(), result[..key.Decrypt(parsed.Value, "aad"u8, result)]);
     }
 
     [Theory]
     [InlineData("")]
     [InlineData("no-delimiters-at-all")]
     [InlineData("enc::onlyonepart")]
-    [InlineData("wrong::v1::AAAA")]
-    [InlineData("enc::1::AAAA")]
-    [InlineData("enc::vNotANumber::AAAA")]
-    public void Parse_WithMalformedInput_ThrowsFormatException(string input)
-        => Assert.Throws<FormatException>(() => _provider.Parse(input.AsSpan()));
-
-    [Fact]
-    public void Parse_WithInvalidBase64_ThrowsFormatException()
-        => Assert.Throws<FormatException>(() => _provider.Parse("enc::v1::not-valid-base64!!!".AsSpan()));
-
-    [Fact]
-    public void GetMaxDecryptedLength_MatchesParsedValueLength()
+    [InlineData("wrong::v1::{0}")]
+    [InlineData("enc::1::{0}")]
+    [InlineData("enc::vNotANumber::{0}")]
+    public void ParseAndGetMaxDecryptedLength_WithMalformedInput_ThrowFormatException(string template)
     {
-        var value = new KeyTrackingValue { KeyVersion = 3, Value = RandomNumberGenerator.GetBytes(40) };
-        var formatted = _provider.Format(value);
+        var input = string.Format(CultureInfo.InvariantCulture, template, Canonical());
 
-        var maxLength = _provider.GetMaxDecryptedLength(formatted.AsSpan());
-        var parsed = _provider.Parse(formatted.AsSpan());
+        Assert.Throws<FormatException>(() => _provider.Parse(input.AsSpan()));
+        Assert.Throws<FormatException>(() => _provider.GetMaxDecryptedLength(input.AsSpan()));
+    }
 
-        Assert.Equal(parsed.Value.Length, maxLength);
+    // Each breaks exactly one rule of the canonical value; every other part of the string is valid.
+    public static TheoryData<string, string> NonCanonicalValues()
+    {
+        var twoPad = Canonical(28);    // ends "=="
+        var onePad = Canonical(29);    // ends "x="
+        var noPad = Canonical(30);
+        return new TheoryData<string, string>
+        {
+            { "missing padding", Canonical(31).TrimEnd('=') },
+            { "non-zero trailing bits before ==", twoPad[..^3] + "B==" },
+            { "non-zero trailing bits before =", onePad[..^2] + "B=" },
+            { "padding not at the end", "=" + noPad[1..] },
+            { "url-safe '-'", noPad[..^1] + "-" },
+            { "url-safe '_'", "_" + noPad[1..] },
+            { "trailing whitespace", noPad + "    " },
+            { "embedded space", noPad[..20] + " " + noPad[21..] },
+            { "tab", noPad + "\t" },
+            { "line ending", noPad + "\r\n" },
+            { "leading space", " " + noPad },
+            { "a second prefix", "enc:" + noPad },
+            { "shorter than 40", Convert.ToBase64String(new byte[27]) },
+            { "not base64 at all", "not-valid-base64!!!" },
+            { "non-ascii", "\u00e9" + noPad[1..] },
+        };
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("enc::onlyonepart")]
-    [InlineData("enc::1::AAAA")]
-    public void GetMaxDecryptedLength_WithMalformedInput_ThrowsFormatException(string input)
-        => Assert.Throws<FormatException>(() => _provider.GetMaxDecryptedLength(input.AsSpan()));
+    [MemberData(nameof(NonCanonicalValues))]
+    public void ParseAndGetMaxDecryptedLength_RefuseANonCanonicalValue(string why, string value)
+    {
+        var encrypted = "enc::v1::" + System.Text.RegularExpressions.Regex.Unescape(value);
+
+        var parse = Assert.Throws<FormatException>(() => _provider.Parse(encrypted));
+        Assert.Throws<FormatException>(() => _provider.GetMaxDecryptedLength(encrypted));
+        Assert.False(string.IsNullOrEmpty(why));
+        Assert.DoesNotContain(value, parse.Message); // the message never echoes the value
+    }
 
     [Fact]
-    public void GetMaxDecryptedLength_WithInvalidBase64_ThrowsFormatException()
-        => Assert.Throws<FormatException>(() => _provider.GetMaxDecryptedLength("enc::v1::not-valid-base64!!!".AsSpan()));
+    public void GetMaxDecryptedLength_IsTheValueFormsBound()
+    {
+        // Exact when the sealed message fills its last base64 block (no padding), up to two over otherwise.
+        var exact = _provider.Format(3, CanonicalValue(5 + AeadValue.Overhead));
+        var padded = _provider.Format(3, CanonicalValue(3 + AeadValue.Overhead));
+
+        Assert.Equal(5, _provider.GetMaxDecryptedLength(exact.AsSpan()));
+        Assert.Equal(5, _provider.GetMaxDecryptedLength(padded.AsSpan()));
+    }
 
     // A culture whose negative sign isn't '-' - deterministic on every machine, unlike real
     // cultures whose formatting depends on the installed ICU data.
@@ -113,7 +156,7 @@ public class DefaultFormatProviderTests
     public void Format_UsesTheInvariantCultureRegardlessOfTheCurrentCulture()
     {
         var formatted = WithCurrentCulture(TildeNegativeCulture(), () =>
-            _provider.Format(new KeyTrackingValue { KeyVersion = -5, Value = [1, 2, 3] }));
+            _provider.Format(-5, CanonicalValue()));
 
         Assert.StartsWith("enc::v-5::", formatted);
     }
@@ -121,7 +164,7 @@ public class DefaultFormatProviderTests
     [Fact]
     public void FormatThenParse_RoundTripsANegativeVersionUnderAnyCulture()
     {
-        var formatted = _provider.Format(new KeyTrackingValue { KeyVersion = -5, Value = [1, 2, 3] });
+        var formatted = _provider.Format(-5, CanonicalValue());
 
         var parsed = WithCurrentCulture(TildeNegativeCulture(), () => _provider.Parse(formatted));
 
@@ -129,19 +172,20 @@ public class DefaultFormatProviderTests
     }
 
     [Theory]
-    [InlineData("enc::v+1::AQID")]
-    [InlineData("enc::v 1::AQID")]
-    [InlineData("enc::v1 ::AQID")]
-    [InlineData("enc::v~1::AQID")]
-    [InlineData("enc::v::AQID")]
-    [InlineData("enc::v007::AQID")]
-    [InlineData("enc::v00::AQID")]
-    [InlineData("enc::v-0::AQID")]
-    [InlineData("enc::v-007::AQID")]
-    [InlineData("enc::v-::AQID")]
-    [InlineData("enc::v2147483648::AQID")]
-    public void Parse_RejectsVersionsThatAreNotInCanonicalForm(string encrypted)
+    [InlineData("enc::v+1::")]
+    [InlineData("enc::v 1::")]
+    [InlineData("enc::v1 ::")]
+    [InlineData("enc::v~1::")]
+    [InlineData("enc::v::")]
+    [InlineData("enc::v007::")]
+    [InlineData("enc::v00::")]
+    [InlineData("enc::v-0::")]
+    [InlineData("enc::v-007::")]
+    [InlineData("enc::v-::")]
+    [InlineData("enc::v2147483648::")]
+    public void Parse_RejectsVersionsThatAreNotInCanonicalForm(string prefix)
     {
+        var encrypted = prefix + Canonical();
         WithCurrentCulture(TildeNegativeCulture(), () =>
         {
             Assert.Throws<FormatException>(() => _provider.Parse(encrypted));
@@ -157,40 +201,14 @@ public class DefaultFormatProviderTests
     [InlineData(int.MinValue)]
     public void EveryVersionHasExactlyOneSpelling_TheOneFormatWrites(int version)
     {
-        var formatted = _provider.Format(new KeyTrackingValue { KeyVersion = version, Value = [1, 2, 3] });
+        var formatted = _provider.Format(version, CanonicalValue());
 
         Assert.Equal(version, _provider.Parse(formatted).KeyVersion);
         Assert.StartsWith($"enc::v{version.ToString(System.Globalization.CultureInfo.InvariantCulture)}::", formatted);
     }
 
-    [Theory]
-    [InlineData("enc::v1::AQID    ")]
-    [InlineData("enc::v1::AQ ID")]
-    [InlineData("enc::v1::AQID\t")]
-    [InlineData("enc::v1::AQID\r\n")]
-    [InlineData("enc::v1:: AQID")]
-    public void ParseAndGetMaxDecryptedLength_RejectBase64ContainingWhitespace(string encrypted)
-    {
-        // Base64 validation alone accepts these, but sizes them as if the whitespace were data.
-        Assert.Throws<FormatException>(() => _provider.Parse(encrypted));
-        Assert.Throws<FormatException>(() => _provider.GetMaxDecryptedLength(encrypted));
-    }
-
-    [Fact]
-    public void Format_WithANullValue_ThrowsArgumentNullException()
-    {
-        Assert.Throws<ArgumentNullException>(() => _provider.Format(null!));
-    }
-
-    [Fact]
-    public void Format_WithANullPayload_ThrowsArgumentNullException()
-    {
-        Assert.Throws<ArgumentNullException>(() => _provider.Format(new KeyTrackingValue { KeyVersion = 1, Value = null! }));
-    }
-
-    // "enc::v1234::" is 12 characters, leaving exactly 4084 for base64 - which encodes 3063 bytes.
-    private static KeyTrackingValue ValueFormattingTo(int extraBytes = 0)
-        => new() { KeyVersion = 1234, Value = RandomNumberGenerator.GetBytes(3063 + extraBytes) };
+    // "enc::v1234::" is 12 characters, leaving exactly 4084 for the value - the base64 of 3063 bytes.
+    private static byte[] ValueFormattingTo(int extraBytes = 0) => CanonicalValue(3063 + extraBytes);
 
     [Fact]
     public void MaxEncryptedLength_DefaultsTo4096()
@@ -204,18 +222,18 @@ public class DefaultFormatProviderTests
     {
         var value = ValueFormattingTo();
 
-        var formatted = _provider.Format(value);
+        var formatted = _provider.Format(1234, value);
         var parsed = _provider.Parse(formatted);
 
         Assert.Equal(4096, formatted.Length);
-        Assert.Equal(value.Value, parsed.Value);
-        Assert.Equal(3063, _provider.GetMaxDecryptedLength(formatted));
+        Assert.Equal(value, parsed.Value);
+        Assert.Equal(3063 - AeadValue.Overhead, _provider.GetMaxDecryptedLength(formatted));
     }
 
     [Fact]
     public void Format_AValueOverTheLimit_IsRefusedRatherThanWrittenUnreadable()
     {
-        var exception = Assert.Throws<ArgumentException>(() => _provider.Format(ValueFormattingTo(extraBytes: 1)));
+        var exception = Assert.Throws<ArgumentException>(() => _provider.Format(1234, ValueFormattingTo(extraBytes: 1)));
 
         Assert.Contains("4096", exception.Message);
     }
@@ -234,12 +252,12 @@ public class DefaultFormatProviderTests
     public void ACustomLimit_AppliesToFormatAndParse()
     {
         var provider = new DefaultFormatProvider(maxEncryptedLength: 64);
-        var fits = new KeyTrackingValue { KeyVersion = 1, Value = new byte[40] };       // 9 + 56 = 65 > 64
-        var smaller = new KeyTrackingValue { KeyVersion = 1, Value = new byte[39] };    // 9 + 52 = 61
+        var tooLong = CanonicalValue(40);  // 9 + 56 = 65 > 64
+        var fits = CanonicalValue(39);     // 9 + 52 = 61
 
-        Assert.Throws<ArgumentException>(() => provider.Format(fits));
-        Assert.Equal(39, provider.Parse(provider.Format(smaller)).Value.Length);
-        Assert.Throws<FormatException>(() => provider.Parse(_provider.Format(fits)));
+        Assert.Throws<ArgumentException>(() => provider.Format(1, tooLong));
+        Assert.Equal(fits, provider.Parse(provider.Format(1, fits)).Value);
+        Assert.Throws<FormatException>(() => provider.Parse(_provider.Format(1, tooLong)));
     }
 
     [Theory]
@@ -249,6 +267,7 @@ public class DefaultFormatProviderTests
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new DefaultFormatProvider(maxEncryptedLength));
     }
+
     [Theory]
     [InlineData("enc::v1::AAAA", true)]
     [InlineData("enc::v1::not base64!", true)]
@@ -268,7 +287,7 @@ public class DefaultFormatProviderTests
     [Fact]
     public void HasFormatMarker_IsTrueForEverythingFormatWrites_AndForItCutShort()
     {
-        var formatted = _provider.Format(new KeyTrackingValue { KeyVersion = -7, Value = new byte[40] });
+        var formatted = _provider.Format(-7, CanonicalValue());
 
         Assert.True(_provider.HasFormatMarker(formatted));
         Assert.True(_provider.HasFormatMarker(formatted.AsSpan(0, formatted.Length / 2)));

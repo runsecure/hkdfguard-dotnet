@@ -14,7 +14,7 @@ public class AeadVectorTests
     private const string FileName = "aead-sessions-v1-vectors.json";
 
     // Invalid vectors about the value's base64 text, not its bytes. The managed sessions take raw
-    // bytes, so these belong to the strict base64 decoding of the value form.
+    // bytes, so these belong to the strict base64 decoding of the value form (AeadValue).
     private static readonly HashSet<string> ValueFormCases =
         ["enc-prefix", "unpadded", "url-safe-alphabet", "embedded-newline", "trailing-newline"];
 
@@ -41,6 +41,12 @@ public class AeadVectorTests
 
     public static TheoryData<string> ByteLevelInvalidIds
         => Ids("invalid", id => !ValueFormCases.Contains(id) && !UnknownAlgorithmCases.Contains(id));
+
+    public static TheoryData<string> ValueFormIds => Ids("invalid", ValueFormCases.Contains);
+
+    public static TheoryData<string> InvalidWithAKnownAlgorithmIds => Ids("invalid", id => !UnknownAlgorithmCases.Contains(id));
+
+    private static byte[] Ascii(JsonElement vector) => System.Text.Encoding.ASCII.GetBytes(vector.GetProperty("value").GetString()!);
 
     private static TheoryData<string> Ids(string section, Func<string, bool> include)
     {
@@ -169,5 +175,50 @@ public class AeadVectorTests
         var vector = Case("invalid", id);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => AeadCryptoSession.Create(Algorithm(vector), Dek, new EncryptionBudget()));
+    }
+
+    [Theory]
+    [MemberData(nameof(ValidIds))]
+    public void EveryValidVector_IsACanonicalValue_AndDecryptsThroughTheValueForm(string id)
+    {
+        var vector = Case("valid", id);
+        var value = Ascii(vector);
+        var plaintext = Hex(vector, "plaintext");
+        using var provider = InMemoryCryptoProvider.FromDek(Algorithm(vector), Dek);
+        var result = new byte[provider.GetMaxPlaintextLength(value.Length)];
+
+        Assert.True(AeadValue.IsCanonical(value));
+        var written = provider.Decrypt(value, Hex(vector, "aad"), result);
+
+        Assert.Equal(plaintext, result[..written]);
+    }
+
+    [Theory]
+    [MemberData(nameof(ValueFormIds))]
+    public void EveryValueFormVector_IsNotCanonical_AndIsRefusedAsMalformed(string id)
+    {
+        var vector = Case("invalid", id);
+        var value = Ascii(vector);
+        using var provider = InMemoryCryptoProvider.FromDek(Algorithm(vector), Dek);
+
+        Assert.False(AeadValue.IsCanonical(value));
+        Assert.False(AeadValue.IsCanonical(vector.GetProperty("value").GetString().AsSpan()));
+        Assert.Throws<ArgumentException>(() => provider.Decrypt(value, Hex(vector, "aad"), new byte[value.Length]));
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidWithAKnownAlgorithmIds))]
+    public void EveryInvalidVector_FailsThroughTheValueForm_AsItsExpectSays(string id)
+    {
+        var vector = Case("invalid", id);
+        var value = Ascii(vector);
+        using var provider = InMemoryCryptoProvider.FromDek(Algorithm(vector), Dek);
+
+        var ex = Record.Exception(() => provider.Decrypt(value, Hex(vector, "aad"), new byte[value.Length]));
+
+        if (vector.GetProperty("expect").GetString() == "CIPHERTEXT_AUTH_FAILED")
+            Assert.IsType<AuthenticationTagMismatchException>(ex);
+        else
+            Assert.IsType<ArgumentException>(ex);
     }
 }

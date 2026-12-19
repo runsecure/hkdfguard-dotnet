@@ -8,8 +8,8 @@ namespace HkdfGuard.CryptoProvider.Managed;
 
 /// <summary>
 /// AES-256-GCM IPipelineDataProtector: generates a random 32-byte key in memory at construction
-/// and drives a single AesGcmCryptoSession around it for its whole lifetime - no key wrapper, no
-/// KeyRing, no refresh. Each Encrypt/Decrypt binds the secret identifier as AAD (via
+/// and drives a single AesGcmCryptoSession around it for its whole lifetime - no KEK, no KeyRing,
+/// no refresh. Each Encrypt/Decrypt binds the secret identifier as AAD (via
 /// ProtectedConfigurationPurpose); output is formatted via the supplied IEncryptedFormatProvider
 /// and tagged with <c>keyVersion</c>. Dispose releases the
 /// session and zeroes the key and its base64 form; any use afterwards throws
@@ -70,7 +70,7 @@ public sealed class AesGcmPipelineDataProtector : IPipelineDataProtector
     /// <inheritdoc/>
     public int KeyVersion => _keyVersion;
 
-    /// <summary>Encryptions performed under this key so far - see <see cref="AesGcmCryptoProvider.MaxEncryptionsPerKey"/>.</summary>
+    /// <summary>Encryptions performed under this key so far; Encrypt stops at <see cref="EncryptionBudget.DefaultLimit"/>.</summary>
     public long EncryptionCount => _budget.Count;
 
     /// <inheritdoc/>
@@ -139,14 +139,12 @@ public sealed class AesGcmPipelineDataProtector : IPipelineDataProtector
             try
             {
                 Encoding.UTF8.GetBytes(plaintext, plaintextBytes);
-                var ciphertext = new byte[AesGcmCryptoSession.NonceSize + plaintextBytes.Length + AesGcmCryptoSession.TagSize];
-                session.Encrypt(plaintextBytes, aad, ciphertext);
+                // The value is ciphertext, not secret: an ordinary array.
+                var value = new byte[AeadValue.GetLength(plaintextBytes.Length)];
+                if (!AeadValueCodec.TrySeal(session, plaintextBytes, aad, value, out var written))
+                    throw new ObjectDisposedException(GetType().FullName);
 
-                return _formatProvider.Format(new KeyTrackingValue
-                {
-                    KeyVersion = _keyVersion,
-                    Value = ciphertext
-                });
+                return _formatProvider.Format(_keyVersion, value.AsSpan(0, written));
             }
             finally
             {
@@ -177,14 +175,16 @@ public sealed class AesGcmPipelineDataProtector : IPipelineDataProtector
             if (value.KeyVersion != _keyVersion)
                 throw new KeyNotFoundException($"No key is registered for version {value.KeyVersion}.");
 
-            // AEAD ciphertext is always longer than the plaintext it encloses. On the stack, or
-            // pinned when too large: never somewhere the GC can copy it.
-            Span<byte> plaintextBytes = value.Value.Length <= ArrayUtility.MaxStackBytes
-                ? stackalloc byte[value.Value.Length]
-                : ArrayUtility.AllocatePinned<byte>(value.Value.Length);
+            // An upper bound on the plaintext, from the value's length. On the stack, or pinned when
+            // too large: never somewhere the GC can copy it.
+            var maxLength = AeadValue.GetMaxPlaintextLength(value.Value.Length);
+            Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+                ? stackalloc byte[maxLength]
+                : ArrayUtility.AllocatePinned<byte>(maxLength);
             try
             {
-                var bytesWritten = session.Decrypt(value.Value, aad, plaintextBytes);
+                if (!AeadValueCodec.TryOpen(session, value.Value, aad, plaintextBytes, out var bytesWritten))
+                    throw new ObjectDisposedException(GetType().FullName);
                 return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
             }
             finally

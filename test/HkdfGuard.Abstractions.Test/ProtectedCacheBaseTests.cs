@@ -154,7 +154,8 @@ public class ProtectedCacheBaseTests
         Assert.Equal("h\u00e9llo"u8.ToArray(), bytes[..await cache.DecryptAsync("ITEM", bytes.AsMemory())]);
         var chars = new char[16];
         Assert.Equal("h\u00e9llo", new string(chars, 0, await cache.DecryptAsync("item", chars.AsMemory())));
-        Assert.Equal(6, await cache.GetMaxDecryptedLengthAsync("item"));
+        // An upper bound read from the value's length: 6 bytes make a 48-character value, which bounds at 8.
+        Assert.Equal(8, await cache.GetMaxDecryptedLengthAsync("item"));
         Assert.Empty(cache.PopulateRequests);
     }
 
@@ -308,7 +309,8 @@ public class ProtectedCacheBaseTests
             => OnTryPopulateAsync?.Invoke(name, cancellationToken) ?? base.TryPopulateAsync(name, cancellationToken);
     }
 
-    // A reversible stand-in for real AEAD: XORs every byte with a fixed mask, same length out as in.
+    // A reversible stand-in for real AEAD that still speaks the value form: the "sealed message" is
+    // a zero nonce, the plaintext XORed with a fixed mask, and a zero tag, base64-encoded.
     private sealed class MaskingKey : IDataEncryptionKey
     {
         private const byte Mask = 0xA5;
@@ -318,28 +320,43 @@ public class ProtectedCacheBaseTests
         public List<byte[]> EncryptAads { get; } = [];
         public List<byte[]> DecryptAads { get; } = [];
 
+        public AeadAlgorithm Algorithm => AeadAlgorithm.Aes256Gcm;
+
         public byte[] Encrypt(Span<byte> plaintext) => Encrypt(plaintext, ReadOnlySpan<byte>.Empty);
 
         public byte[] Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad)
         {
-            EncryptAads.Add(aad.ToArray());
-            var output = new byte[plaintext.Length];
-            for (var i = 0; i < plaintext.Length; i++)
-                output[i] = (byte)(plaintext[i] ^ Mask);
-            return output;
+            var value = new byte[GetValueBufferLength(plaintext.Length)];
+            return value[..Encrypt(plaintext, aad, value)];
         }
 
-        public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => Decrypt(ciphertext, ReadOnlySpan<byte>.Empty, result);
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value)
+        {
+            EncryptAads.Add(aad.ToArray());
+            var sealedMessage = new byte[plaintext.Length + AeadValue.Overhead];
+            for (var i = 0; i < plaintext.Length; i++)
+                sealedMessage[AeadValue.NonceLength + i] = (byte)(plaintext[i] ^ Mask);
+            plaintext.Clear();
+            return AeadValue.Encode(sealedMessage, value);
+        }
 
-        public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result)
+        public int GetValueBufferLength(int plaintextLength) => AeadValue.GetLength(plaintextLength);
+
+        public int Decrypt(ReadOnlySpan<byte> value, Span<byte> result) => Decrypt(value, ReadOnlySpan<byte>.Empty, result);
+
+        public int Decrypt(ReadOnlySpan<byte> value, ReadOnlySpan<byte> aad, Span<byte> result)
         {
             DecryptAads.Add(aad.ToArray());
             if (ThrowOnDecrypt)
                 throw new InvalidOperationException("decrypt failed");
 
-            for (var i = 0; i < ciphertext.Length; i++)
-                result[i] = (byte)(ciphertext[i] ^ Mask);
-            return ciphertext.Length;
+            var sealedMessage = new byte[value.Length];
+            if (!AeadValue.TryDecode(value, sealedMessage, out var written))
+                throw new ArgumentException("Value malformed.", nameof(value));
+            var length = written - AeadValue.Overhead;
+            for (var i = 0; i < length; i++)
+                result[i] = (byte)(sealedMessage[AeadValue.NonceLength + i] ^ Mask);
+            return length;
         }
     }
 

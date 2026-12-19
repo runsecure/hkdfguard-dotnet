@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
@@ -8,46 +7,18 @@ using Dek = HkdfGuard.DataEncryptionKey.DataEncryptionKey;
 
 namespace HkdfGuard.Benchmarks.Infrastructure;
 
-/// <summary>
-/// Reveals the same fixed key regardless of the wrapped bytes passed in - isolates a benchmark from
-/// real key-wrapping cost (see NativeKeyWrapperBenchmarks for that), which a provider only pays at
-/// creation and once per refresh interval anyway.
-/// </summary>
-internal sealed class FixedKeyWrapper(byte[] key) : IKeyWrapper
-{
-    // Benchmark-only: a plain read. Real key wrappers must refuse a key file another account could have replaced.
-    public async ValueTask<byte[]> ReadKeyFileAsync(string path, CancellationToken cancellationToken = default)
-        => await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-
-    public ValueTask<int> WrapAsync(ReadOnlyMemory<byte> plaintext, Memory<byte> result, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException();
-
-    public ValueTask<int> UnwrapAsync(ReadOnlyMemory<byte> wrapped, Memory<byte> result, CancellationToken cancellationToken = default)
-    {
-        key.CopyTo(result.Span);
-        return ValueTask.FromResult(key.Length);
-    }
-
-    // Stands in for "generate a DEK and wrap it": the "wrapped" bytes are never interpreted, since
-    // UnwrapAsync always reveals the fixed key.
-    public ValueTask<int> GenerateAndWrapAsync(Memory<byte> result, CancellationToken cancellationToken = default)
-    {
-        "wrapped"u8.CopyTo(result.Span);
-        return ValueTask.FromResult(7);
-    }
-}
-
 /// <summary>Builds the real provider / DEK / key ring stack every higher-level benchmark runs on.</summary>
 internal static class BenchmarkKeys
 {
-    // The longest a provider allows: no refresh lands inside a benchmark run's iterations.
-    public const int RefreshSeconds = 300;
+    /// <summary>A managed provider over <paramref name="key"/>, or a fresh random DEK.</summary>
+    public static InMemoryCryptoProvider CreateProvider(byte[]? key = null, AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
+        => key is null ? InMemoryCryptoProvider.Create(algorithm) : InMemoryCryptoProvider.FromDek(algorithm, (byte[])key.Clone());
 
-    public static Task<AesGcmCryptoProvider> CreateProviderAsync(byte[]? key = null)
-        => AesGcmCryptoProvider.CreateAsync(new FixedKeyWrapper(key ?? RandomNumberGenerator.GetBytes(32)), [.. "wrapped"u8], RefreshSeconds);
+    public static Task<InMemoryCryptoProvider> CreateProviderAsync(byte[]? key = null, AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
+        => Task.FromResult(CreateProvider(key, algorithm));
 
-    public static async Task<Dek> CreateDekAsync(byte[]? key = null, EncryptionDeadline? deadline = null)
-        => new(await CreateProviderAsync(key), deadline);
+    public static Task<Dek> CreateDekAsync(byte[]? key = null, AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
+        => Task.FromResult(new Dek(CreateProvider(key, algorithm)));
 
     /// <summary>A ring holding one key, at version 1, the current version.</summary>
     /// <param name="formatProvider">Defaults to a DefaultFormatProvider allowing values up to 1 MiB,

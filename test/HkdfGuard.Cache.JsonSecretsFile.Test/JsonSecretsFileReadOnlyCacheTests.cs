@@ -34,9 +34,10 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
 
     public void Dispose() => _dir.Dispose();
 
-    private static async Task<IDataEncryptionKey> NewKeyAsync(byte[]? key = null)
-        => new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(key ?? RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+    private static Task<IDataEncryptionKey> NewKeyAsync(byte[]? key = null)
+        => Task.FromResult<IDataEncryptionKey>(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(key is null
+            ? InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)
+            : InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, key)));
 
     private static async Task<KeyRing> NewRingAsync() => TestRing.For(await NewKeyAsync());
 
@@ -207,7 +208,7 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
         WriteRaw(JsonSerializer.Serialize(new Dictionary<string, string>
         {
             ["item"] = Encrypt(ring, "item", "fine"),
-            ["old"] = new DefaultFormatProvider().Format(new KeyTrackingValue { KeyVersion = 7, Value = RandomNumberGenerator.GetBytes(40) }),
+            ["old"] = new DefaultFormatProvider().Format(7, System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(40)))),
         }));
 
         Assert.Throws<KeyNotFoundException>(() => CreateCache(ring).Decrypt("item", new byte[16]));

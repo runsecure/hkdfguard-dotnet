@@ -3,6 +3,7 @@ using System.Text;
 using ConfigurationResolver.Exceptions;
 using ConfigurationResolver.Providers;
 using ConfigurationResolver.Tokens;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.Test.TestHelpers;
 using HkdfGuard.CryptoProvider.Managed;
@@ -16,8 +17,7 @@ public class ResolvingProtectedCacheCollectionTests
 {
     private static async Task<KeyRing> CreateRingAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         return TestRing.For(key);
     }
 
@@ -118,8 +118,10 @@ public class ResolvingProtectedCacheCollectionTests
 
         Assert.True(collection.TryGetMaxDecryptedLength("conn", out var maxLength));
 
-        // An AEAD bound: longer than the 32-byte resolved value it encloses.
-        Assert.True(maxLength > "Host=db.internal;Password=s3cret".Length);
+        // The value form's bound, read from the encrypted entry's length: a 32-byte resolved value
+        // seals to 60 bytes, an 80-character value. The source values (6 bytes) would bound lower.
+        Assert.Equal(AeadValue.GetMaxPlaintextLength(AeadValue.GetLength("Host=db.internal;Password=s3cret".Length)), maxLength);
+        Assert.Equal(32, maxLength);
     }
 
     [Fact]

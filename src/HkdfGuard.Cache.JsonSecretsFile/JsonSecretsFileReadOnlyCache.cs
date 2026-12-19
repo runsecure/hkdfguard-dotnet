@@ -151,7 +151,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
     public bool TryGetMaxDecryptedLength(string name, out int maxLength)
     {
         var value = GetValue(name);
-        maxLength = value?.Value.Length ?? 0;
+        maxLength = value is null ? 0 : AeadValue.GetMaxPlaintextLength(value.Value.Length);
         return value is not null;
     }
 
@@ -206,7 +206,9 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
     /// <exception cref="UnauthorizedAccessException">The file's location isn't trusted, or this account may not read it</exception>
     /// <exception cref="KeyNotFoundException">A value's key version isn't in the ring</exception>
     public async ValueTask<int> GetMaxDecryptedLengthAsync(string name, CancellationToken cancellationToken = default)
-        => (await GetValueAsync(name, cancellationToken).ConfigureAwait(false))?.Value.Length ?? 0;
+        => await GetValueAsync(name, cancellationToken).ConfigureAwait(false) is { } value
+            ? AeadValue.GetMaxPlaintextLength(value.Value.Length)
+            : 0;
 
     private static System.Diagnostics.Activity? StartDecryptActivity(string name)
     {
@@ -221,12 +223,12 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
 
     private int DecryptValue(string name, KeyTrackingValue value, Span<char> result)
     {
-        // AEAD ciphertext is always at least as long as the plaintext it encloses, so
-        // value.Value.Length is a safe upper bound for the decrypted UTF8 byte count. On the
+        // AeadValue.GetMaxPlaintextLength is a safe upper bound for the decrypted UTF8 byte count. On the
         // stack, or pinned when too large: never somewhere the GC can copy it.
-        Span<byte> plaintextBytes = value.Value.Length <= ArrayUtility.MaxStackBytes
-            ? stackalloc byte[value.Value.Length]
-            : ArrayUtility.AllocatePinned<byte>(value.Value.Length);
+        var maxLength = AeadValue.GetMaxPlaintextLength(value.Value.Length);
+        Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+            ? stackalloc byte[maxLength]
+            : ArrayUtility.AllocatePinned<byte>(maxLength);
         try
         {
             var bytesWritten = DecryptValue(name, value, plaintextBytes);
@@ -362,9 +364,10 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
     // under their names - and key versions the ring holds - are ever kept.
     private void Authenticate(string name, KeyTrackingValue value)
     {
-        Span<byte> plaintext = value.Value.Length <= ArrayUtility.MaxStackBytes
-            ? stackalloc byte[value.Value.Length]
-            : ArrayUtility.AllocatePinned<byte>(value.Value.Length);
+        var maxLength = AeadValue.GetMaxPlaintextLength(value.Value.Length);
+        Span<byte> plaintext = maxLength <= ArrayUtility.MaxStackBytes
+            ? stackalloc byte[maxLength]
+            : ArrayUtility.AllocatePinned<byte>(maxLength);
         try
         {
             DecryptValue(name, value, plaintext);

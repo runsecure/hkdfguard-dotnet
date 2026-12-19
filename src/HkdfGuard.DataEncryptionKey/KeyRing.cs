@@ -21,14 +21,14 @@ namespace HkdfGuard.DataEncryptionKey;
 /// call to designate one, so it can never fall out of sync with what's actually registered.
 ///
 /// The ring owns every key added to it: Dispose disposes each one that is IDisposable (e.g.
-/// DataEncryptionKey, which in turn stops its provider's background refresh and zeroes its key).
+/// DataEncryptionKey, which in turn disposes its provider, zeroing a managed key).
 ///
 /// A ring built with ephemeral keys also rotates its encryption key on a schedule (see
 /// KeyRingBuilder.WithEphemeralKeyRotation): every interval it generates a fresh ephemeral key and
 /// Adds it at CurrentVersion + 1, so it becomes current and every later Encrypt uses it. A
 /// superseded ephemeral key stays registered for <see cref="EphemeralKeyRetention"/>, so values
 /// encrypted under it still decrypt for that long; then the next rotation disposes it (zeroing its
-/// DEK and stopping its background refresh) and removes it, so a ring never accumulates keys
+/// DEK) and removes it, so a ring never accumulates keys
 /// without bound. Keys read from key files are never retired. Dispose stops the rotation before
 /// disposing any key.
 /// </summary>
@@ -96,7 +96,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
         try
         {
             // ConfigureAwait(false) throughout: Dispose blocks on this task, so it must never need
-            // the thread that built the ring (see AesGcmCryptoProvider's refresh loop).
+            // the thread that built the ring.
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
                 await RotateEphemeralKeyAsync(createKey, logger, cancellationToken).ConfigureAwait(false);
         }
@@ -231,7 +231,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     /// <summary>
     /// Retires every ephemeral key that stopped being current at least <see cref="EphemeralKeyRetention"/>
     /// ago: removes it from the ring, so Get/TryGet no longer find it, and disposes it, zeroing its
-    /// DEK and stopping its background refresh. An ephemeral key is first seen as superseded by the
+    /// DEK. An ephemeral key is first seen as superseded by the
     /// rotation that follows the one replacing it, so it is kept for at least the retention - never
     /// less. Does nothing on a ring without retention configured. Key-file versions are never
     /// touched.
@@ -435,8 +435,8 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     public bool HasFormatMarker(ReadOnlySpan<char> value) => formatProvider.HasFormatMarker(value);
 
     /// <summary>
-    /// Disposes every registered key - awaiting IAsyncDisposable ones, so each provider's
-    /// background refresh is stopped without blocking a thread. Safe to call more than once; keys
+    /// Disposes every registered key - awaiting IAsyncDisposable ones, so a provider that has work
+    /// to finish does it without blocking a thread. Safe to call more than once; keys
     /// stay registered, so a later operation fails with the key's own ObjectDisposedException.
     /// </summary>
     public async ValueTask DisposeAsync()
@@ -489,7 +489,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
 
     /// <summary>
     /// Synchronous <see cref="DisposeAsync"/>, for IDisposable callers: blocks while each key's
-    /// provider stops its background refresh. Prefer DisposeAsync.
+    /// provider is disposed. Prefer DisposeAsync.
     /// </summary>
     public void Dispose()
     {

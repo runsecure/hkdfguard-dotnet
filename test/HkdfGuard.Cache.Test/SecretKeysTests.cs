@@ -20,8 +20,7 @@ public class SecretKeysTests
         """;
 
     private static async Task<FakeRemoteSecretCache> CreateAsync(SecretNameMatching matching = SecretNameMatching.Exact, TimeProvider? clock = null)
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))), matching) { TimeProvider = clock ?? TimeProvider.System };
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))), matching) { TimeProvider = clock ?? TimeProvider.System };
 
     private static string DecryptString(IProtectedReadOnlyCache cache, string name)
     {

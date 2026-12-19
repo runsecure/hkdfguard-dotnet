@@ -10,20 +10,19 @@ namespace HkdfGuard.DependencyInjection;
 public static class HkdfGuardServiceCollectionExtensions
 {
     /// <summary>
-    /// Builds a KeyRing asynchronously - reading its key files and revealing every key through the
-    /// key wrapper without blocking a thread - and registers it as a singleton. The DI container
+    /// Builds a KeyRing asynchronously - opening its key files through the native library without
+    /// blocking a thread - and registers it as a singleton. The DI container
     /// can't construct services asynchronously, so the ring is built here, at registration, before
     /// the container exists:
     /// <code>
     /// await builder.Services.AddKeyRingAsync(ring => ring
-    ///     .WithKeyWrapper(new NativeHkdfKeyWrapperV1("myservice"))
-    ///     .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-    ///     .WithKeyRefreshInterval(60)
-    ///     .WithKeyFile(1, "/path/to/wrapped-dek-v1.bin"));
+    ///     .WithCryptoProviderFactory(new NativeCryptoProviderFactory(logger))
+    ///     .WithServiceName("com.company.orders")
+    ///     .WithKeyFile(1, "/etc/hkdfguard/keys/com.company.orders/v1.key"));
     /// </code>
     /// The container owns the ring and disposes it - asynchronously, with DisposeAsync - at
     /// shutdown. If a KeyRing is already registered this does nothing, and the configuration is
-    /// never built, so no keys are revealed for a ring that would be discarded.
+    /// never built, so no keys are opened for a ring that would be discarded.
     /// </summary>
     /// <param name="services">The service collection to register the ring in.</param>
     /// <param name="configure">Configures a fresh KeyRingBuilder; BuildAsync is called on the result.</param>

@@ -12,8 +12,7 @@ namespace HkdfGuard.Cache.Test;
 public class RemoteSecretCacheTests
 {
     private static async Task<IKeyRing> NewRingAsync()
-        => TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60)));
+        => TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
 
     private static async Task<FakeRemoteSecretCache> CreateAsync(SecretNameMatching matching = SecretNameMatching.Exact, ILogger? logger = null,
         TimeProvider? clock = null)

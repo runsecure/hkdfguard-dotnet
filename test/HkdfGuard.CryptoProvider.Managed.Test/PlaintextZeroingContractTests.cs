@@ -1,50 +1,46 @@
-using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.Managed.Test.TestHelpers;
+using HkdfGuard.Abstractions;
 
 namespace HkdfGuard.CryptoProvider.Managed.Test;
 
 /// <summary>
 /// ICryptoProvider's contract, which IDataEncryptionKey passes on to its callers: Encrypt zeroes
 /// the caller's plaintext before it returns, and on every path where it throws - including when
-/// no key is available to encrypt with at all.
+/// the key can no longer encrypt at all.
 /// </summary>
 public class PlaintextZeroingContractTests
 {
     private static byte[] Secret() => "top secret"u8.ToArray();
 
     [Fact]
-    public async Task Encrypt_ZeroesThePlaintext_OnSuccess()
+    public void Encrypt_ZeroesThePlaintext_OnSuccess()
     {
-        using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
+        using var provider = InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm);
         var plaintext = Secret();
 
-        provider.Encrypt(plaintext, new byte[provider.GetEncryptedAllocationLength(plaintext.Length)]);
+        provider.Encrypt(plaintext, "aad"u8, new byte[provider.GetValueBufferLength(plaintext.Length)]);
 
         Assert.All(plaintext, b => Assert.Equal(0, b));
     }
 
     [Fact]
-    public async Task Encrypt_ZeroesThePlaintext_WhenEncryptionFails()
+    public void Encrypt_ZeroesThePlaintext_WhenTheValueBufferIsTooSmall()
     {
-        using var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
+        using var provider = InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm);
         var plaintext = Secret();
 
-        Assert.Throws<ArgumentException>(() => provider.Encrypt(plaintext, new byte[1])); // result too small
+        Assert.Throws<ArgumentException>(() => provider.Encrypt(plaintext, "aad"u8, new byte[1]));
 
         Assert.All(plaintext, b => Assert.Equal(0, b));
     }
 
     [Fact]
-    public async Task Encrypt_ZeroesThePlaintext_WhenKeyAccessIsSuspended()
+    public void Encrypt_ZeroesThePlaintext_WhenTheEncryptionLimitIsReached()
     {
-        var wrapper = new FakeKeyWrapper();
-        using var provider = await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 1, maxRefreshFailures: 1);
-        wrapper.ThrowOnDecrypt = new CryptographicException("KEK revoked");
-        await Task.Delay(TimeSpan.FromSeconds(1.5));
-        Assert.True(provider.KeyAccessSuspended);
+        using var provider = new InMemoryCryptoProvider(AeadAlgorithm.Aes256Gcm, RandomDek(), new EncryptionBudget(warningThreshold: 1, limit: 1));
+        provider.Encrypt(Secret(), "aad"u8, new byte[64]);
         var plaintext = Secret();
 
-        Assert.Throws<CryptographicException>(() => provider.Encrypt(plaintext, new byte[64]));
+        Assert.Throws<EncryptionLimitReachedException>(() => provider.Encrypt(plaintext, "aad"u8, new byte[64]));
 
         Assert.All(plaintext, b => Assert.Equal(0, b));
     }
@@ -52,7 +48,7 @@ public class PlaintextZeroingContractTests
     [Fact]
     public async Task Encrypt_ZeroesThePlaintext_AfterDispose()
     {
-        var provider = await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60);
+        var provider = InMemoryCryptoProvider.Create(AeadAlgorithm.ChaCha20Poly1305);
         await provider.DisposeAsync();
         var plaintext = Secret();
 
@@ -62,14 +58,15 @@ public class PlaintextZeroingContractTests
     }
 
     [Fact]
-    public async Task DataEncryptionKey_PassesTheContractThrough()
+    public void DataEncryptionKey_PassesTheContractThrough()
     {
-        using var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(
-            await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(), "wrapped"u8.ToArray(), 60));
+        using var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         var plaintext = Secret();
 
         key.Encrypt(plaintext, "aad"u8);
 
         Assert.All(plaintext, b => Assert.Equal(0, b));
     }
+
+    private static byte[] RandomDek() => System.Security.Cryptography.RandomNumberGenerator.GetBytes(AeadCryptoSession.KeyLength);
 }

@@ -1,6 +1,5 @@
-using System.Security.Cryptography;
 using BenchmarkDotNet.Attributes;
-using HkdfGuard.Benchmarks.Infrastructure;
+using HkdfGuard.Abstractions;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
@@ -8,38 +7,34 @@ using HkdfGuard.DataEncryptionKey.FormatProvider;
 namespace HkdfGuard.Benchmarks;
 
 /// <summary>
-/// What a key costs to bring up and tear down, apart from the key wrapper itself (a fixed,
-/// in-memory one here; NativeKeyWrapperBenchmarks measures the real unwrap): revealing into a
-/// pinned buffer, building the session's first AesGcm, looking up the process-wide encryption
-/// budget for the key, starting and then stopping the background refresh loop, and zeroing
-/// everything on dispose. Paid at startup per key file, and again on every ephemeral key rotation.
-/// BuildRing goes through KeyRingBuilder with one ephemeral key - the whole startup path an
-/// application with no key file takes.
+/// What a managed ephemeral key costs to bring up and tear down: generating the DEK into a pinned
+/// buffer, building the session's first cipher (and, for ChaCha20-Poly1305, deriving K_chacha), and
+/// zeroing everything on dispose. Paid at startup per ephemeral key, and again on every ephemeral
+/// key rotation. BuildRing goes through KeyRingBuilder with one ephemeral key - the whole startup
+/// path an application with no key file takes.
 /// </summary>
 [MemoryDiagnoser]
 public class CryptoProviderLifecycleBenchmarks
 {
-    private FixedKeyWrapper _wrapper = null!;
-    private AesGcmCryptoProviderFactory _factory = null!;
+    [Params(AeadAlgorithm.Aes256Gcm, AeadAlgorithm.ChaCha20Poly1305)]
+    public AeadAlgorithm Algorithm { get; set; }
+
+    private ManagedCryptoProviderFactory _factory = null!;
 
     [GlobalSetup]
-    public void GlobalSetup()
-    {
-        _wrapper = new FixedKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        _factory = new AesGcmCryptoProviderFactory();
-    }
+    public void GlobalSetup() => _factory = new ManagedCryptoProviderFactory();
 
     [Benchmark]
     public async Task CreateAndDispose()
     {
-        var provider = await AesGcmCryptoProvider.CreateAsync(_wrapper, [.. "wrapped"u8], BenchmarkKeys.RefreshSeconds);
+        var provider = InMemoryCryptoProvider.Create(Algorithm);
         await provider.DisposeAsync();
     }
 
     [Benchmark]
     public async Task CreateEphemeralAndDispose()
     {
-        var provider = await _factory.CreateEphemeralAsync(_wrapper, BenchmarkKeys.RefreshSeconds);
+        var provider = _factory.CreateEphemeral(Algorithm);
         await provider.DisposeAsync();
     }
 
@@ -48,10 +43,8 @@ public class CryptoProviderLifecycleBenchmarks
     {
         var ring = await new KeyRingBuilder()
             .WithServiceName("com.hkdfguard.benchmark")
-            .WithKeyWrapper(_wrapper)
             .WithCryptoProviderFactory(_factory)
             .WithFormatProvider(new DefaultFormatProvider())
-            .WithKeyRefreshInterval(BenchmarkKeys.RefreshSeconds)
             .WithEphemeralKey(1)
             .WithoutEphemeralKeyRotation()
             .BuildAsync();
