@@ -13,4 +13,9 @@
     <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The compatibility corpus (docs/specs/native-integration-v1.md §14.3): read, never written. -->
+    <None Include="Compatibility\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
