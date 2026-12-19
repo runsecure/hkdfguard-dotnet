@@ -11,29 +11,43 @@ namespace HkdfGuard.Native.Interop.Test.TestHelpers;
 /// <item>Windows refuses an 8.3 short name anywhere in a path, and can hand out %TEMP% in short form
 /// (for example C:\Users\RUNNER~1\... on GitHub-hosted runners), so there the folder's long path is
 /// used.</item>
-/// <item>Linux refuses (HKDFGUARD_ERR_FILE_UNTRUSTED, -39) a key file with any group- or
-/// other-writable directory above it, sticky or not - so anything under /tmp, /var/tmp or /dev/shm.
-/// There the folder is a private (0700) one under a trusted root: $XDG_RUNTIME_DIR when it is set
-/// and trusted, otherwise ~/.cache/hkdfguard-tests (or ~/.hkdfguard-tests, where ~/.cache itself
-/// is group-writable). A test that needs one is skipped, with
-/// <see cref="KeyFileDirectorySkipReason"/>, when neither is usable - never passed.</item>
+/// <item>Linux reads key files only beneath the policy's key file roots (HKDFGUARD_ERR_FILE_OUTSIDE_ROOTS,
+/// -40; by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys), and refuses
+/// (HKDFGUARD_ERR_FILE_UNTRUSTED, -39) one with any group- or other-writable directory above it. There
+/// the folders are private (0700) ones inside <see cref="LinuxKeyRoot"/>/&lt;user&gt;-tests, which
+/// scripts/provision-linux-test-key.sh creates, owned by the test account. A test that needs one is
+/// skipped, with <see cref="KeyFileDirectorySkipReason"/>, when it is missing or untrusted - never
+/// passed.</item>
 /// <item>macOS keeps the plain temporary folder.</item>
 /// </list>
 /// </summary>
 internal static partial class TestDirectories
 {
-    private const string LinuxRootName = "hkdfguard-tests";
+    /// <summary>A default key file root of the Linux library, which its packages create.</summary>
+    internal const string LinuxKeyRoot = "/var/lib/hkdfguard/keys";
+
+    private const string LinuxOutsideRootName = "hkdfguard-tests";
 
     private const UnixFileMode PrivateDirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
     [SupportedOSPlatform("linux")]
     private static readonly Lazy<(string? Root, string? SkipReason)> LinuxRoot = new(ResolveLinuxRoot);
 
+    [SupportedOSPlatform("linux")]
+    private static readonly Lazy<(string? Root, string? SkipReason)> LinuxOutsideRoot = new(ResolveLinuxOutsideRoot);
+
     /// <summary>
     /// Why a test that needs <see cref="CreateKeyFileDirectory"/> can't run here, or null when it
     /// can. Only ever non-null on Linux.
     /// </summary>
     public static string? KeyFileDirectorySkipReason => OperatingSystem.IsLinux() ? LinuxRoot.Value.SkipReason : null;
+
+    /// <summary>
+    /// Why <see cref="CreateDirectoryOutsideKeyRoots"/> can't be used here, or null when it can.
+    /// Non-null everywhere but Linux.
+    /// </summary>
+    public static string? OutsideKeyRootsSkipReason
+        => OperatingSystem.IsLinux() ? LinuxOutsideRoot.Value.SkipReason : "Key file roots are Linux only.";
 
     /// <summary>
     /// Writes a key file the way hkdfguard wrap does: readable and writable by its owner only
@@ -72,12 +86,24 @@ internal static partial class TestDirectories
         return length > 0 && length < buffer.Length ? new string(buffer, 0, (int)length) : path;
     }
 
+    /// <summary>
+    /// A new, empty, trusted folder that is not beneath any default key file root: a key file in it
+    /// is refused with FILE_OUTSIDE_ROOTS (-40) by a library that enforces roots. Linux only.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    public static string CreateDirectoryOutsideKeyRoots(string prefix)
+        => CreateLinuxPrivateDirectory(prefix, LinuxOutsideRoot.Value, nameof(OutsideKeyRootsSkipReason));
+
     [SupportedOSPlatform("linux")]
     private static string CreateLinuxPrivateDirectory(string prefix)
+        => CreateLinuxPrivateDirectory(prefix, LinuxRoot.Value, nameof(KeyFileDirectorySkipReason));
+
+    [SupportedOSPlatform("linux")]
+    private static string CreateLinuxPrivateDirectory(string prefix, (string? Root, string? SkipReason) resolved, string gate)
     {
-        var (root, skipReason) = LinuxRoot.Value;
+        var (root, skipReason) = resolved;
         if (root is null)
-            throw new InvalidOperationException($"No trusted folder for key files: {skipReason} Gate the test on {nameof(KeyFileDirectorySkipReason)}.");
+            throw new InvalidOperationException($"No trusted folder for key files: {skipReason} Gate the test on {gate}.");
 
         var path = Path.Combine(root, prefix + Path.GetRandomFileName().Replace(".", string.Empty, StringComparison.Ordinal));
         Directory.CreateDirectory(path, PrivateDirectoryMode);
@@ -127,21 +153,42 @@ internal static partial class TestDirectories
     }
 
     /// <summary>
-    /// The folder this process's key file folders go in: $XDG_RUNTIME_DIR/hkdfguard-tests when
-    /// $XDG_RUNTIME_DIR is set and trusted, otherwise ~/.cache/hkdfguard-tests, otherwise
-    /// ~/.hkdfguard-tests - each missing directory created 0700, and used only if every directory
-    /// up its chain passes the library's rule.
+    /// The folder this process's key file folders go in: <see cref="LinuxKeyRoot"/>/&lt;user&gt;-tests,
+    /// which must already exist (root creates it: only root may write in a key file root), owned
+    /// by this user, and pass the library's rule all the way up.
     /// </summary>
     [SupportedOSPlatform("linux")]
     private static (string? Root, string? SkipReason) ResolveLinuxRoot()
+    {
+        var root = Path.Combine(LinuxKeyRoot, Environment.UserName + "-tests");
+        const string Remedy = "run sudo scripts/provision-linux-test-key.sh from the account that runs the tests";
+
+        if (LinuxNative.GetStatusOrNull(root) is not { } status)
+            return (null, $"'{root}' does not exist: the Linux library reads key files only beneath its key file roots; {Remedy}.");
+        if (status.OwnerId != geteuid())
+            return (null, $"'{root}' is owned by uid {status.OwnerId}, not this user (uid {geteuid()}); {Remedy}.");
+        if (UntrustedDirectoryInChain(root) is { } problem)
+            return (null, $"{problem.TrimEnd('.')}; {Remedy}.");
+
+        return (root, null);
+    }
+
+    /// <summary>
+    /// A trusted folder outside every default key file root, for the test that a key file there is
+    /// refused: $XDG_RUNTIME_DIR/hkdfguard-tests when $XDG_RUNTIME_DIR is set and trusted,
+    /// otherwise ~/.cache/hkdfguard-tests, otherwise ~/.hkdfguard-tests - each missing directory
+    /// created 0700, and used only if every directory up its chain passes the library's rule.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    private static (string? Root, string? SkipReason) ResolveLinuxOutsideRoot()
     {
         var rejected = new List<string>();
 
         foreach (var (variable, relative) in new[]
                  {
-                     ("XDG_RUNTIME_DIR", LinuxRootName),
-                     ("HOME", Path.Combine(".cache", LinuxRootName)),
-                     ("HOME", "." + LinuxRootName),
+                     ("XDG_RUNTIME_DIR", LinuxOutsideRootName),
+                     ("HOME", Path.Combine(".cache", LinuxOutsideRootName)),
+                     ("HOME", "." + LinuxOutsideRootName),
                  })
         {
             if (Environment.GetEnvironmentVariable(variable) is not { Length: > 0 } value)
@@ -191,7 +238,7 @@ internal static partial class TestDirectories
             return (root, null);
         }
 
-        return (null, "Linux refuses key files below a group- or other-writable directory (such as /tmp), and no private folder was found for them: "
+        return (null, "No private folder outside the key file roots was found: "
                       + string.Join("; ", rejected.Select(r => r.TrimEnd('.')).Distinct()) + ".");
     }
 

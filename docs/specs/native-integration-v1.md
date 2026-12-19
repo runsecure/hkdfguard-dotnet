@@ -1,6 +1,8 @@
 # Specification: native-only key handling in .NET, version 1
 
-**Status:** Draft for review · **Date:** 2026-12-16
+**Status:** Draft for review · **Date:** 2026-12-16, revised 2026-12-19 (the native source as of
+`hkdfguard-native-linux` `b3f5cfc`, 2026-12-18: key file roots and status -40, the budget
+registry's 2^16 rule; early rotation, order of work, §17)
 **Builds on**, in `hkdfguard-native-linux` (the canonical native repository):
 [ADR-0003](../../../hkdfguard-native-linux/docs/adr/0003-native-aead-sessions.md) and
 [aead-sessions-v1](../../../hkdfguard-native-linux/docs/specs/aead-sessions-v1.md) (native encrypt
@@ -133,8 +135,13 @@ encrypt and decrypt today catches the same things (§11).
 **D13. Only the native library reads a key file.** .NET handles a key file's path as a string
 and nothing more. No .NET code opens, reads, stats, watches, checks the trust of, or tests the
 existence of a key file, in any package. The library does all of that on every open and refresh
-(native §5), and reports every problem with the file as a status (§11). The three kinds of file
-on a host, and who reads each:
+(native §5), and reports every problem with the file as a status (§11). That includes where a
+key file may be: on Linux the library opens one only if its real path, every symlink resolved,
+lies beneath a folder the policy's `[key_files] roots` allows (by default `/etc/hkdfguard/keys`
+and `/var/lib/hkdfguard/keys`), and refuses any other with `FileOutsideRoots` (-40) without
+opening it. .NET does not check the roots, resolve the path's links, or warn about a path
+outside them; it passes `Path.GetFullPath(path)` and reports the library's answer. The three
+kinds of file on a host, and who reads each:
 
 | File | Holds | Read by |
 |---|---|---|
@@ -275,6 +282,23 @@ probe tells them apart, and none of them was released. The messages for
 `FileMalformed` and `PayloadMalformed` add: "a file written by an hkdfguard build before 0.9.4's
 payload change must be wrapped again".
 
+The 2026-12-18 source (`b3f5cfc`), still 0.9.4-1, changes behaviour without changing an export
+or the version:
+
+- **Key file roots.** Key files, protected-secret files and sessions are read only beneath the
+  policy's `[key_files] roots` (D13), with status -40 `FILE_OUTSIDE_ROOTS` otherwise. The
+  packages create `/etc/hkdfguard/keys` and `/var/lib/hkdfguard/keys`, `root:root 0755`. A build
+  without roots refuses a policy that has the `[key_files]` table (`PolicyInvalid`). Windows
+  and macOS define -40 in the shared table and never return it.
+- **The encryption-budget registry** keeps a key's count past the end of its last session only
+  once it has reached 2^16 (native §8, amended).
+- **Age limits** read by a refresh apply even when that refresh fails; `hkdfguard rewrap` gains
+  `--fingerprint` and a no-op rule; delivery refuses an envelope older than the newest accepted
+  one (dek-delivery §5.3).
+
+.NET needs no way to tell these builds apart: the first two are the library's decisions,
+reported through statuses .NET maps whichever build answers (§11), and the rest are host-side.
+
 ### 5.3 Public API
 
 ```csharp
@@ -284,6 +308,8 @@ namespace HkdfGuard.Native.Interop;
 public enum NativeStatus
 {
     Ok = 0, InvalidArgument = -1, BufferTooSmall = -2, /* … every code in hkdfguard.h …, */
+    FileUntrusted = -39,
+    FileOutsideRoots = -40,   // Linux only: the key file is not beneath a key_files root (D13)
     SessionSuspended = -112, SessionLimitReached = -113, EncryptionLimitReached = -114,
     AlgorithmUnsupported = -115, CiphertextMalformed = -116, CiphertextAuthFailed = -117,
     MemoryProtectionFailed = -118,
@@ -396,8 +422,8 @@ public sealed class NativeCryptoProviderFactory(ILogger<NativeCryptoProvider>? l
   (`ArgumentException`);
 - throws `PlatformNotSupportedException` if `Capabilities` lacks `Aead`;
 - checks `cancellationToken` before the native call, which itself can't be cancelled;
-- never touches the file itself (D13). A missing, unreadable or untrusted key file is reported
-  by the probe (§6.2), through §11.
+- never touches the file itself (D13). A missing, unreadable or untrusted key file, or one
+  outside the policy's key file roots, is reported by the probe (§6.2), through §11.
 
 ### 6.2 Opening a session
 
@@ -490,8 +516,10 @@ A DEK is used with exactly one algorithm, for its whole life, everywhere:
   and, possibly, two algorithms.
 - **A process.** `NativeCryptoProviderFactory` keeps a process-wide map from (service, full key
   file path) to algorithm. Opening a key file that some ring in the process already opened under
-  the other algorithm throws `InvalidOperationException`, naming both. The entry outlives the
-  provider, as the native budget does (native §8).
+  the other algorithm throws `InvalidOperationException`, naming both. The entry lasts for the
+  life of the process, outliving the provider and the ring: a DEK's algorithm never changes,
+  whatever the native library remembers. (The native budget count is a separate matter, which
+  the library keeps past a session's end only once it has reached 2^16, native §8.)
 - **The pipeline.** A `PipelineDataProtector` has one algorithm, fixed at construction, for the
   one DEK it generates (§9.1). The DEK is never reused by another run or protector, so the
   algorithm the run emits with its key file (§9.3) is the only one that DEK has ever had.
@@ -631,6 +659,31 @@ algorithm, which they reach only through the key a version resolves to.
 Each key's algorithm is resolved once, at `BuildAsync`, and never changes. A scheduled ephemeral
 rotation creates its key with the ring's default.
 
+**Early rotation (new).** Today the ring rotates only on its timer; a key that can no longer
+encrypt just throws until the next interval. With native ephemeral keys an age limit can stop
+the current key long before that (§8.5), so the ring gains an early rotation:
+
+- **Trigger.** An `Encrypt` on the ring's *current* version fails with
+  `EncryptionLimitReachedException` (from `EncryptionLimitReached` or `KeyRotationRequired`,
+  §11, or a managed key's `EncryptionBudget`), and that version is ephemeral, of either storage.
+  `DataEncryptionKey` reports it to its ring through an internal callback; nothing else does.
+- **The failing call.** It still throws `EncryptionLimitReachedException`. It does not wait for
+  the rotation or retry on the new key: creating a native ephemeral key is a KEK operation (tens
+  to hundreds of milliseconds on a TPM) that MUST NOT run inside a caller's `Encrypt`. Callers
+  that retry after a short delay find the new key current.
+- **The rotation.** The ring starts one rotation on the thread pool, the same
+  `RotateEphemeralKeyAsync` the timer runs, with the same key creation, retention and logging.
+  Reports are merged: while one early rotation runs, further reports are ignored, and a new early
+  rotation starts at most once per minute (`EarlyRotationMinimumGap`, internal, settable by
+  tests). A report about a version that is no longer current is ignored.
+- **Failure.** As a scheduled rotation's: the current key stays, the failure is logged
+  (`EphemeralKeyRotationFailed`), and the next report or interval tries again.
+- **The timer** is not reset: scheduled rotations keep their cadence.
+- **Key files never rotate.** A key file's `EncryptionLimitReachedException` only throws; the
+  remedy is a new key file at a higher version (§12).
+- **A ring without rotation** (`WithoutEphemeralKeyRotation`) still rotates early: the alternative
+  is a ring that can't encrypt until restart.
+
 **Key age.** .NET no longer limits a key file's age. A file's last write time stopped meaning
 the DEK's age once `hkdfguard rewrap` could rewrite a file without changing its DEK (ADR-0005
 decision 12). The native policy's `[payloads] encrypt_max_age_seconds` and `max_age_seconds`
@@ -658,9 +711,12 @@ optional `EphemeralKeyStorage` (`"Managed"` / `"Native"`) for §8.5. `HkdfGuardO
 await builder.Services.AddKeyRingAsync(ring => ring
     .WithCryptoProviderFactory(new NativeCryptoProviderFactory(logger))
     .WithServiceName("com.company.orders")
-    .WithKeyFile(1, "/etc/orders/keys/v1.key")                                  // AES-256-GCM
-    .WithKeyFile(2, "/etc/orders/keys/v2.key", AeadAlgorithm.ChaCha20Poly1305));
+    .WithKeyFile(1, "/etc/hkdfguard/keys/com.company.orders/v1.key")           // AES-256-GCM
+    .WithKeyFile(2, "/etc/hkdfguard/keys/com.company.orders/v2.key", AeadAlgorithm.ChaCha20Poly1305));
 ```
+
+On Linux every key file sits beneath a `[key_files]` root (D13); a folder per service inside
+`/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys` needs no policy change.
 
 ### 8.4 Ephemeral keys (managed)
 
@@ -669,7 +725,7 @@ keep working everywhere, with or without a native library. An ephemeral key is n
 no refresh. It is `InMemoryCryptoProvider` in `HkdfGuard.CryptoProvider.Managed`, over the same
 sessions the pipeline protector uses. It has the one algorithm it was created with, counts its budget with
 `EncryptionBudget`, and zeroes the DEK and `K_chacha` on dispose. Rotation and retention work as
-today. Like every provider it speaks the value form (§8.1): it seals into a pinned scratch buffer
+today, plus early rotation when the budget runs out (§8.3). Like every provider it speaks the value form (§8.1): it seals into a pinned scratch buffer
 and encodes that into `value`, and on decrypt it decodes `value` (strictly, as native §3.4) into
 pinned scratch before opening it. The scratch is zeroed after each call. The base64 work that
 leaves the host path lives here, and in the pipeline (§9.1), where the key is managed anyway. The docs MUST say that, unlike a key file, a managed ephemeral key is protected only by the
@@ -710,8 +766,8 @@ not survive the process at all should use a KEK from the native ephemeral provid
 3. runs the §6.2 probe through `EncryptWrapped`, which opens the session.
 
 Failures map as §11, so a service with no KEK, or one this identity can't use, fails `BuildAsync`.
-At a scheduled rotation, a failure leaves the current key in place and is logged, as a failed
-managed rotation is today.
+At a scheduled or early rotation (§8.3), a failure leaves the current key in place and is
+logged, as a failed managed rotation is today.
 
 **Encrypt and decrypt.** The steps of §6.3, calling `EncryptWrapped` and `DecryptWrapped` with the
 provider's payload. Sizes are §6.3's. Every call hashes the payload (SHA-256 over at most 284
@@ -733,9 +789,10 @@ process's rings under the limit. Past it, creating a key fails with
 leaves it, so the rule of §7.2 holds by construction. The process-wide map isn't needed.
 
 **Age limits.** The policy's `[payloads] encrypt_max_age_seconds` and `max_age_seconds` apply
-(§11). A native ephemeral key reaching `encrypt_max_age_seconds` triggers the same early
-rotation the ring makes when a key exhausts its budget today. The docs MUST say to set the
-rotation interval below the policy's limit, and retention below `max_age_seconds`.
+(§11). A current native ephemeral key reaching `encrypt_max_age_seconds` or its budget starts an
+early rotation (§8.3); the `Encrypt` that found it still fails. The docs MUST say to set the
+rotation interval below the policy's limit, so early rotation stays the exception, and retention
+below `max_age_seconds`.
 
 **Not in the pipeline.** The pipeline has no native library, and its DEK must outlive the run
 (§9.1).
@@ -797,7 +854,15 @@ these reads on standard input:
   --out <envelope> …` in the pipeline, followed by `hkdfguard wrap … --dek-envelope-file
   <envelope>` on the host (signed delivery, ADR-0004).
 
-The how-to MUST show both, and recommend signed delivery wherever the host supports it.
+The how-to MUST show both, and recommend signed delivery wherever the host supports it. It MUST
+also say:
+
+- `wrap` writes the key file only beneath a `[key_files]` root (D13): the examples use a folder
+  per service, such as `/etc/hkdfguard/keys/com.company.orders/`.
+- After an envelope dated ahead of the host's clock (within the allowed skew) is accepted, a
+  correctly dated one is refused as `ENVELOPE_REPLAYED` until the host's clock passes the
+  earlier one's `created_at`, and accepted after (dek-delivery §5.3); the refusal names when.
+  A pipeline that retries delivery waits at least that long.
 
 The DEK travels without its algorithm, which neither the key file nor the envelope records.
 The pipeline MUST deliver it alongside the key file's deployment settings: the key version
@@ -834,6 +899,9 @@ public sealed class NativeSecretSource : IProtectedReadOnlyCache
   2. `UnwrapSecret(service, name, wrapped, secret)` into a pinned 256-byte buffer.
   3. Strict UTF-8 decode (throw on invalid bytes) into `result`.
   4. Zero the secret buffer in a `finally`.
+- `Decrypt(name, Span<byte> result)`: steps 1, 2 and 4, copying the secret's bytes into `result`
+  as they are, with no UTF-8 decoding. `result` shorter than the secret → `ArgumentException`,
+  with `result` zeroed and the secret buffer zeroed.
 - Nothing is cached: every lookup reads the file and unwraps again, as `SystemdCredentialSource`
   does today, so a re-protected password is picked up at the next load.
 - The async members complete synchronously.
@@ -845,12 +913,16 @@ administrator rules):
 
 ```sh
 printf '%s' "$PFX_PASSWORD" | sudo hkdfguard protect -sn com.company.orders \
-    -sid tls-pfx-password --secret-stdin -kf /etc/orders/tls-pfx-password.secret -g orders
+    -sid tls-pfx-password --secret-stdin \
+    -kf /etc/hkdfguard/keys/com.company.orders/tls-pfx-password.secret -g orders
 ```
 
 ```csharp
 var passwords = new NativeSecretSource("com.company.orders",
-    new Dictionary<string, string> { ["tls-pfx-password"] = "/etc/orders/tls-pfx-password.secret" });
+    new Dictionary<string, string>
+    {
+        ["tls-pfx-password"] = "/etc/hkdfguard/keys/com.company.orders/tls-pfx-password.secret",
+    });
 var loader = new CertificateOptionsLoader(passwords);
 ```
 
@@ -859,6 +931,11 @@ letters must be renamed, because the native library binds the exact lowercase na
 
 `hkdfguard protect --stdout` (a base64 payload for the caller to store) is not supported in v1.
 Only a file gets the library's ownership and trust checks.
+
+A protected-secret file is held to the key file roots as a key file is (D13): `protect -kf`
+writes one only beneath a root, and `hkdfguard_open_secret_file` refuses any other with
+`FileOutsideRoots`. The certificate itself is not a key file: `CertificateOptionsLoader` reads it
+with `KeyFileTrust`, wherever it is.
 
 ---
 
@@ -872,6 +949,7 @@ Only a file gets the library's ownership and trust checks.
 |---|---|---|---|
 | `FileNotFound` (-32) | `FileNotFoundException` | `CryptographicException`, inner `FileNotFoundException` | `FileNotFoundException` |
 | `FileAccessDenied` (-33), `FileUntrusted` (-39) | `UnauthorizedAccessException` | `CryptographicException`, inner the same | `UnauthorizedAccessException` |
+| `FileOutsideRoots` (-40, Linux) | `UnauthorizedAccessException`: "the file is not beneath a folder the native policy allows key files in (`[key_files] roots`; by default `/etc/hkdfguard/keys` and `/var/lib/hkdfguard/keys`); move it there, or list its folder in the policy" | `CryptographicException`, inner the same (the policy's roots changed under an open session) | `UnauthorizedAccessException`, same message |
 | `FileTooShort`..`FileMalformed` (-35..-38) | `InvalidDataException` | `CryptographicException`, inner the same | `InvalidDataException` |
 | `FileIo` (-34) | `IOException` | `CryptographicException`, inner the same | `IOException` |
 | `PayloadAuthFailed` (-11) | `CryptographicException` | same | `CryptographicException`: "wrong service or secret name, or the file was altered" |
@@ -916,6 +994,15 @@ A file status during an operation comes from a reopen, so it is wrapped. Code th
 - `KeyRefreshFailed`, `KeyAccessSuspended` (refresh-loop form) and `KeyAccessResumed` in
   `HkdfGuardLoggerExtensions`, and the `CryptoProviderAesGcm256` activity source's background
   refresh activity, are removed with the refresh loop.
+- **Renamed with the package.** The activity source `HkdfGuard.CryptoProvider.AesGcm256` becomes
+  `HkdfGuard.CryptoProvider.Managed` (`HkdfGuardTelemetry.CryptoProviderManaged`), and its
+  activity names move from `CryptoProviderAesGcm256.*` to `CryptoProviderManaged.*`, with an
+  `algorithm` attribute. No alias is kept. The release notes list it with the other breaking
+  changes, so applications that listen by name update it.
+- **Early rotation (§8.3)** logs `EphemeralKeyRotationStarted` (new, informational: the version
+  that could no longer encrypt and why) when one starts, then the existing `EphemeralKeyRotated`
+  or `EphemeralKeyRotationFailed`. The `KeyRingRotateEphemeral` activity gains a `trigger`
+  attribute, `schedule` or `limit`.
 
 ---
 
@@ -988,8 +1075,18 @@ test project, with a note naming its source commit, and never edit it (native §
   values identical in form; every non-canonical base64 segment (missing padding, non-zero
   trailing bits, whitespace, URL alphabet) throws `FormatException` at `Parse`;
   `GetMaxDecryptedLength` is never below the real plaintext length.
-- Compatibility: a fixed corpus of values written by today's release, and by the Go, Java, Node
-  and Python ports, reads back through every cache and `ProtectedConfigurationRoot`.
+- Compatibility: a fixed corpus of values reads back through every cache and
+  `ProtectedConfigurationRoot`.
+  - **The .NET corpus** is generated from the code as it is before any change (§17, step 0): a
+    generator test run once writes, for a fixed DEK, values of several lengths (including empty
+    and the format provider's limit) through `DataProtector`, each cache's purpose and
+    `AesGcmPipelineDataProtector`, with their names and AADs, to
+    `test/HkdfGuard.DataEncryptionKey.Test/Compatibility/corpus-dotnet-0.9.2.json`. The file is
+    committed with the commit it came from, and never edited; the generator is then deleted, so
+    later code can't regenerate it.
+  - **The ports' corpora** (Go, Java, Node, Python) are added beside it, in the same shape, as
+    each port supplies one. They don't block a .NET release; until one arrives, that port's
+    compatibility rests on the shared native vectors (§14.2).
 - `IDataEncryptionKey`: the byte-array and span overloads give the same value; a value from one
   key's `Encrypt` decrypts through the caches' `KeyTrackingValue` path.
 - `KeyRingBuilder`: full paths reach the factory; a service name is required with key files;
@@ -1016,10 +1113,27 @@ test project, with a note naming its source commit, and never edit it (native §
   every call passes the same payload; dispose and retention call `ReleaseWrappedKey` once and
   zero the payload; no public member, log line or exception message carries the payload;
   `KeyRotationRequired` rotates early; a failed rotation keeps the current key.
+- Early rotation (§8.3), with fake providers: the failing `Encrypt` still throws and never waits;
+  exactly one rotation starts for a burst of failures; none within the minimum gap; a report
+  about a superseded version, or from a key file, starts none; a ring without scheduled rotation
+  still rotates early; the timer's cadence is unchanged; a managed key's exhausted budget (with a
+  small test limit) triggers it too.
+- `NativeStatus` and `StatusDescriptions` cover -40, and §11's `FileOutsideRoots` row.
 - `NativeSecretSource`: name rules, a missing name returns 0, strict UTF-8, zeroing, and every
   secret row of §11.
 
 ### 14.4 Native integration (Linux, macOS and Windows)
+
+On Linux, key files and protected-secret files must lie beneath a key file root (D13).
+`scripts/provision-linux-test-key.sh` creates `/var/lib/hkdfguard/keys/<test user>-tests`, owned
+by the test account, mode 0700 (and `/var/lib/hkdfguard/keys`, `root:root 0755`, if the package
+didn't). That folder is inside a default root, so the test policy needs no `[key_files]` table,
+which a build without roots would refuse. `TestDirectories` writes every key file there, one
+subfolder per test run, and removes it afterwards; it falls back to today's folder only on
+Windows and macOS. A test asserts that a key file outside every root fails with
+`FileOutsideRoots`. It runs when `HKDFGUARD_TEST_KEY_FILE_ROOTS=1` is set, and is skipped with
+that reason otherwise; it never decides from the library's answer, which can't tell a build
+without roots from a broken one. CI sets it on every Linux host whose package enforces roots.
 
 The same suite runs on all three platforms, since the ABI is the same. On each, on a host
 provisioned like the existing native tests (`HKDFGUARD_TEST_SERVICE`; key files written owner-only,
@@ -1065,7 +1179,12 @@ it.
   signed (§9.3). It replaces the four KMS how-tos and four integration-test how-tos.
 - **New:** `docs/how-to/protect-a-certificate-password.md` (§10.2).
 - **Updated:** README (key concepts: where the DEK lives; the package list), `getting-started.md`,
-  `reference/cli.md` (`protect`, `decrypt`, `seal-dek`), and the map in `docs/README.md`.
+  `reference/cli.md` (`protect`, `decrypt`, `seal-dek`, and `rewrap` with `--fingerprint` and its
+  no-op rule), and the map in `docs/README.md`.
+- **Where key files go** (Linux): every page that shows a key file or protected-secret file path
+  uses a folder per service beneath a key file root, and says that a path elsewhere fails with
+  `FileOutsideRoots` (-40) unless the policy's `[key_files] roots` lists its folder (D13).
+- **Telemetry:** the renamed activity source (§12) in every page that names it.
 - Every page that names `IKeyWrapper`, a KMS wrapper, `SystemdCredentials`, or a removed builder
   setting is updated or deleted. Search for each name before publishing.
 
@@ -1108,3 +1227,49 @@ Resolved:
 - **Certificate passwords on Windows and macOS.** `NativeSecretSource` works on all three, beside
   the OS certificate stores (`CertificateOptions.Windows` / `.MacOS`), which still need no
   password.
+- **Key file roots** (native 2026-12-18). The library enforces them; .NET only maps -40 and
+  moves its examples and tests beneath a root (D13, §5.2, §11, §14.4). No .NET setting.
+- **Early rotation.** Designed in §8.3: the failing `Encrypt` throws, one rotation starts on the
+  thread pool, merged and rate-limited. It replaces the earlier text's claim that the ring
+  already rotated early.
+- **Telemetry name.** Renamed with the package, no alias (§12).
+- **Order of work.** §17. The KeyWrapping projects are deleted in step 1, not step 5.
+
+---
+
+## 17. Order of work
+
+Each step is one or more commits that build the whole solution and pass its tests. The native
+integration tests run on the Linux test host at every step that touches native code.
+
+0. **Corpus.** Before any other change, generate and commit the .NET compatibility corpus from
+   the current code (§14.3), with the commit it came from.
+1. **Abstractions, managed keys and the ring** (§7, §8.1–§8.4, §12 for the managed package, and
+   the removals of §4 these force):
+   - `ICryptoProvider`, `ICryptoProviderFactory`, `IDataEncryptionKey`, `IEncryptedFormatProvider`
+     and `KeyTrackingValue` in the value form; `EphemeralKeyStorage`.
+   - `HkdfGuard.CryptoProvider.AesGcm256` renamed `HkdfGuard.CryptoProvider.Managed`, with the
+     ChaCha20-Poly1305 session, `K_chacha` (checked against the vectors, §14.2) and
+     `InMemoryCryptoProvider`. `AesGcmCryptoProvider`, its factory and the refresh loop deleted.
+   - `DataEncryptionKey`, `KeyRingBuilder` (§8.3's table, early rotation), `DefaultFormatProvider`,
+     `DataProtector`, the caches, `HkdfGuardOptions` and DI.
+   - `AesGcmPipelineDataProtector` changed only as far as the new `Format` requires; it becomes
+     `PipelineDataProtector` in step 3.
+   - **Deleted now, not in step 5:** the four cloud KeyWrapping projects and `KeyWrapping.V1`
+     with their tests, `IKeyWrapper`, `WrappedKeyLimits`, `RefreshFailurePolicy`,
+     `TrustedKeyFile`, `NativeKeyWrapperBenchmarks`, the KMS how-tos and
+     `provision-vault-transit-test-key.sh`. Their tests exercise the API this step removes.
+   - `NativeStatus.FileOutsideRoots` and its description in `HkdfGuard.Native.Interop` (§5.3).
+
+   Between this step and step 2 no shipped code can open a key file; rings of ephemeral keys
+   work. Steps 1 and 2 are released together.
+2. **`HkdfGuard.Native`** (§6, §8.5, §11, §12): `NativeCryptoProviderFactory` and
+   `NativeCryptoProvider` for key files and native ephemeral keys, with the process-wide
+   algorithm map; the key file roots in `TestDirectories` and the provisioning script (§14.4);
+   the native integration suite.
+3. **Pipeline** (§9): `PipelineDataProtector` with both algorithms; the writers' examples.
+4. **Certificate passwords** (§10): `NativeSecretSource`; `HkdfGuard.SystemdCredentials` and its
+   tests deleted.
+5. **Documentation and release** (§15): the remaining removals of §4, the how-tos, and release
+   notes listing every breaking change (the value form, removed builder settings, the telemetry
+   name, key file roots).

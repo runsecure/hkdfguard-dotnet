@@ -77,6 +77,27 @@ public sealed class NativeIntegrationFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// <see cref="NativeIntegrationFactAttribute"/> on Linux, with a key file folder, when
+/// HKDFGUARD_TEST_KEY_FILE_ROOTS=1 says the installed library enforces key file roots. Opt-in,
+/// because the library's answer can't tell a build without roots from a broken one: deciding from
+/// it would turn a regression into a skip.
+/// </summary>
+public sealed class KeyFileRootsFactAttribute : FactAttribute
+{
+    public const string Variable = "HKDFGUARD_TEST_KEY_FILE_ROOTS";
+
+    public override string? Skip
+    {
+        get => base.Skip
+               ?? new NativeIntegrationFactAttribute { NeedsKeyFileDirectory = true }.Skip
+               ?? (Environment.GetEnvironmentVariable(Variable) != "1"
+                   ? $"Set {Variable}=1 where the installed Linux library enforces key file roots."
+                   : TestDirectories.OutsideKeyRootsSkipReason);
+        set => base.Skip = value;
+    }
+}
+
+/// <summary>
 /// <see cref="NativeIntegrationFactAttribute"/>, and the installed library exports the wrapped-key
 /// functions (ADR-0005). Every library this package accepts will; until Windows and macOS release
 /// them, one without them is reported as a skip rather than a failure. A library that can't be

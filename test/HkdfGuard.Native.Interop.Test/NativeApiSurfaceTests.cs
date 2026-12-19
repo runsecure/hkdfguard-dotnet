@@ -61,6 +61,7 @@ public class NativeApiSurfaceTests
     [InlineData(NativeStatus.KeyRotationRequired, -119)]
     [InlineData(NativeStatus.PayloadExpired, -120)]
     [InlineData(NativeStatus.FileUntrusted, -39)]
+    [InlineData(NativeStatus.FileOutsideRoots, -40)]
     [InlineData(NativeStatus.PayloadAuthFailed, -11)]
     [InlineData(NativeStatus.SignedDeliveryRequired, -138)]
     public void TheNewStatuses_AreTheHeadersNumbers(NativeStatus status, int expected)

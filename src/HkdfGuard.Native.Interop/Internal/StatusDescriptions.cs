@@ -48,6 +48,7 @@ internal static class StatusDescriptions
         NativeStatus.FilePlaintextKey => "the key file holds what looks like an UNWRAPPED key (32 raw bytes, optionally followed by one line ending (LF or CRLF), or its hex or base64): treat it as a key exposure",
         NativeStatus.FileMalformed => "the file is not a valid wrapped key; one written by an hkdfguard build before 0.9.4's payload change must be wrapped again",
         NativeStatus.FileUntrusted => "the file's path is not trusted: a file or folder another account could replace",
+        NativeStatus.FileOutsideRoots => "the file is not beneath a folder the native policy allows key files in ([key_files] roots; by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys), so it was not opened; move it there, or list its folder in the policy",
         NativeStatus.WinGroupInvalid => @"an HKLM\Software\Policies\HkdfGuard\KeyUseGroups entry is unresolvable, not a group, not host-local, or over-broad",
         NativeStatus.LinuxGroupInvalid => "a deployer group (deployer_groups in the policy, or hkdfguard-deployers) doesn't exist, is over-broad, or can't be looked up; every key-file read fails until it is fixed",
         NativeStatus.MacAccessControlCreationFailed => "the access policy for a new KEK could not be created",

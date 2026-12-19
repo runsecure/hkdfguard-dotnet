@@ -16,7 +16,11 @@
 #      the cross-service checks - creating each KEK that doesn't exist and pinning what the
 #      library reports: the TPM's storage root key, which 0.9.4 requires before it creates a
 #      key, and each service key's Name;
-#   4. runs "hkdfguard provision" again as the test account to confirm it can use both KEKs.
+#   4. creates /var/lib/hkdfguard/keys/<test user>-tests, owned by the test account, mode 0700:
+#      the tests' key files go there, since the library reads key files only beneath its key
+#      file roots (by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys), and only root may
+#      create a folder in one;
+#   5. runs "hkdfguard provision" again as the test account to confirm it can use both KEKs.
 #
 # A TPM KEK is a random key, kept as /var/lib/hkdfguard/tpm/<service>.tpmkey beside its authValue
 # file <service>.tpmauth; nothing re-derives it. Re-running this script keeps both keys and the
@@ -28,6 +32,9 @@
 #   HKDFGUARD_TEST_SERVICE=com.hkdfguard.integration.test.221 \
 #   HKDFGUARD_TEST_SERVICE_OTHER=com.hkdfguard.integration.test.221.other \
 #   dotnet test test/HkdfGuard.Native.Interop.Test
+#
+# Add HKDFGUARD_TEST_KEY_FILE_ROOTS=1 where the installed library enforces key file roots (status
+# -40), to also test that a key file outside them is refused.
 #
 # Every HkdfGuard port's copy of this script (.NET, Go, Java, Node, Python) writes its policy under
 # its own marker, and each accepts the others', so one host can run every port's native tests.
@@ -54,6 +61,8 @@ readonly TPM_DEVICE="/dev/tpmrm0"
 readonly ETC_DIR="/etc/hkdfguard"
 readonly POLICY="${ETC_DIR}/policy.toml"
 readonly KEY_DIR="/var/lib/hkdfguard/tpm"
+# A default key file root, which the package creates root:root 0755.
+readonly KEY_FILE_ROOT="/var/lib/hkdfguard/keys"
 readonly MINIMUM_VERSION="0.9.4"
 # Written by builds before 0.9.4, which derived TPM keys from it. 0.9.4 never reads it.
 readonly OLD_SECRET="${ETC_DIR}/tpm.derivation-secret"
@@ -145,6 +154,12 @@ retire() {
 
 if [[ ${mode} == remove ]]; then
     for svc in "${SERVICES[@]}"; do retire "${svc}"; done
+    # Holds nothing but the tests' own key files, which are useless once the KEKs are gone.
+    tests_dir="${KEY_FILE_ROOT}/${SUDO_USER-}-tests"
+    if [[ -n ${SUDO_USER-} && -d ${tests_dir} && ! -L ${tests_dir} ]]; then
+        rm -rf --one-file-system -- "${tests_dir}"
+        note "removed ${tests_dir}"
+    fi
     if [[ -e ${POLICY} ]]; then
         rm -f -- "${POLICY}"
         note "removed ${POLICY}"
@@ -307,6 +322,27 @@ provision() {
 
 for svc in "${SERVICES[@]}"; do provision "${svc}"; done
 
+# --- The tests' key file folder ----------------------------------------------------------------
+
+# The package creates the root; an older one didn't. Only root may write in a root, so the test
+# account gets a folder of its own inside it.
+if [[ -L ${KEY_FILE_ROOT} ]]; then
+    die "${KEY_FILE_ROOT} is a symbolic link; the library compares key file roots as written, so fix it by hand"
+fi
+[[ -d ${KEY_FILE_ROOT} ]] || install -d -m 0755 -o root -g root "${KEY_FILE_ROOT}"
+read -r root_owner root_mode < <(stat -c '%U %a' -- "${KEY_FILE_ROOT}")
+[[ ${root_owner} == root ]] && (( (8#${root_mode} & 8#022) == 0 )) \
+    || die "${KEY_FILE_ROOT} is ${root_owner} ${root_mode}; it must be root-owned and writable by root alone, or the library trusts no key file in it"
+
+tests_dir="${KEY_FILE_ROOT}/${TEST_USER}-tests"
+if [[ -L ${tests_dir} ]]; then
+    die "${tests_dir} is a symbolic link; remove it and run this again"
+fi
+install -d -m 0700 -o "${TEST_USER}" -g "$(id -gn -- "${TEST_USER}")" "${tests_dir}"
+chown -- "${TEST_USER}:$(id -gn -- "${TEST_USER}")" "${tests_dir}"
+chmod 0700 -- "${tests_dir}"
+note "the tests' key files go in ${tests_dir} (${TEST_USER}, 0700)"
+
 # --- Confirm -----------------------------------------------------------------------------------
 
 # As the test account, provision only loads each existing key and checks it against its pin.
@@ -323,4 +359,6 @@ Done. Run the native integration tests as ${TEST_USER}:
   HKDFGUARD_TEST_SERVICE=${SERVICE} \\
   HKDFGUARD_TEST_SERVICE_OTHER=${OTHER} \\
   dotnet test test/HkdfGuard.Native.Interop.Test
+
+Add HKDFGUARD_TEST_KEY_FILE_ROOTS=1 if this library enforces key file roots (status -40).
 EOF

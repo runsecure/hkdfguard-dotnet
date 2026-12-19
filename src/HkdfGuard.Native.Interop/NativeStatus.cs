@@ -36,7 +36,7 @@ public enum NativeStatus
     KekInvalid = -19,
     ProcessHardeningFailed = -20,
 
-    // Key file (-32..-39)
+    // Key file (-32..-40)
     FileNotFound = -32,
     FileAccessDenied = -33,
     FileIo = -34,
@@ -45,6 +45,13 @@ public enum NativeStatus
     FilePlaintextKey = -37,
     FileMalformed = -38,
     FileUntrusted = -39,
+
+    /// <summary>
+    /// Linux only: the file's real path, every symlink resolved, is not beneath a folder the
+    /// native policy allows key files in (<c>[key_files] roots</c>; by default
+    /// /etc/hkdfguard/keys and /var/lib/hkdfguard/keys). The library did not open it.
+    /// </summary>
+    FileOutsideRoots = -40,
 
     // Platform refinements
     WinGroupInvalid = -64,

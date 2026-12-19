@@ -123,6 +123,31 @@ public sealed class NativeInteropIntegrationTests : IDisposable
         Assert.Equal(NativeStatus.FilePlaintextKey, status);
     }
 
+    [KeyFileRootsFact]
+    public async Task AKeyFileOutsideTheKeyFileRoots_IsNotOpened()
+    {
+        if (!OperatingSystem.IsLinux())
+            return; // the attribute skips; this satisfies the platform analyzer
+
+        var directory = TestDirectories.CreateDirectoryOutsideKeyRoots("hkdfguard-outside-");
+        try
+        {
+            // A genuine key file, trusted in every other way: only its location is wrong.
+            var path = Path.Combine(directory, "outside.key");
+            await TestDirectories.WriteKeyFileAsync(path, NewPayload());
+
+            var status = HkdfGuardNative.Encrypt(Service, path, AeadAlgorithm.Aes256Gcm, default, "x"u8, new byte[41], out _);
+            Assert.Equal(NativeStatus.FileOutsideRoots, status);
+
+            status = HkdfGuardNative.OpenSecretFile(path, new byte[HkdfGuardNative.SecretWrappedMaxLength], out _);
+            Assert.Equal(NativeStatus.FileOutsideRoots, status);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
     public async Task TooSmallAValueBuffer_ReportsTheSizeToRetryWith()
     {
