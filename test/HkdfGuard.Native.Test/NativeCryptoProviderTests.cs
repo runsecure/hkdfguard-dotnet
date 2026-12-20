@@ -285,6 +285,9 @@ public class NativeCryptoProviderTests
             ReadOnlySpan<byte> value, Span<byte> plaintext, out int written)
             => _inner.DecryptWrapped(service, payload, algorithm, aad, value, plaintext, out written);
         public NativeStatus ReleaseWrappedKey(string service, ReadOnlySpan<byte> payload) => throw new DllNotFoundException("gone");
+        public NativeStatus OpenSecretFile(string path, Span<byte> wrapped, out int written) => _inner.OpenSecretFile(path, wrapped, out written);
+        public NativeStatus UnwrapSecret(string service, string secretName, ReadOnlySpan<byte> wrapped, Span<byte> secret, out int written)
+            => _inner.UnwrapSecret(service, secretName, wrapped, secret, out written);
         public string? Describe(NativeStatus status) => _inner.Describe(status);
     }
 

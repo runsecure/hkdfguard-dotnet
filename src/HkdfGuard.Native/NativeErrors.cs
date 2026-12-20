@@ -26,6 +26,7 @@ internal static class NativeErrors
     {
         var open = phase == Phase.Open;
         var detail = Detail(status, native);
+        var file = key.SecretName is null ? "key file" : "protected-secret file";
 
         // A file status during an operation comes from a reopen: wrapped, so code that catches
         // CryptographicException around Encrypt keeps working.
@@ -35,19 +36,19 @@ internal static class NativeErrors
         switch (status)
         {
             case NativeStatus.FileNotFound:
-                return FileError(new FileNotFoundException($"{key}: the key file was not found. {detail}", key.KeyFilePath));
+                return FileError(new FileNotFoundException($"{key}: the {file} was not found. {detail}", key.KeyFilePath));
             case NativeStatus.FileAccessDenied:
             case NativeStatus.FileUntrusted:
-                return FileError(new UnauthorizedAccessException($"{key}: the key file was refused. {detail}"));
+                return FileError(new UnauthorizedAccessException($"{key}: the {file} was refused. {detail}"));
             case NativeStatus.FileOutsideRoots:
                 return FileError(new UnauthorizedAccessException($"{key}: {OutsideRootsAdvice} {detail}"));
             case NativeStatus.FileTooShort:
             case NativeStatus.FileTooLong:
             case NativeStatus.FilePlaintextKey:
             case NativeStatus.FileMalformed:
-                return FileError(new InvalidDataException($"{key}: the key file is not a valid key file. {detail}"));
+                return FileError(new InvalidDataException($"{key}: the {file} is not a valid {file}. {detail}"));
             case NativeStatus.FileIo:
-                return FileError(new IOException($"{key}: the key file could not be read. {detail}"));
+                return FileError(new IOException($"{key}: the {file} could not be read. {detail}"));
 
             case NativeStatus.SessionSuspended:
                 return new CryptographicException(
@@ -99,6 +100,16 @@ internal static class NativeErrors
         }
     }
 
+    /// <summary>
+    /// NativeSecretSource.Decrypt's column of §11: a file status unwrapped, as when a key file is
+    /// opened, and a failed authentication explained for a secret.
+    /// </summary>
+    internal static Exception MapSecret(NativeStatus status, NativeKeyIdentity secret, INativeAead native)
+        => status == NativeStatus.PayloadAuthFailed
+            ? new CryptographicException(
+                $"{secret}: the secret could not be unwrapped - wrong service or secret name, or the file was altered. {Detail(status, native)}")
+            : Map(status, Phase.Open, secret, native);
+
     private static string Detail(NativeStatus status, INativeAead native)
     {
         string? description;
@@ -116,11 +127,18 @@ internal static class NativeErrors
     }
 }
 
-/// <summary>What every message names: the service, and the key file or "native ephemeral key".</summary>
-internal sealed record NativeKeyIdentity(string ServiceName, string? KeyFilePath, AeadAlgorithm Algorithm)
+/// <summary>
+/// What every message names: the service, and the key file, "native ephemeral key", or the
+/// protected-secret file and its secret's name.
+/// </summary>
+internal sealed record NativeKeyIdentity(string ServiceName, string? KeyFilePath, AeadAlgorithm Algorithm, string? SecretName = null)
 {
+    /// <summary>A protected-secret file (hkdfguard protect): it has no algorithm.</summary>
+    public static NativeKeyIdentity ForSecret(string serviceName, string path, string secretName)
+        => new(serviceName, path, default, secretName);
+
     public override string ToString()
-        => KeyFilePath is null
-            ? $"The native ephemeral key of service '{ServiceName}'"
+        => SecretName is not null ? $"Protected-secret file '{KeyFilePath}' (secret '{SecretName}') of service '{ServiceName}'"
+            : KeyFilePath is null ? $"The native ephemeral key of service '{ServiceName}'"
             : $"Key file '{KeyFilePath}' of service '{ServiceName}'";
 }

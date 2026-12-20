@@ -4,8 +4,8 @@ using HkdfGuard.Native.Interop;
 namespace HkdfGuard.Native;
 
 /// <summary>
-/// The native calls this package makes: <see cref="HkdfGuardNative"/>'s AEAD and wrapped-key
-/// groups. An interface only so the unit tests can stand a fake table in for the library; the one
+/// The native calls this package makes: <see cref="HkdfGuardNative"/>'s AEAD, wrapped-key and
+/// secrets groups. An interface only so the unit tests can stand a fake table in for the library; the one
 /// production implementation, <see cref="NativeAead"/>, forwards each call unchanged.
 /// </summary>
 internal interface INativeAead
@@ -30,6 +30,10 @@ internal interface INativeAead
         ReadOnlySpan<byte> aad, ReadOnlySpan<byte> value, Span<byte> plaintext, out int written);
 
     NativeStatus ReleaseWrappedKey(string service, ReadOnlySpan<byte> payload);
+
+    NativeStatus OpenSecretFile(string path, Span<byte> wrapped, out int written);
+
+    NativeStatus UnwrapSecret(string service, string secretName, ReadOnlySpan<byte> wrapped, Span<byte> secret, out int written);
 
     string? Describe(NativeStatus status);
 }
@@ -67,6 +71,12 @@ internal sealed class NativeAead : INativeAead
 
     public NativeStatus ReleaseWrappedKey(string service, ReadOnlySpan<byte> payload)
         => HkdfGuardNative.ReleaseWrappedKey(service, payload);
+
+    public NativeStatus OpenSecretFile(string path, Span<byte> wrapped, out int written)
+        => HkdfGuardNative.OpenSecretFile(path, wrapped, out written);
+
+    public NativeStatus UnwrapSecret(string service, string secretName, ReadOnlySpan<byte> wrapped, Span<byte> secret, out int written)
+        => HkdfGuardNative.UnwrapSecret(service, secretName, wrapped, secret, out written);
 
     public string? Describe(NativeStatus status) => HkdfGuardNative.Describe(status);
 }

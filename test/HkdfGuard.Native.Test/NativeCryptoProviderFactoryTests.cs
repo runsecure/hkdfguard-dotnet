@@ -235,6 +235,9 @@ public class NativeCryptoProviderFactoryTests
         public NativeStatus DecryptWrapped(string service, ReadOnlySpan<byte> payload, AeadAlgorithm algorithm, ReadOnlySpan<byte> aad,
             ReadOnlySpan<byte> value, Span<byte> plaintext, out int written) => throw new NotSupportedException();
         public NativeStatus ReleaseWrappedKey(string service, ReadOnlySpan<byte> payload) => throw new NotSupportedException();
+        public NativeStatus OpenSecretFile(string path, Span<byte> wrapped, out int written) => throw new NotSupportedException();
+        public NativeStatus UnwrapSecret(string service, string secretName, ReadOnlySpan<byte> wrapped, Span<byte> secret, out int written)
+            => throw new NotSupportedException();
         public string? Describe(NativeStatus status) => null;
     }
 

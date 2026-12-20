@@ -14,6 +14,8 @@ internal enum NativeCallKind
     Decrypt,
     GenerateAndWrapDek,
     ReleaseWrappedKey,
+    OpenSecretFile,
+    UnwrapSecret,
 }
 
 /// <summary>One call into the fake library, with the addresses of the spans it was handed.</summary>
@@ -42,7 +44,16 @@ internal sealed unsafe class FakeNativeAead : INativeAead
     private readonly Lock _gate = new();
     private readonly List<NativeCall> _calls = [];
 
-    public NativeCapabilities Capabilities { get; set; } = NativeCapabilities.Aead | NativeCapabilities.Wrapped;
+    public NativeCapabilities Capabilities { get; set; } = NativeCapabilities.Aead | NativeCapabilities.Wrapped | NativeCapabilities.Secrets;
+
+    private readonly List<(string Path, string Service, string Name, byte[] Secret)> _secretFiles = [];
+
+    /// <summary>A protected-secret file at <paramref name="path"/>, as hkdfguard protect writes one.</summary>
+    public void Protect(string path, string service, string name, byte[] secret)
+    {
+        lock (_gate)
+            _secretFiles.Add((path, service, name, secret));
+    }
 
     /// <summary>Returns a status to fail the call with, without doing it; null lets it run.</summary>
     public Func<NativeCall, NativeStatus?>? Intercept { get; set; }
@@ -131,6 +142,45 @@ internal sealed unsafe class FakeNativeAead : INativeAead
     {
         Record(NativeCallKind.ReleaseWrappedKey, service, null, payload, null, default, default, default, payload);
         return ReleaseStatus;
+    }
+
+    // A secret file's "payload" is its index here: opaque to the source, as a real one is.
+    public NativeStatus OpenSecretFile(string path, Span<byte> wrapped, out int written)
+    {
+        written = 0;
+        var call = Record(NativeCallKind.OpenSecretFile, "", path, null, null, default, default, wrapped, default);
+        if (Intercept?.Invoke(call) is { } status)
+            return status;
+
+        int index;
+        lock (_gate)
+            index = _secretFiles.FindLastIndex(f => f.Path == path);
+        if (index < 0)
+            return NativeStatus.FileNotFound;
+
+        BitConverter.TryWriteBytes(wrapped, index);
+        written = sizeof(int);
+        return NativeStatus.Ok;
+    }
+
+    public NativeStatus UnwrapSecret(string service, string secretName, ReadOnlySpan<byte> wrapped, Span<byte> secret, out int written)
+    {
+        written = 0;
+        var call = Record(NativeCallKind.UnwrapSecret, service, secretName, null, null, default, wrapped, secret, default);
+        if (Intercept?.Invoke(call) is { } status)
+            return status;
+
+        (string Path, string Service, string Name, byte[] Secret) file;
+        lock (_gate)
+            file = _secretFiles[BitConverter.ToInt32(wrapped)];
+        if (file.Service != service || file.Name != secretName)
+            return NativeStatus.PayloadAuthFailed;
+
+        file.Secret.CopyTo(secret);
+        written = file.Secret.Length;
+        if (OverrideWritten is not null)
+            written = OverrideWritten(call, written);
+        return NativeStatus.Ok;
     }
 
     private NativeStatus Seal(NativeCall call, InMemoryCryptoProvider key, ReadOnlySpan<byte> aad,

@@ -63,14 +63,37 @@ internal static class NativeHost
         });
 
     /// <summary>
+    /// Protects <paramref name="secret"/> into a new protected-secret file with
+    /// hkdfguard protect --secret-stdin, as a deployment does, and returns the file's path.
+    /// </summary>
+    public static async Task<string> ProtectAsync(string directory, string secretName, string secret)
+    {
+        var path = Path.Combine(directory, $"{secretName}-{Guid.NewGuid():N}.secret");
+        await RunToolAsync(["protect", "--service-name", Service, "--secret-name", secretName, "--secret-stdin", "--key-file-path", path],
+            async stdin =>
+            {
+                await using var writer = new StreamWriter(stdin, leaveOpen: true);
+                await writer.WriteAsync(secret);
+            });
+        return path;
+    }
+
+    /// <summary>
     /// Runs hkdfguard wrap --dek-stdin into a new key file, with <paramref name="writeDek"/> writing
     /// its standard input - a pipeline's IPipelineDataProtector.WriteDekAsync, for one.
     /// </summary>
     public static async Task<string> WrapAsync(string directory, Func<Stream, Task> writeDek)
     {
+        var path = Path.Combine(directory, $"{Guid.NewGuid():N}.key");
+        await RunToolAsync(["wrap", "--key-file-path", path, "--service-name", Service, "--dek-stdin"], writeDek);
+        return path;
+    }
+
+    // Runs the hkdfguard command with writeInput on its standard input; a non-zero exit fails the test.
+    private static async Task RunToolAsync(string[] arguments, Func<Stream, Task> writeInput)
+    {
         var tool = Tool ?? throw new InvalidOperationException(
             "The hkdfguard command was not found beside the installed native library; it is installed with the library's package.");
-        var path = Path.Combine(directory, $"{Guid.NewGuid():N}.key");
         var start = new ProcessStartInfo(tool)
         {
             UseShellExecute = false,
@@ -78,19 +101,18 @@ internal static class NativeHost
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (var argument in new[] { "wrap", "--key-file-path", path, "--service-name", Service, "--dek-stdin" })
+        foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        await writeDek(process.StandardInput.BaseStream);
+        await writeInput(process.StandardInput.BaseStream);
         process.StandardInput.Close();
 
         using var timeout = new CancellationTokenSource(ToolTimeout);
         await process.WaitForExitAsync(timeout.Token);
-        Assert.True(process.ExitCode == 0, $"hkdfguard wrap exited {process.ExitCode}: {await stdout}{await stderr}");
-        return path;
+        Assert.True(process.ExitCode == 0, $"hkdfguard {arguments[0]} exited {process.ExitCode}: {await stdout}{await stderr}");
     }
 
     /// <summary>
