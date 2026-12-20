@@ -76,9 +76,13 @@ runtimes/
 # Test Logs
 *.log
 
-# BenchmarkDotNet output: only the Markdown report tables (results/*.md) are committed. Its logs,
-# CSV and HTML reports, and anything else it writes stay local.
-BenchmarkDotNet.Artifacts/*
-!BenchmarkDotNet.Artifacts/results/
-BenchmarkDotNet.Artifacts/results/*
-!BenchmarkDotNet.Artifacts/results/*.md
+# BenchmarkDotNet output, wherever a run writes it (the repository root, or a project folder when
+# run from there): only the Markdown report tables (results/*.md) are committed. Its logs, CSV and
+# HTML reports, and anything else it writes stay local.
+**/BenchmarkDotNet.Artifacts/*
+!**/BenchmarkDotNet.Artifacts/results/
+**/BenchmarkDotNet.Artifacts/results/*
+!**/BenchmarkDotNet.Artifacts/results/*.md
+
+# Local caches and scratch output (e.g. a timing harness or a benchmark log). Never committed.
+.cache/

@@ -10,35 +10,35 @@ Intel Core i5-10210U CPU 1.60GHz, 1 CPU, 8 logical and 4 physical cores
 ```
 | Method          | Threads | Algorithm        | Storage         | Mean     | Error     | StdDev    | Allocated |
 |---------------- |-------- |----------------- |---------------- |---------:|----------:|----------:|----------:|
-| **ParallelEncrypt** | **1**       | **Aes256Gcm**        | **KeyFile**         | **5.400 μs** | **0.1038 μs** | **0.1154 μs** |         **-** |
-| ParallelDecrypt | 1       | Aes256Gcm        | KeyFile         | 4.609 μs | 0.0501 μs | 0.0418 μs |         - |
-| **ParallelEncrypt** | **1**       | **Aes256Gcm**        | **NativeEphemeral** | **5.046 μs** | **0.0928 μs** | **0.0823 μs** |         **-** |
-| ParallelDecrypt | 1       | Aes256Gcm        | NativeEphemeral | 4.194 μs | 0.0817 μs | 0.0874 μs |         - |
-| **ParallelEncrypt** | **1**       | **ChaCha20Poly1305** | **KeyFile**         | **7.531 μs** | **0.1396 μs** | **0.1238 μs** |         **-** |
-| ParallelDecrypt | 1       | ChaCha20Poly1305 | KeyFile         | 6.700 μs | 0.1323 μs | 0.1299 μs |         - |
-| **ParallelEncrypt** | **1**       | **ChaCha20Poly1305** | **NativeEphemeral** | **7.075 μs** | **0.0663 μs** | **0.0554 μs** |         **-** |
-| ParallelDecrypt | 1       | ChaCha20Poly1305 | NativeEphemeral | 6.259 μs | 0.0575 μs | 0.0510 μs |         - |
-| **ParallelEncrypt** | **2**       | **Aes256Gcm**        | **KeyFile**         | **3.061 μs** | **0.0504 μs** | **0.0471 μs** |         **-** |
-| ParallelDecrypt | 2       | Aes256Gcm        | KeyFile         | 2.617 μs | 0.0495 μs | 0.0530 μs |         - |
-| **ParallelEncrypt** | **2**       | **Aes256Gcm**        | **NativeEphemeral** | **2.870 μs** | **0.0436 μs** | **0.0364 μs** |         **-** |
-| ParallelDecrypt | 2       | Aes256Gcm        | NativeEphemeral | 2.393 μs | 0.0369 μs | 0.0308 μs |         - |
-| **ParallelEncrypt** | **2**       | **ChaCha20Poly1305** | **KeyFile**         | **4.120 μs** | **0.0806 μs** | **0.0828 μs** |         **-** |
-| ParallelDecrypt | 2       | ChaCha20Poly1305 | KeyFile         | 3.603 μs | 0.0677 μs | 0.0601 μs |         - |
-| **ParallelEncrypt** | **2**       | **ChaCha20Poly1305** | **NativeEphemeral** | **3.907 μs** | **0.0551 μs** | **0.0460 μs** |         **-** |
-| ParallelDecrypt | 2       | ChaCha20Poly1305 | NativeEphemeral | 3.493 μs | 0.0680 μs | 0.0636 μs |         - |
-| **ParallelEncrypt** | **4**       | **Aes256Gcm**        | **KeyFile**         | **2.281 μs** | **0.0260 μs** | **0.0230 μs** |         **-** |
-| ParallelDecrypt | 4       | Aes256Gcm        | KeyFile         | 1.990 μs | 0.0290 μs | 0.0271 μs |         - |
-| **ParallelEncrypt** | **4**       | **Aes256Gcm**        | **NativeEphemeral** | **2.154 μs** | **0.0262 μs** | **0.0232 μs** |         **-** |
-| ParallelDecrypt | 4       | Aes256Gcm        | NativeEphemeral | 1.805 μs | 0.0358 μs | 0.0280 μs |         - |
-| **ParallelEncrypt** | **4**       | **ChaCha20Poly1305** | **KeyFile**         | **2.865 μs** | **0.0457 μs** | **0.0357 μs** |         **-** |
-| ParallelDecrypt | 4       | ChaCha20Poly1305 | KeyFile         | 2.577 μs | 0.0338 μs | 0.0282 μs |         - |
-| **ParallelEncrypt** | **4**       | **ChaCha20Poly1305** | **NativeEphemeral** | **2.763 μs** | **0.0541 μs** | **0.0664 μs** |         **-** |
-| ParallelDecrypt | 4       | ChaCha20Poly1305 | NativeEphemeral | 2.405 μs | 0.0288 μs | 0.0240 μs |         - |
-| **ParallelEncrypt** | **8**       | **Aes256Gcm**        | **KeyFile**         | **1.839 μs** | **0.0256 μs** | **0.0239 μs** |       **1 B** |
-| ParallelDecrypt | 8       | Aes256Gcm        | KeyFile         | 1.607 μs | 0.0157 μs | 0.0140 μs |         - |
-| **ParallelEncrypt** | **8**       | **Aes256Gcm**        | **NativeEphemeral** | **1.713 μs** | **0.0170 μs** | **0.0227 μs** |       **1 B** |
-| ParallelDecrypt | 8       | Aes256Gcm        | NativeEphemeral | 1.506 μs | 0.0233 μs | 0.0218 μs |         - |
-| **ParallelEncrypt** | **8**       | **ChaCha20Poly1305** | **KeyFile**         | **2.322 μs** | **0.0410 μs** | **0.0364 μs** |       **1 B** |
-| ParallelDecrypt | 8       | ChaCha20Poly1305 | KeyFile         | 2.114 μs | 0.0414 μs | 0.0367 μs |         - |
-| **ParallelEncrypt** | **8**       | **ChaCha20Poly1305** | **NativeEphemeral** | **2.211 μs** | **0.0371 μs** | **0.0347 μs** |       **1 B** |
-| ParallelDecrypt | 8       | ChaCha20Poly1305 | NativeEphemeral | 1.976 μs | 0.0391 μs | 0.0608 μs |         - |
+| **ParallelEncrypt** | **1**       | **Aes256Gcm**        | **KeyFile**         | **5.270 μs** | **0.0561 μs** | **0.0469 μs** |         **-** |
+| ParallelDecrypt | 1       | Aes256Gcm        | KeyFile         | 4.546 μs | 0.0319 μs | 0.0283 μs |         - |
+| **ParallelEncrypt** | **1**       | **Aes256Gcm**        | **NativeEphemeral** | **4.821 μs** | **0.0630 μs** | **0.0559 μs** |         **-** |
+| ParallelDecrypt | 1       | Aes256Gcm        | NativeEphemeral | 4.147 μs | 0.0413 μs | 0.0366 μs |         - |
+| **ParallelEncrypt** | **1**       | **ChaCha20Poly1305** | **KeyFile**         | **7.269 μs** | **0.0488 μs** | **0.0381 μs** |         **-** |
+| ParallelDecrypt | 1       | ChaCha20Poly1305 | KeyFile         | 6.716 μs | 0.0867 μs | 0.0769 μs |         - |
+| **ParallelEncrypt** | **1**       | **ChaCha20Poly1305** | **NativeEphemeral** | **7.018 μs** | **0.1030 μs** | **0.0860 μs** |         **-** |
+| ParallelDecrypt | 1       | ChaCha20Poly1305 | NativeEphemeral | 6.371 μs | 0.1140 μs | 0.1841 μs |         - |
+| **ParallelEncrypt** | **2**       | **Aes256Gcm**        | **KeyFile**         | **3.015 μs** | **0.0511 μs** | **0.0427 μs** |         **-** |
+| ParallelDecrypt | 2       | Aes256Gcm        | KeyFile         | 2.568 μs | 0.0454 μs | 0.0666 μs |         - |
+| **ParallelEncrypt** | **2**       | **Aes256Gcm**        | **NativeEphemeral** | **2.893 μs** | **0.0566 μs** | **0.0556 μs** |         **-** |
+| ParallelDecrypt | 2       | Aes256Gcm        | NativeEphemeral | 2.441 μs | 0.0488 μs | 0.0892 μs |         - |
+| **ParallelEncrypt** | **2**       | **ChaCha20Poly1305** | **KeyFile**         | **4.079 μs** | **0.0688 μs** | **0.0610 μs** |         **-** |
+| ParallelDecrypt | 2       | ChaCha20Poly1305 | KeyFile         | 3.633 μs | 0.0707 μs | 0.0814 μs |         - |
+| **ParallelEncrypt** | **2**       | **ChaCha20Poly1305** | **NativeEphemeral** | **3.875 μs** | **0.0754 μs** | **0.0981 μs** |         **-** |
+| ParallelDecrypt | 2       | ChaCha20Poly1305 | NativeEphemeral | 3.432 μs | 0.0663 μs | 0.0680 μs |         - |
+| **ParallelEncrypt** | **4**       | **Aes256Gcm**        | **KeyFile**         | **2.281 μs** | **0.0284 μs** | **0.0252 μs** |         **-** |
+| ParallelDecrypt | 4       | Aes256Gcm        | KeyFile         | 2.005 μs | 0.0242 μs | 0.0226 μs |         - |
+| **ParallelEncrypt** | **4**       | **Aes256Gcm**        | **NativeEphemeral** | **2.109 μs** | **0.0235 μs** | **0.0220 μs** |         **-** |
+| ParallelDecrypt | 4       | Aes256Gcm        | NativeEphemeral | 1.835 μs | 0.0097 μs | 0.0091 μs |         - |
+| **ParallelEncrypt** | **4**       | **ChaCha20Poly1305** | **KeyFile**         | **2.893 μs** | **0.0294 μs** | **0.0275 μs** |         **-** |
+| ParallelDecrypt | 4       | ChaCha20Poly1305 | KeyFile         | 2.585 μs | 0.0246 μs | 0.0230 μs |         - |
+| **ParallelEncrypt** | **4**       | **ChaCha20Poly1305** | **NativeEphemeral** | **2.739 μs** | **0.0352 μs** | **0.0329 μs** |         **-** |
+| ParallelDecrypt | 4       | ChaCha20Poly1305 | NativeEphemeral | 2.382 μs | 0.0268 μs | 0.0238 μs |         - |
+| **ParallelEncrypt** | **8**       | **Aes256Gcm**        | **KeyFile**         | **1.833 μs** | **0.0187 μs** | **0.0165 μs** |       **1 B** |
+| ParallelDecrypt | 8       | Aes256Gcm        | KeyFile         | 1.602 μs | 0.0185 μs | 0.0154 μs |         - |
+| **ParallelEncrypt** | **8**       | **Aes256Gcm**        | **NativeEphemeral** | **1.703 μs** | **0.0180 μs** | **0.0159 μs** |       **1 B** |
+| ParallelDecrypt | 8       | Aes256Gcm        | NativeEphemeral | 1.480 μs | 0.0240 μs | 0.0201 μs |         - |
+| **ParallelEncrypt** | **8**       | **ChaCha20Poly1305** | **KeyFile**         | **2.299 μs** | **0.0268 μs** | **0.0238 μs** |       **1 B** |
+| ParallelDecrypt | 8       | ChaCha20Poly1305 | KeyFile         | 2.055 μs | 0.0216 μs | 0.0191 μs |         - |
+| **ParallelEncrypt** | **8**       | **ChaCha20Poly1305** | **NativeEphemeral** | **2.170 μs** | **0.0314 μs** | **0.0278 μs** |       **1 B** |
+| ParallelDecrypt | 8       | ChaCha20Poly1305 | NativeEphemeral | 1.952 μs | 0.0277 μs | 0.0259 μs |         - |

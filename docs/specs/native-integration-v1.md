@@ -625,10 +625,7 @@ algorithm, which they reach only through the key a version resolves to.
     `int GetValueBufferLength(int plaintextLength)`, for callers that format from a buffer.
   - `Decrypt(ReadOnlySpan<byte> value, …)` takes a value. The parameter is renamed from
     `ciphertext`.
-  - **This is a breaking change for anyone calling a key directly.** Bytes they stored from
-    today's `Encrypt` are raw; to decrypt them now, they pass
-    `Encoding.ASCII.GetBytes(Convert.ToBase64String(raw))`. The release notes MUST say so.
-    Values written through `IDataProtector`, the caches and the pipeline are unaffected.
+  - Values written through `IDataProtector`, the caches and the pipeline are unaffected.
   - `DataEncryptionKey` loses its age deadline (§4). Its only constructor takes the provider.
 - **`KeyTrackingValue.Value`** holds the value. Entries held by `ProtectedCacheBase`,
   `FilePerSecretCache`, `JsonSecretsFileReadOnlyCache` and `RemoteSecretCache` are therefore
@@ -639,9 +636,7 @@ algorithm, which they reach only through the key a version resolves to.
   - `string Format(int keyVersion, ReadOnlySpan<byte> value)` replaces
     `Format(KeyTrackingValue)`. `DefaultFormatProvider` checks the length limit, then widens the
     bytes into the string after `enc::v<n>::`. It doesn't validate the value it is handed:
-    providers produce only canonical values. A custom format provider breaks here as well, and
-    the release notes say how to port one: it now receives and returns the base64 text, not raw
-    bytes.
+    providers produce only canonical values.
   - `Parse` still returns a `KeyTrackingValue`. `DefaultFormatProvider` validates the base64
     segment as today, and adds native §3.4's canonical rule (padding present, unused trailing
     bits zero), so every value the library would call malformed throws `FormatException` here,
@@ -691,9 +686,8 @@ the DEK's age once `hkdfguard rewrap` could rewrite a file without changing its 
 decision 12). The native policy's `[payloads] encrypt_max_age_seconds` and `max_age_seconds`
 replace it, measured from the DEK's authenticated creation time, for key files and native
 ephemeral keys alike. They surface as `KeyRotationRequired` and `PayloadExpired` (§11, §12).
-Managed ephemeral keys have no age limit, as today; rotation bounds them. A host that set
-`KeyFileMaxAgeDays` sets `encrypt_max_age_seconds` in its policy instead, and the release notes
-say so.
+Managed ephemeral keys have no age limit, as today; rotation bounds them. A host that wants an
+age limit sets `encrypt_max_age_seconds` in its policy.
 
 `BuildAsync`, for each key file: `fullPath = Path.GetFullPath(path)`, then
 `OpenKeyFileAsync(ServiceName, fullPath, algorithm)`. `Path.GetFullPath` works on the string
@@ -999,8 +993,7 @@ A file status during an operation comes from a reopen, so it is wrapped. Code th
 - **Renamed with the package.** The activity source `HkdfGuard.CryptoProvider.AesGcm256` becomes
   `HkdfGuard.CryptoProvider.Managed` (`HkdfGuardTelemetry.CryptoProviderManaged`), and its
   activity names move from `CryptoProviderAesGcm256.*` to `CryptoProviderManaged.*`, with an
-  `algorithm` attribute. No alias is kept. The release notes list it with the other breaking
-  changes, so applications that listen by name update it.
+  `algorithm` attribute. No alias is kept.
 - **Early rotation (§8.3)** logs `EphemeralKeyRotationStarted` (new, informational: the version
   that could no longer encrypt and why) when one starts, then the existing `EphemeralKeyRotated`
   or `EphemeralKeyRotationFailed`. The `KeyRingRotateEphemeral` activity gains a `trigger`
@@ -1169,9 +1162,8 @@ Suspension, refresh and idle eviction are the library's, and its own tests cover
 `NativeCryptoProviderBenchmarks` (32 B, 1 KiB, 64 KiB; both algorithms; single-threaded and
 contended; key file and native ephemeral) beside the managed session benchmarks, plus a
 `DataProtector` round trip over each.
-The `DataProtector` round trip is compared against today's release, to confirm the value form
-removes the base64 cost on a host and to record the managed providers' cost, which now includes
-it.
+The `DataProtector` round trip records a host's cost (the native call plus formatting and
+parsing) and the managed providers' cost, which includes the base64 work.
 
 ---
 
@@ -1273,5 +1265,5 @@ integration tests run on the Linux test host at every step that touches native c
 4. **Certificate passwords** (§10): `NativeSecretSource`; `HkdfGuard.SystemdCredentials` and its
    tests deleted.
 5. **Documentation and release** (§15): the remaining removals of §4, the how-tos, and release
-   notes listing every breaking change (the value form, removed builder settings, the telemetry
-   name, key file roots).
+   notes for the 0.9.4 pre-release: what it contains and what a host needs (the native library
+   0.9.4, key files wrapped by it, key file roots).

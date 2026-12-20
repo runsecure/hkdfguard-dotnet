@@ -1288,8 +1288,8 @@ from strong naming, which these assemblies don't use.
 ### Cutting a release
 
 ```bash
-git tag v0.9.2
-git push origin v0.9.2
+git tag v0.9.4
+git push origin v0.9.4
 ```
 
 The tagged commit must be on `main`; a tag anywhere else fails the workflow before anything is

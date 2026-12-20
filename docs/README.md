@@ -18,8 +18,8 @@ file.
 **Filling `${name}` items in a connection string or config file** from protected caches or remote
 secret stores: see [Resolve configuration templates from protected caches](how-to/resolve-configuration-templates.md).
 
-**Upgrading from 0.9.2:** see the [release notes](release-notes.md), which list every breaking
-change.
+**What's in this release:** see the [release notes](release-notes.md) for 0.9.4's contents and
+what a host needs.
 
 **Calling Vault's API** from .NET (logging in, managing engines, policies, PKI): see
 [Call Vault's API with the HashiCorp Vault client](how-to/use-hashicorp-vault-client.md).
@@ -44,7 +44,7 @@ change.
 | Explanation | Key hierarchy: KEK, wrapped DEK, native sessions, algorithms | Planned (see the README's *Key concepts*) |
 | Explanation | Threat model and fail-closed behavior | Planned |
 | Explanation | How the native library is verified before loading | Planned (see the README's *Getting started* section) |
-| Release notes | [Release notes](release-notes.md): every breaking change, and how to upgrade | Draft |
+| Release notes | [Release notes](release-notes.md): what 0.9.4 contains, and what a host needs | Draft |
 
 ## Conventions
 

@@ -15,7 +15,7 @@
        scripts\build-signed.bat pass their own with -p:Version, which overrides this. Keep it at the
        release being prepared: update it alongside the tag. -->
   <PropertyGroup>
-    <Version>0.9.2</Version>
+    <Version>0.9.4</Version>
   </PropertyGroup>
 
   <!-- Supply chain. Every project records its full resolved dependency graph, content hashes
