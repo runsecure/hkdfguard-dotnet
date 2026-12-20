@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
 
@@ -55,17 +56,16 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
 
             // The value is ASCII base64, so widening each byte is the whole conversion. Providers
             // produce only canonical values, so it isn't validated again here.
-            // The value is ciphertext, not secret, so an ordinary buffer is fine past the stack limit.
-            Span<char> text = length <= ArrayUtility.MaxStackChars ? stackalloc char[length] : new char[length];
-            Marker.CopyTo(text);
-            var position = Marker.Length;
-            version[..versionLength].CopyTo(text[position..]);
-            position += versionLength;
-            Delimiter.CopyTo(text[position..]);
-            position += Delimiter.Length;
-            for (var i = 0; i < value.Length; i++)
-                text[position + i] = (char)value[i];
-            return new string(text);
+            return string.Create(length, new FormatState(version[..versionLength], value), static (text, state) =>
+            {
+                Marker.CopyTo(text);
+                var position = Marker.Length;
+                state.Version.CopyTo(text[position..]);
+                position += state.Version.Length;
+                Delimiter.CopyTo(text[position..]);
+                position += Delimiter.Length;
+                Encoding.Latin1.GetChars(state.Value, text[position..]);
+            });
         }
         catch (Exception ex)
         {
@@ -79,25 +79,13 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
 
     public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted)
     {
-        using var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.FormatProviderParse);
-        if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
-            HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.FormatProviderParse,
-                (AttributeNames.EncryptedLength, encrypted.Length));
-
+        using var activity = StartParse(encrypted);
         try
         {
-            if (!TryParseSegments(encrypted, out var version, out var base64))
-                throw new FormatException(
-                    $"Invalid encrypted format. Expected '{EncPrefix}{Delimiter}{VersionPrefix}<version>{Delimiter}<base64>'.");
-
-            if (!AeadValue.IsCanonical(base64))
-                throw new FormatException("Encrypted value is not a canonical value: padded standard base64 of at least 40 characters.");
-
-            // Narrowing each char is the whole conversion: the value stays base64 text.
+            var base64 = ParseValue(encrypted, out var version);
+            // Narrowing each char is the whole conversion: the value stays base64 text, all ASCII.
             var value = new byte[base64.Length];
-            for (var i = 0; i < base64.Length; i++)
-                value[i] = (byte)base64[i];
-
+            Encoding.Latin1.GetBytes(base64, value);
             return new KeyTrackingValue
             {
                 KeyVersion = version,
@@ -109,6 +97,45 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
             ComponentTelemetry.RecordException(activity, ex);
             throw;
         }
+    }
+
+    /// <inheritdoc/>
+    public int Parse(ReadOnlySpan<char> encrypted, Span<byte> value, out int keyVersion)
+    {
+        using var activity = StartParse(encrypted);
+        try
+        {
+            var base64 = ParseValue(encrypted, out keyVersion);
+            if (value.Length < base64.Length)
+                throw new ArgumentException("Value buffer too small.", nameof(value));
+            return Encoding.Latin1.GetBytes(base64, value);
+        }
+        catch (Exception ex)
+        {
+            ComponentTelemetry.RecordException(activity, ex);
+            throw;
+        }
+    }
+
+    private static System.Diagnostics.Activity? StartParse(ReadOnlySpan<char> encrypted)
+    {
+        var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.FormatProviderParse);
+        if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
+            HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.FormatProviderParse,
+                (AttributeNames.EncryptedLength, encrypted.Length));
+        return activity;
+    }
+
+    // The value's text within encrypted, checked canonical.
+    private ReadOnlySpan<char> ParseValue(ReadOnlySpan<char> encrypted, out int version)
+    {
+        if (!TryParseSegments(encrypted, out version, out var base64))
+            throw new FormatException(
+                $"Invalid encrypted format. Expected '{EncPrefix}{Delimiter}{VersionPrefix}<version>{Delimiter}<base64>'.");
+
+        return AeadValue.IsCanonical(base64)
+            ? base64
+            : throw new FormatException("Encrypted value is not a canonical value: padded standard base64 of at least 40 characters.");
     }
 
     /// <inheritdoc/>
@@ -179,5 +206,11 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
 
         base64 = base64Segment;
         return true;
+    }
+
+    private readonly ref struct FormatState(ReadOnlySpan<char> version, ReadOnlySpan<byte> value)
+    {
+        public ReadOnlySpan<char> Version { get; } = version;
+        public ReadOnlySpan<byte> Value { get; } = value;
     }
 }

@@ -88,6 +88,10 @@ public class AeadValueTests
             { "a prefix", "enc:" + three },
             { "too short", Convert.ToBase64String(new byte[27]) },
             { "non-ascii", "é" + three[1..] },
+            // 'Ł' is U+0141: its low byte is 'A', so a narrowing copy would wrongly accept it.
+            { "non-ascii with an alphabet low byte", three[..5] + "Ł" + three[6..] },
+            { "non-ascii in the last two", three[..^1] + "Ł" },
+            { "a bad character deep in a long value", Convert.ToBase64String(new byte[3000]).Insert(2500, "!")[..^4] },
         };
     }
 

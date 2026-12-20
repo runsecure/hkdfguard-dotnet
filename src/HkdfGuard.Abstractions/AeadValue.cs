@@ -49,46 +49,24 @@ public static class AeadValue
     /// Whether <paramref name="value"/> is a canonical value, as the native library accepts one:
     /// at least <see cref="MinLength"/> characters, a multiple of 4, only the standard alphabet with
     /// '=' padding at the end alone, and zero bits after the last encoded byte. Refuses whitespace,
-    /// line endings, the URL-safe alphabet and any prefix. Runs in time that depends only on the length.
+    /// line endings, the URL-safe alphabet and any prefix.
     /// </summary>
+    /// <remarks>
+    /// Not constant-time: the alphabet scan stops at the first character outside it. A value is
+    /// ciphertext, not a secret, so where it fails reveals nothing an attacker didn't send.
+    /// </remarks>
     public static bool IsCanonical(ReadOnlySpan<byte> value)
-    {
-        if (value.Length < MinLength || value.Length % 4 != 0)
-            return false;
-
-        var bad = 0;
-        var body = value.Length - 2;
-        for (var i = 0; i < body; i++)
-            bad |= Sextet(value[i]) >> 8;
-
-        var lastTwo = value[^2..];
-        var p1 = Sextet(lastTwo[0]);
-        var p2 = Sextet(lastTwo[1]);
-        var pad1 = IsPad(lastTwo[0]);
-        var pad2 = IsPad(lastTwo[1]);
-        // "==" ends a value with one byte in its last block, "x=" with two, "xx" with three.
-        bad |= pad1 & ~pad2;                       // "=x": misplaced padding
-        bad |= (p1 >> 8) & ~pad1;                  // a character outside the alphabet
-        bad |= (p2 >> 8) & ~pad2;
-        // Unused trailing bits: with "==", the low four bits of the character before; with "x=",
-        // the low two bits of x.
-        bad |= pad1 & NonZero(Sextet(value[^3]) & 0x0F);
-        bad |= ~pad1 & pad2 & NonZero(p1 & 0x03);
-        return (bad & 1) == 0;
-    }
+        => value.Length >= MinLength
+           && value.Length % 4 == 0
+           && !value[..^2].ContainsAnyExcept(AlphabetBytes)
+           && LastTwoAreCanonical(value[^3], value[^2], value[^1]);
 
     /// <inheritdoc cref="IsCanonical(ReadOnlySpan{byte})"/>
     public static bool IsCanonical(ReadOnlySpan<char> value)
-    {
-        if (value.Length < MinLength || value.Length % 4 != 0)
-            return false;
-
-        // Narrow the text first: a char above 0x7F can't be in the alphabet, so map it to one that isn't.
-        Span<byte> narrowed = value.Length <= ArrayUtility.MaxStackBytes ? stackalloc byte[value.Length] : new byte[value.Length];
-        for (var i = 0; i < value.Length; i++)
-            narrowed[i] = value[i] <= 0x7F ? (byte)value[i] : (byte)' ';
-        return IsCanonical(narrowed);
-    }
+        => value.Length >= MinLength
+           && value.Length % 4 == 0
+           && !value[..^2].ContainsAnyExcept(AlphabetChars)
+           && LastTwoAreCanonical((byte)value[^3], Narrow(value[^2]), Narrow(value[^1]));
 
     /// <summary>
     /// Encodes a sealed message, nonce ‖ ciphertext ‖ tag, into its value.
@@ -130,29 +108,26 @@ public static class AeadValue
             : throw new InvalidOperationException("A canonical value failed to decode."); // unreachable
     }
 
-    // The character's six bits, or 0x100 or more when it isn't in the standard alphabet. '=' maps
-    // outside it too: padding is checked separately. Branch-free on the character's value.
-    private static int Sextet(byte c)
+    private const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    private static readonly SearchValues<byte> AlphabetBytes = SearchValues.Create(System.Text.Encoding.ASCII.GetBytes(Alphabet));
+    private static readonly SearchValues<char> AlphabetChars = SearchValues.Create(Alphabet);
+
+    // A char above 0x7F can't be in the alphabet, so map it to one that isn't.
+    private static byte Narrow(char c) => c <= 0x7F ? (byte)c : (byte)' ';
+
+    // The value's last two characters, given that everything before them, the third from last
+    // included, is in the alphabet. "==" ends a value with one byte in its last block, "x=" with
+    // two, "xx" with three; the bits after the last encoded byte must be zero.
+    private static bool LastTwoAreCanonical(byte third, byte second, byte last)
     {
-        int x = c;
-        var upper = Between(x, 'A', 'Z');
-        var lower = Between(x, 'a', 'z');
-        var digit = Between(x, '0', '9');
-        var plus = Equal(x, '+');
-        var slash = Equal(x, '/');
-        var result = (upper & (x - 'A')) | (lower & (x - 'a' + 26)) | (digit & (x - '0' + 52))
-                     | (plus & 62) | (slash & 63);
-        var valid = upper | lower | digit | plus | slash;
-        return result | (~valid & 0x100);
+        if (last != '=')
+            return Sextet(second) >= 0 && Sextet(last) >= 0;
+        if (second == '=')
+            return (Sextet(third) & 0x0F) == 0;     // "==": the low four bits of the character before
+        var x = Sextet(second);
+        return x >= 0 && (x & 0x03) == 0;           // "x=": the low two bits of x
     }
 
-    private static int IsPad(byte c) => Equal(c, '=') & 1;
-
-    // All ones when lo <= x <= hi, else zero; x, lo, hi are small and non-negative.
-    private static int Between(int x, int lo, int hi) => ((lo - 1 - x) & (x - hi - 1)) >> 31;
-
-    private static int Equal(int x, int y) => ((x ^ y) - 1) >> 31;
-
-    // 1 when x (small, non-negative) is non-zero, else 0.
-    private static int NonZero(int x) => ((x | -x) >> 31) & 1;
+    // The character's six bits, or -1 when it isn't in the standard alphabet ('=' included).
+    private static int Sextet(byte c) => c < 0x80 ? Alphabet.IndexOf((char)c) : -1;
 }

@@ -80,23 +80,37 @@ internal sealed class DataProtector(
 
         try
         {
-            var value = formatProvider.Parse(encrypted);
-            var key = keyRing.Get(value.KeyVersion);
-
-            // An upper bound on the decrypted UTF8 byte count, from the value's length. On the
-            // stack, or pinned when too large: never somewhere the GC can copy it.
-            var maxLength = AeadValue.GetMaxPlaintextLength(value.Value.Length);
-            Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
-                ? stackalloc byte[maxLength]
-                : ArrayUtility.AllocatePinned<byte>(maxLength);
+            // The value is ciphertext, not secret: on the stack when small, else from the pool.
+            // It is never longer than the string it came from.
+            byte[]? rented = null;
+            Span<byte> valueBuffer = encrypted.Length <= ArrayUtility.MaxStackBytes
+                ? stackalloc byte[encrypted.Length]
+                : (rented = ArrayPool<byte>.Shared.Rent(encrypted.Length));
             try
             {
-                var bytesWritten = key.Decrypt(value.Value, _aad, plaintextBytes);
-                return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                var value = valueBuffer[..formatProvider.Parse(encrypted, valueBuffer, out var version)];
+                var key = keyRing.Get(version);
+
+                // An upper bound on the decrypted UTF8 byte count, from the value's length. On the
+                // stack, or pinned when too large: never somewhere the GC can copy it.
+                var maxLength = AeadValue.GetMaxPlaintextLength(value.Length);
+                Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+                    ? stackalloc byte[maxLength]
+                    : ArrayUtility.AllocatePinned<byte>(maxLength);
+                try
+                {
+                    var bytesWritten = key.Decrypt(value, _aad, plaintextBytes);
+                    return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                }
+                finally
+                {
+                    ArrayUtility.ZeroMemory(plaintextBytes);
+                }
             }
             finally
             {
-                ArrayUtility.ZeroMemory(plaintextBytes);
+                if (rented is not null)
+                    ArrayPool<byte>.Shared.Return(rented);
             }
         }
         catch (Exception ex)

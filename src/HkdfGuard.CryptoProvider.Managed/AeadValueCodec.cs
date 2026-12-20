@@ -51,16 +51,15 @@ internal static class AeadValueCodec
     internal static bool TryOpen(AeadCryptoSession session, ReadOnlySpan<byte> value, ReadOnlySpan<byte> aad, Span<byte> result, out int written)
     {
         written = 0;
-        if (!AeadValue.IsCanonical(value))
-            throw new ArgumentException("Value malformed.", nameof(value));
-
         var sealedCapacity = value.Length / 4 * 3;
         Span<byte> sealedMessage = sealedCapacity <= ArrayUtility.MaxStackBytes
             ? stackalloc byte[sealedCapacity]
             : ArrayUtility.AllocatePinned<byte>(sealedCapacity);
         try
         {
-            AeadValue.TryDecode(value, sealedMessage, out var sealedLength);
+            // TryDecode checks the value is canonical before writing anything; no separate pass.
+            if (!AeadValue.TryDecode(value, sealedMessage, out var sealedLength))
+                throw new ArgumentException("Value malformed.", nameof(value));
             return session.TryDecrypt(sealedMessage[..sealedLength], aad, result, out written);
         }
         finally

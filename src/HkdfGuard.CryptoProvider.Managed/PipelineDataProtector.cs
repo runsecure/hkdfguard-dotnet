@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
@@ -221,25 +222,39 @@ public sealed class PipelineDataProtector : IPipelineDataProtector
         {
             var session = Session;
             var aad = ProtectedConfigurationPurpose.AadFor(secretIdentifier);
-            var value = _formatProvider.Parse(encrypted);
-            if (value.KeyVersion != _keyVersion)
-                throw new KeyNotFoundException($"No key is registered for version {value.KeyVersion}.");
-
-            // An upper bound on the plaintext, from the value's length. On the stack, or pinned when
-            // too large: never somewhere the GC can copy it.
-            var maxLength = AeadValue.GetMaxPlaintextLength(value.Value.Length);
-            Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
-                ? stackalloc byte[maxLength]
-                : ArrayUtility.AllocatePinned<byte>(maxLength);
+            // The value is ciphertext, not secret: on the stack when small, else from the pool.
+            // It is never longer than the string it came from.
+            byte[]? rented = null;
+            Span<byte> valueBuffer = encrypted.Length <= ArrayUtility.MaxStackBytes
+                ? stackalloc byte[encrypted.Length]
+                : (rented = ArrayPool<byte>.Shared.Rent(encrypted.Length));
             try
             {
-                if (!AeadValueCodec.TryOpen(session, value.Value, aad, plaintextBytes, out var bytesWritten))
-                    throw new ObjectDisposedException(GetType().FullName);
-                return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                var value = valueBuffer[.._formatProvider.Parse(encrypted, valueBuffer, out var version)];
+                if (version != _keyVersion)
+                    throw new KeyNotFoundException($"No key is registered for version {version}.");
+
+                // An upper bound on the plaintext, from the value's length. On the stack, or pinned
+                // when too large: never somewhere the GC can copy it.
+                var maxLength = AeadValue.GetMaxPlaintextLength(value.Length);
+                Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+                    ? stackalloc byte[maxLength]
+                    : ArrayUtility.AllocatePinned<byte>(maxLength);
+                try
+                {
+                    if (!AeadValueCodec.TryOpen(session, value, aad, plaintextBytes, out var bytesWritten))
+                        throw new ObjectDisposedException(GetType().FullName);
+                    return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                }
+                finally
+                {
+                    ArrayUtility.ZeroMemory(plaintextBytes);
+                }
             }
             finally
             {
-                ArrayUtility.ZeroMemory(plaintextBytes);
+                if (rented is not null)
+                    ArrayPool<byte>.Shared.Return(rented);
             }
         }
         catch (Exception ex)

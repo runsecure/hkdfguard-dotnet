@@ -51,6 +51,39 @@ public class DefaultFormatProviderTests
         var parsed = _provider.Parse(formatted.AsSpan());
         Assert.Equal(7, parsed.KeyVersion);
         Assert.Equal(value, parsed.Value);
+
+        var buffer = new byte[formatted.Length];
+        var length = _provider.Parse(formatted, buffer, out var version);
+        Assert.Equal(7, version);
+        Assert.Equal(value, buffer[..length]);
+    }
+
+    [Fact]
+    public void ParseIntoABuffer_RefusesOneTooSmall_AndWhatParseRefuses()
+    {
+        var value = CanonicalValue();
+        var formatted = _provider.Format(1, value);
+
+        Assert.Throws<ArgumentException>(() => _provider.Parse(formatted, new byte[value.Length - 1], out _));
+        Assert.Equal(value.Length, _provider.Parse(formatted, new byte[value.Length], out _));
+        Assert.Throws<FormatException>(() => _provider.Parse("enc::v1::" + Canonical()[..^1] + "-", new byte[100], out _));
+        Assert.Throws<FormatException>(() => _provider.Parse("enc::1::" + Canonical(), new byte[100], out _));
+    }
+
+    [Fact]
+    public void ParseIntoABuffer_ByDefault_CopiesWhatParseReturns()
+    {
+        IEncryptedFormatProvider recording = new RecordingFormatProvider();
+        var value = CanonicalValue();
+        var formatted = recording.Format(4, value);
+
+        var buffer = new byte[formatted.Length];
+        var length = recording.Parse(formatted, buffer, out var version);
+
+        Assert.True(((RecordingFormatProvider)recording).ParseCalled);
+        Assert.Equal(4, version);
+        Assert.Equal(value, buffer[..length]);
+        Assert.Throws<ArgumentException>(() => recording.Parse(formatted, new byte[value.Length - 1], out _));
     }
 
     [Fact]
@@ -113,6 +146,7 @@ public class DefaultFormatProviderTests
         var encrypted = "enc::v1::" + System.Text.RegularExpressions.Regex.Unescape(value);
 
         var parse = Assert.Throws<FormatException>(() => _provider.Parse(encrypted));
+        Assert.Throws<FormatException>(() => _provider.Parse(encrypted, new byte[encrypted.Length], out _));
         Assert.Throws<FormatException>(() => _provider.GetMaxDecryptedLength(encrypted));
         Assert.False(string.IsNullOrEmpty(why));
         Assert.DoesNotContain(value, parse.Message); // the message never echoes the value
