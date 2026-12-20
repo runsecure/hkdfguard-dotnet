@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Native.Interop.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.Native.Test" />
   </ItemGroup>
 
   <ItemGroup>

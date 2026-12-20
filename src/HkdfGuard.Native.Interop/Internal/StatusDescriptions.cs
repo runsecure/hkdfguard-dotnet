@@ -43,7 +43,7 @@ internal static class StatusDescriptions
         NativeStatus.FileNotFound => "the file, or a folder in its path, does not exist",
         NativeStatus.FileAccessDenied => "this account may not read the file",
         NativeStatus.FileIo => "the file is not a regular file, is in use by a writer, or could not be read",
-        NativeStatus.FileTooShort => "the file is shorter than a wrapped key",
+        NativeStatus.FileTooShort => "the file is shorter than a wrapped key; one written by an hkdfguard build before 0.9.4's payload change (8 bytes shorter) must be wrapped again",
         NativeStatus.FileTooLong => "the file is longer than a wrapped key",
         NativeStatus.FilePlaintextKey => "the key file holds what looks like an UNWRAPPED key (32 raw bytes, optionally followed by one line ending (LF or CRLF), or its hex or base64): treat it as a key exposure",
         NativeStatus.FileMalformed => "the file is not a valid wrapped key; one written by an hkdfguard build before 0.9.4's payload change must be wrapped again",

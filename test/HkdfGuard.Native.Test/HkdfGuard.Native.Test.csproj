@@ -17,4 +17,17 @@
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
   </ItemGroup>
 
+  <!-- The native integration tests share HkdfGuard.Native.Interop.Test's gates and key file folders. -->
+  <ItemGroup>
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\ConditionalFacts.cs" Link="TestHelpers\Interop\ConditionalFacts.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\MacOsTestEnvironment.cs" Link="TestHelpers\Interop\MacOsTestEnvironment.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\TestDirectories.cs" Link="TestHelpers\Interop\TestDirectories.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\WindowsKekProbe.cs" Link="TestHelpers\Interop\WindowsKekProbe.cs" />
+  </ItemGroup>
+
+  <!-- The shared AEAD vectors: HkdfGuard.CryptoProvider.Managed.Test's copy, never edited. -->
+  <ItemGroup>
+    <None Include="..\HkdfGuard.CryptoProvider.Managed.Test\Vectors\*.json" Link="Vectors\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

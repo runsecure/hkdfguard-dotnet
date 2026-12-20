@@ -276,9 +276,11 @@ ADR-0005 (`Wrapped`) is accepted, and Linux 0.9.4 implements it: the 0.9.4-1 pac
 same release changes the wrapped-payload format in place (ADR-0005 decision 11): every payload
 now records when its DEK was created, so payloads grow by 8 bytes (`HKDFGUARD_WRAPPED_MAX_LEN`
 284, `HKDFGUARD_SECRET_WRAPPED_MAX_LEN` 510), and key files and protected-secret files written by earlier
-builds fail with `FileMalformed` or `PayloadMalformed` and must be wrapped again. Linux
+builds must be wrapped again. Such a file is 8 bytes shorter than its header now declares, so
+the reference build refuses it with `FileTooShort` before parsing it (an old payload held in
+memory fails with `PayloadMalformed`). Linux
 development builds made before that change also report 0.9.4 but lack `Wrapped`; the export
-probe tells them apart, and none of them was released. The messages for
+probe tells them apart, and none of them was released. The messages for `FileTooShort`,
 `FileMalformed` and `PayloadMalformed` add: "a file written by an hkdfguard build before 0.9.4's
 payload change must be wrapped again".
 
