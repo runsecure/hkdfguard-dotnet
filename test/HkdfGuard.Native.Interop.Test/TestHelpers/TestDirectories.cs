@@ -5,7 +5,7 @@ using HkdfGuard.Native.Interop.Internal;
 namespace HkdfGuard.Native.Interop.Test.TestHelpers;
 
 /// <summary>
-/// Folders for key files the native library reads (through hkdfguard_open_file) or hkdfguard
+/// Folders for key files and protected-secret files the native library reads or hkdfguard
 /// writes. Each platform's library refuses some locations a plain temporary folder can be in:
 /// <list type="bullet">
 /// <item>Windows refuses an 8.3 short name anywhere in a path, and can hand out %TEMP% in short form

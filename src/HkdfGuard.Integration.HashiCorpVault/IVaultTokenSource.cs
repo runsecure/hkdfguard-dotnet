@@ -4,7 +4,7 @@ namespace HkdfGuard.Integration.HashiCorpVault;
 
 /// <summary>
 /// Supplies a Vault token in plaintext, for code that runs before there is a key ring to protect it
-/// with - HashiCorpVaultTransitKeyWrapper, whose key ring depends on it. Getting that token - logging
+/// with - HashiCorpVaultSecretPipelineWriter, in a pipeline that has no key ring. Getting that token - logging
 /// in with AppRole, Kubernetes or a certificate, renewing it, replacing it before it expires - is the
 /// source's job, so any auth method can sit behind it. <see cref="StaticVaultTokenSource"/> is a token
 /// you already hold.
@@ -18,7 +18,7 @@ public interface IVaultTokenSource
 {
     /// <summary>
     /// Copies the token to make the next request with into destination. Asked for once per
-    /// operation, not per retry (the transit key wrapper asks once per wrap, unwrap or generate). A
+    /// operation, not per retry (the pipeline writer asks once per secret it reads). A
     /// token that is empty or isn't printable ASCII without spaces fails the operation.
     /// </summary>
     /// <param name="destination">Where to write the token: <see cref="VaultHttp.MaxTokenLength"/> characters.</param>

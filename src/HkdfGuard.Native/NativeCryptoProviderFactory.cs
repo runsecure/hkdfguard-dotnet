@@ -150,7 +150,7 @@ public sealed class NativeCryptoProviderFactory(ILogger<NativeCryptoProvider>? l
     private void RequireCapability(NativeCapabilities capability, string what)
     {
         if ((_native.Capabilities & capability) != capability)
-            throw new PlatformNotSupportedException($"The installed native HkdfGuard library does not support {what}.");
+            throw new PlatformNotSupportedException($"The installed native HkdfGuard library does not support {what}: it is older than 0.9.4, or broken. Install hkdfguard 0.9.4 or later.");
     }
 
     private static void ThrowIfUnknown(AeadAlgorithm algorithm)

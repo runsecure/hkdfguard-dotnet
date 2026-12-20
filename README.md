@@ -1,93 +1,86 @@
 # HkdfGuard
 
-A C# library for protecting data-at-rest encryption keys using native, platform-backed key
-management (TPM2 on Linux, Secure Enclave on macOS, the Platform Crypto Provider/TPM on Windows -
-see `HkdfGuard.KeyWrapping.V1`) combined with AES-GCM for the actual data encryption. Application
-code works against a `KeyRing` to encrypt/decrypt strings and binary data, with key-version
-tracking and purpose-scoped Additional Authenticated Data (AAD).
+A set of .NET libraries for encrypting data at rest, and secrets held in memory, under keys a
+native, platform-backed library protects: TPM2 on Linux, Secure Enclave on macOS, the Platform
+Crypto Provider (TPM) on Windows - see `HkdfGuard.Native`. Application code works against a
+`KeyRing` to encrypt and decrypt strings and binary data, with versioned keys, AES-256-GCM or
+ChaCha20-Poly1305, and purpose-scoped Additional Authenticated Data (AAD).
 
 ## Key concepts
 
-- **The KEK never enters this process, and a revealed DEK lives only in pinned memory.**
-  Wrapping/unwrapping a data encryption key (DEK) is delegated entirely to the native KMS library
-  for the current OS (`NativeHkdfKeyWrapperV1`) - the KEK never leaves that native library. This
-  library sees the wrapped payload and the revealed DEK. It holds the DEK in pinned memory for as
-  long as that key is in use, and zeroes it when the ring is disposed, when the key fails closed
-  because the KEK became unavailable, or, for an ephemeral key, when its retention ends; it never
-  writes a plaintext DEK to disk.
-- **Identified by service name, not a shared master key.** A key is identified to the native KMS
-  library by a service name - not by any secret this library holds itself. `KeyRingBuilder` carries this,
-  along with a key refresh/rotation policy, fluently.
-- **One `IKeyWrapper` per KEK, not per wrapped payload.** `IKeyWrapper.UnwrapAsync` takes the
-  wrapped payload as an explicit argument, so a single wrapper instance (bound only to a KEK - e.g. a
-  `NativeHkdfKeyWrapperV1` for one service name) can reveal any number of different wrapped DEKs
-  sharing that KEK, one per registered key file. Its methods (`WrapAsync`/`UnwrapAsync`/
-  `GenerateAndWrapAsync`) are asynchronous so network-backed KEKs can be awaited; the native
-  wrapper completes synchronously.
-- **Cached, proactively-refreshed cipher sessions via `ICryptoProvider`.** A revealed DEK is
-  bound into an internal cipher session once, not re-revealed on every Encrypt/Decrypt - the
-  configured interval (`KeyRefreshInterval`, 1-300 seconds) sets how often that session is rebuilt
-  from a fresh reveal.
-  `ICryptoProvider` owns that refresh itself, and does it ahead of time: a background timer,
-  ticking every `expirySeconds`, reveals and builds the next session, then swaps it in and
-  disposes the outgoing one (zeroing its key) - so an Encrypt/Decrypt call never pays the unwrap
-  cost itself; only the provider's constructor does, once, for the first session. Be precise
-  about what a refresh is: it re-reveals the *same* DEK, so it is a periodic re-check that the
-  KEK is still accessible (a revoked TPM/KMS grant is noticed within one interval), not a bound
-  on how long the DEK value exists in memory. What happens when that check fails is the
-  **refresh-failure policy**. A `KeyRing` fails closed by default: after
-  `KeyRingBuilder.DefaultMaxRefreshFailures` (3) consecutive failed refreshes the provider
-  disposes its sessions - zeroing every revealed copy of the DEK - raises an
-  `hkdfguard.key_access_suspended` event, and every Encrypt/Decrypt throws
-  `CryptographicException` until a later refresh succeeds, at which point service resumes with no
-  restart. So revoking the KEK stops a running process within about `3 × KeyRefreshInterval`.
-  `WithMaxRefreshFailures(n)` (or `HkdfGuardOptions.MaxRefreshFailures`) changes `n`, from 1 to
-  100 (`RefreshFailurePolicy.MaxAllowedRefreshFailures`); pick it so that `n × KeyRefreshInterval`
-  is longer than any KEK outage you'd rather ride out. 100 at the longest interval is about 8 h 20
-  min; a larger limit would quietly fail open, so failing open has to be asked for explicitly.
-  `WithFailOpenOnRefreshFailure()` (or `HkdfGuardOptions.FailOpenOnRefreshFailure`) opts out: the
-  last good session then stays in use indefinitely, and revoking the KEK never stops the process.
-  Either way, give the factory a logger - `new AesGcmCryptoProviderFactory(logger)` - and every
-  failed refresh is logged as an error, a suspension as critical, and a resumption as
-  information; under fail-open that error is the only sign the KEK is gone. (Providers created
-  directly through `ICryptoProviderFactory` or `AesGcmCryptoProvider.CreateAsync` fail closed by
-  default too, after `RefreshFailurePolicy.DefaultMaxRefreshFailures`; passing a null
-  `maxRefreshFailures` explicitly opts them into fail-open.) The concrete
-  session type itself (e.g. `AesGcmCryptoSession`) is an internal implementation detail - callers
-  only ever see it through the public `ICryptoProvider` they were given (e.g.
-  `AesGcmCryptoProvider`), which exposes Encrypt/Decrypt directly. `ICryptoProviderFactory` is the
-  single seam `KeyRingBuilder` mints providers through, for each of the two ways a DEK is
-  revealed: `CreateAsync` (wrapped-on-disk) and `CreateEphemeralAsync` (generated fresh via
-  `IKeyWrapper.GenerateAndWrapAsync`). Both are asynchronous, because creating a provider reveals
-  its first key through the key wrapper, which for a network-backed KEK is a remote call.
-- **Versioned, rotatable keys via `KeyRing`.** A `KeyRing` tracks any number of independently
-  wrapped keys by an integer version. The highest version added automatically becomes the ring's
-  `CurrentVersion` - no separate "mark as current" step, so it can never drift out of sync with
-  what's actually registered.
-- **Two kinds of key, two lifetimes.** The intended operating model:
-  - *Deployment keys* (key files) exist so the application can **decrypt** what its pipeline
-    wrote. Each deployment gets a fresh random DEK: the pipeline generates it
-    (`PipelineDataProtector`), protects that deployment's configuration with it, and hands it
-    to the native wrapper to produce the key file. Nothing is carried forward from a previous
-    deployment, so keys are never rotated in place and old versions never need to stay registered.
-    How often keys rotate is therefore set by how often you deploy, and the library has no
-    rotation setting of its own - only a maximum age (`WithKeyFileMaxAgeDays`, 365 days by
-    default) past which a key file stops encrypting.
-  - *Runtime keys* (`WithEphemeralKey`, registered at a higher version so they become
-    `CurrentVersion`) are what the running process **encrypts** with - caches and other
-    in-process protected values. A runtime key is generated at startup and is gone at the next
-    restart, deliberately, and so is everything encrypted under it. **Never persist runtime
-    ciphertext** - in a database, a file, a distributed cache, or anywhere else that outlives the
-    process: after a restart nothing can decrypt it.
+- **On a host, the DEK never enters this process.** A data encryption key (DEK) lives in a key
+  file, wrapped under a key encryption key (KEK) that the native HkdfGuard library holds for a
+  service. The library opens the key file, reveals the DEK into its own protected memory, and does
+  every encrypt and decrypt there (`NativeCryptoProvider`). .NET hands it the key file's path, the
+  plaintext and the value, never sees the DEK, and never opens a key file itself. A DEK is in
+  managed memory in only two places: a deployment pipeline, which generates it
+  (`PipelineDataProtector`), and a managed ephemeral key (below).
+- **Identified by service name, not a shared master key.** A KEK is identified to the native
+  library by a service name - not by any secret this library holds itself. `KeyRingBuilder`
+  carries it (`WithServiceName`), and it is required whenever the ring has a key file or a native
+  ephemeral key.
+- **The native library runs each key's session, under the machine's policy.** A key file's DEK
+  stays in a native session between calls. A background thread re-reads the key file and reveals
+  the DEK again every `refresh_seconds` (60 by default), so a revoked KEK, a removed key file or a
+  tightened policy stops a running process within a few intervals: after `max_refresh_failures`
+  (3) failed refreshes in a row the library wipes the key, and every `Encrypt` and `Decrypt` throws
+  `CryptographicException` ("Key access is suspended") until a refresh succeeds, with no restart.
+  An idle session is wiped after `idle_seconds` (900) and reopened by the next call. These
+  settings, and fail-open, are in the native policy's `[session]` table, owned by an administrator;
+  application code can't change or weaken them. The library writes an audit event for each
+  suspension, resumption and failed refresh.
+  `BuildAsync` opens every key file's session with a throwaway encrypt, so a missing, untrusted or
+  unusable key file fails at startup, not at the first `Encrypt`.
+- **One DEK, one algorithm.** Each key is AES-256-GCM (the default) or ChaCha20-Poly1305, fixed
+  when the ring is built: `WithAlgorithm` sets the ring's default, and `WithKeyFile` and
+  `WithEphemeralKey` can override it per key. Values are `enc::v{version}::{base64}` either way,
+  and nothing in a value says which algorithm made it: the key version decides. A key file records
+  no algorithm either, so **every consumer of a key file configures the algorithm that came with
+  it** (the pipeline delivers the two together - see
+  [Deliver a DEK](docs/how-to/deliver-a-dek.md)). A key configured with the wrong algorithm never
+  yields wrong plaintext: every value fails with an `AuthenticationTagMismatchException` that names
+  the key version and the algorithm configured. ChaCha20-Poly1305 is keyed by a key derived from
+  the DEK exactly as the native library derives it, so a value the pipeline writes decrypts on the
+  host, and in every port.
+- **Versioned, rotatable keys via `KeyRing`.** A `KeyRing` tracks any number of keys by an integer
+  version. The highest version added automatically becomes the ring's `CurrentVersion` - no
+  separate "mark as current" step, so it can never drift out of sync with what's actually
+  registered.
+- **Three kinds of key, two lifetimes.** The intended operating model:
+  - *Key files* exist so the application can **decrypt** what its pipeline wrote. Each deployment
+    gets a fresh random DEK: the pipeline generates it (`PipelineDataProtector`), protects that
+    deployment's configuration with it, and delivers it to the host, where `hkdfguard wrap` turns
+    it into a key file. Nothing is carried forward from a previous deployment, so keys are never
+    rotated in place and old versions never need to stay registered. How often keys rotate is
+    therefore set by how often you deploy. The library has no rotation setting for key files; how
+    old a DEK may get is the native policy's `[payloads]` limits (see [Key rotation](#key-rotation)).
+  - *Ephemeral keys* (`WithEphemeralKey`, registered at a higher version so they become
+    `CurrentVersion`) are what the running process **encrypts** with - caches and other in-process
+    protected values. One is generated at startup and is gone at the next restart, deliberately,
+    and so is everything encrypted under it. **Never persist runtime ciphertext** - in a database, a
+    file, a distributed cache, or anywhere else that outlives the process: after a restart nothing
+    can decrypt it. An ephemeral key is one of two kinds, chosen for the whole ring with
+    `WithEphemeralKeyStorage`:
+    - *Managed* (`EphemeralKeyStorage.Managed`, the default): a random DEK in pinned managed memory,
+      with no KEK. It works where no native library is installed (`ManagedCryptoProviderFactory`).
+      Unlike a key file's DEK, it is protected only by the process's memory.
+    - *Native* (`EphemeralKeyStorage.Native`): the native library generates the DEK, wraps it under
+      the service's KEK, and runs a session for it exactly as for a key file. The ring holds only
+      the wrapped payload, in memory, and the DEK never reaches managed memory. Disposing the key
+      (when retention retires it, or the ring is disposed) wipes its native session at once. A copy
+      of the payload, from a memory dump say, still opens for as long as the KEK exists; a service
+      whose keys must not outlive the process at all should use a KEK from the native library's
+      ephemeral provider.
 
-  What bounds any key's life is AES-GCM itself: with random 96-bit nonces, NIST SP 800-38D caps
-  one key at 2^32 encryptions, past which a repeated nonce - which breaks both confidentiality and
-  integrity for everything under that key - is no longer negligible. Decryption never consumes any
-  of this, and a pipeline's few hundred writes are nothing against it. What consumes it is
-  runtime encryption, and the budget belongs to the key, not the application: with a runtime key
-  as `CurrentVersion`, every process has its own key, so the budget is per process per lifetime.
-  (Only if many instances shared one file-backed key as their current version would their
-  encryption rates add up against a single budget.) Per key:
+  What bounds any key's life is the cipher itself: with random 96-bit nonces, NIST SP 800-38D caps
+  one AES-GCM key at 2^32 encryptions, past which a repeated nonce - which breaks both
+  confidentiality and integrity for everything under that key - is no longer negligible, and the
+  same nonce rule applies to ChaCha20-Poly1305. Decryption never consumes any of this, and a
+  pipeline's few hundred writes are nothing against it. What consumes it is runtime encryption,
+  and the budget belongs to the key, not the application: with an ephemeral key as
+  `CurrentVersion`, every process has its own key, so the budget is per process per lifetime.
+  (Only if many instances shared one key file as their current version would their encryption
+  rates add up against a single budget.) Per key:
 
   | Key lifetime (e.g. one process's uptime) | Sustained encrypt rate under that key that reaches 2^32 |
   |---|---|
@@ -95,21 +88,21 @@ tracking and purpose-scoped Additional Authenticated Data (AAD).
   | 90 days | ~550 / s |
   | 1 year | ~135 / s |
 
-  `AesGcmCryptoProvider` counts its own encryptions (`EncryptionCount`), raises an
-  `hkdfguard.encryption_budget_warning` event on the encrypt span that crosses 2^28, and refuses to
-  encrypt - decryption keeps working - past 2^31 (`MaxEncryptionsPerKey`: half the NIST limit,
-  because a per-process counter cannot see the other instances sharing the key). A background
-  refresh re-reveals the same key, so it does not reset the count. Without an `ActivityListener`
-  the only signal is the exception at the limit.
+  Every key counts its own encryptions and refuses to encrypt - decryption keeps working - past
+  2^31 (half the NIST limit, because a per-process counter cannot see the other instances sharing
+  a key), with `EncryptionLimitReachedException`. A managed key counts in `EncryptionBudget`, and
+  raises an `hkdfguard.encryption_budget_warning` event on the encrypt span that crosses 2^28. A
+  native key is counted by the library, which writes audit event 1011 at 2^28.
 
   **The count is kept per process, by design.** It is exact for an ephemeral key, which only one
-  process ever holds. Key files carry what the deployment pipeline encrypted and are meant to be
-  decrypted at runtime; every process that loads one, and every restart, starts a fresh count for
-  it. **For encrypt operations, add an ephemeral key** (`WithEphemeralKey(2)` beside
+  process ever holds, and when the current ephemeral key reaches its limit the ring rotates early
+  (see [Key rotation](#key-rotation)). Key files carry what the deployment pipeline encrypted and
+  are meant to be decrypted at runtime; every process that loads one starts a fresh count for it.
+  **For encrypt operations, add an ephemeral key** (`WithEphemeralKey(2)` beside
   `WithKeyFile(1, ...)`) so new values are encrypted under it. If an application does encrypt
   values that must outlive the process under a key file, bound that key's use by deploying a new
-  key file at a higher version regularly. `WithKeyFileMaxAgeDays` (365 days by default) enforces
-  this: a current key file stops encrypting at that age, and decryption under it never stops.
+  key file at a higher version regularly, and set the native policy's `encrypt_max_age_seconds` to
+  enforce it.
 - **Purpose-scoped protectors.** `IDataProtector` binds a `name` (purpose) to every operation as
   AAD, so a value protected for one purpose can never be decrypted under another - even using the
   same underlying key.
@@ -118,53 +111,60 @@ tracking and purpose-scoped Additional Authenticated Data (AAD).
   optimizes away) and never returned as strings except for the final, already-encrypted,
   Base64-formatted output. Every buffer the library itself fills with a secret is one the GC
   never moves, so zeroing it erases the only managed copy:
-  - Key material that outlives a call (each revealed DEK, the pipeline key and its base64 form)
-    is allocated on the Pinned Object Heap (`ArrayUtility.AllocatePinned`).
+  - Key material that outlives a call (a managed ephemeral key's DEK, the pipeline's DEK and its
+    base64 form, a native ephemeral key's payload) is allocated on the Pinned Object Heap
+    (`ArrayUtility.AllocatePinned`).
   - Plaintext scratch buffers go on the stack up to `ArrayUtility.MaxStackBytes` (4 KiB, enough
     for any value `DefaultFormatProvider` accepts by default), and on the pinned heap beyond that.
 
   This is still a reduction of exposure, not a guarantee. Pinned memory can be paged to disk or
-  captured in a crash dump. `AesGcm` keeps its own copy of the key in native crypto state, released
-  when its session is disposed. Anything that reaches the library as a `string` (a configuration
-  value, a `string` passed to `IDataProtector.Encrypt`) can never be zeroed at all. Hand secrets in
-  as spans over buffers you own wherever you can, ideally ones on the stack or pinned heap too.
-- **Safe under concurrency, without a lock on the hot path.** .NET's `AesGcm` is not thread-safe:
-  on the OpenSSL backend (Linux) one instance owns a single cipher context that every call
-  mutates, so two threads sharing it can encrypt one plaintext under the other's nonce - a nonce
-  reuse that breaks GCM outright. A session therefore never shares an `AesGcm` between concurrent
-  operations: each Encrypt/Decrypt takes one for its exclusive use from a small per-session pool
-  and returns it after. The pool grows to the peak number of concurrent operations and no further;
-  every pooled instance holds its own native copy of the key, all released when the session is
-  disposed.
-- **Built-in telemetry.** The key ring, data protectors, AES-GCM crypto provider, protected cache
+  captured in a crash dump. A managed cipher keeps its own copy of the key in native crypto state,
+  released when the key is disposed. Anything that reaches the library as a `string` (a
+  configuration value, a `string` passed to `IDataProtector.Encrypt`) can never be zeroed at all.
+  Hand secrets in as spans over buffers you own wherever you can, ideally ones on the stack or
+  pinned heap too.
+- **The value form, end to end.** A ciphertext is held everywhere as its value: the base64 of
+  `nonce ‖ ciphertext ‖ tag`, exactly the text after `enc::v{version}::`. The native library reads
+  and writes that form, so on a host .NET does no base64 work on an encrypt or decrypt; formatting
+  and parsing a value only copy it.
+- **Safe under concurrency, without a lock on the hot path.** A `NativeCryptoProvider` keeps no
+  state of its own, and the library serializes what it must. A managed key never shares a cipher
+  instance between concurrent operations: .NET's `AesGcm` and `ChaCha20Poly1305` are not
+  thread-safe (on the OpenSSL backend one instance owns a single cipher context that every call
+  mutates, so two threads sharing it can encrypt one plaintext under the other's nonce), so each
+  Encrypt/Decrypt takes one for its exclusive use from a small per-key pool and returns it after.
+  The pool grows to the peak number of concurrent operations and no further; every pooled instance
+  holds its own native copy of the key, all released when the key is disposed.
+- **Built-in telemetry.** The key ring, data protectors, managed crypto provider, protected cache
   and encrypted configuration emit `System.Diagnostics.ActivitySource` activities
   (OpenTelemetry-compatible) with exceptions recorded on failure, and an opt-in sensitive-logging
-  mode that emits operation metadata (never raw key/plaintext/ciphertext bytes). The key wrappers
-  and key-file readers emit none (see [Diagnostics](#diagnostics)).
+  mode that emits operation metadata (never raw key/plaintext/ciphertext bytes). See
+  [Diagnostics](#diagnostics).
 
 ## Key rotation
 
-The library has no rotation schedule of its own, by design. Each kind of key is rotated by an
-event outside the running process:
+The library has no rotation schedule for key files, by design. Each kind of key is rotated by an
+event outside the running process, or by the ring itself:
 
 | Key | Rotated when | How |
 |---|---|---|
-| Data encryption keys in key files | Every release | The release pipeline generates a fresh DEK, re-encrypts that release's configuration under it, wraps it into a new key file, and deploys the file. Nothing is carried over from the previous release. |
-| Ephemeral keys (`WithEphemeralKey`) | Every 24 hours by default, and on every application restart | Generated in memory and never written anywhere. On a schedule the ring generates a fresh one and adds it as the next version, so every later `Encrypt` uses it. A restart discards them all and builds a new ring. |
+| Data encryption keys in key files | Every release | The release pipeline generates a fresh DEK, re-encrypts that release's configuration under it, delivers it to the host, which wraps it into a new key file, and deploys the file at a new version. Nothing is carried over from the previous release. |
+| Ephemeral keys (`WithEphemeralKey`) | Every 24 hours by default, on every application restart, and early when the current one can no longer encrypt | Generated fresh, never written anywhere. On a schedule the ring generates a new one and adds it as the next version, so every later `Encrypt` uses it. A restart discards them all and builds a new ring. |
 
 A rotation adds the new key and keeps the one it replaced for a **retention** period (24 hours
 by default), so values encrypted just before the rotation still decrypt. Once a superseded key
 has been out of use for that long, the next rotation retires it: it is removed from the ring and
-disposed, zeroing its DEK and stopping its background refresh, and anything still encrypted under
-it fails with `KeyNotFoundException`. A ring therefore holds at most about `retention / interval`
-superseded ephemeral keys, however long the process runs. Keys from key files are never retired.
-Configure both on the builder, or in configuration through `HkdfGuardOptions`:
+disposed - zeroing a managed key's DEK, or releasing a native key's session - and anything still
+encrypted under it fails with `KeyNotFoundException`. A ring therefore holds at most about
+`retention / interval` superseded ephemeral keys, however long the process runs. Keys from key
+files are never retired. Configure both on the builder, or in configuration through
+`HkdfGuardOptions`:
 
 ```csharp
 builder.WithEphemeralKeyRotation(TimeSpan.FromHours(6));  // 1 hour to ~49 days; default 24 hours
 builder.WithEphemeralKeyRetention(TimeSpan.FromHours(12)); // at least 1 minute; default 24 hours
-builder.WithoutEphemeralKeyRotation();                    // keep the startup key until restart
-builder.WithLogger(logger);                               // ILogger<KeyRing>: logs each rotation, retirement and failure, and a current key file nearing or past its age
+builder.WithoutEphemeralKeyRotation();                    // keep the startup key until restart (early rotation still happens)
+builder.WithLogger(logger);                               // ILogger<KeyRing>: logs each rotation, retirement and failure
 ```
 
 ```jsonc
@@ -173,12 +173,23 @@ builder.WithLogger(logger);                               // ILogger<KeyRing>: l
 { "DisableEphemeralKeyRotation": true }
 ```
 
-Rotation can't be set below one hour. Each rotation generates a key through the KEK and starts a
-background refresh loop for it, so rotating faster buys nothing and only loads the KMS.
+Rotation can't be set below one hour. A native ephemeral key is generated through the KEK, which
+on a TPM takes tens to hundreds of milliseconds, so rotating faster buys nothing.
 
-A ring built only from key files never rotates on a schedule; its key-file version stays current.
-If creating a new key fails, for example because the KEK is unreachable, the current key stays in
-use, the failure is logged as an error, and the next interval tries again.
+**Early rotation.** When an `Encrypt` under the ring's current version fails with
+`EncryptionLimitReachedException` and that version is an ephemeral key - its encryption budget is
+spent, or a native key has reached the policy's `encrypt_max_age_seconds` - the ring starts a
+rotation on the thread pool. The failing call still throws: it never waits for a new key, which for
+a native key is a KEK operation. A caller that retries after a short delay finds the new key
+current. Further failures while that rotation runs are merged into it, and early rotations start at
+most once a minute. The scheduled rotations keep their cadence. A ring built with
+`WithoutEphemeralKeyRotation` still rotates early, since the alternative is a ring that can't
+encrypt until it restarts.
+
+A ring built only from key files never rotates; its highest key-file version stays current. If
+creating a new key fails, for example because the KEK is unreachable, the current key stays in
+use, the failure is logged as an error, and the next interval (or the next early rotation) tries
+again.
 
 Rotation applies to everything that encrypts through the ring:
 
@@ -196,86 +207,92 @@ await using var ring = await new KeyRingBuilder() /* ... */ .WithEphemeralKey(10
 var cache = new ProtectedCache(ring);
 ```
 
-Key files have a maximum age instead. AES-GCM is only safe for a limited number of encryptions
-under one key, and a key file outlives the process that counts them, so a key file stops
-encrypting 365 days after it was last written. `WithKeyFileMaxAgeDays`, or `KeyFileMaxAgeDays` in
-`appsettings.json`, sets anywhere from 1 to 3650. A warning is logged at 90% of that age (event
-11, `KeyFileAgeWarning`). After it, encrypting throws `EncryptionLimitReachedException` (event 12,
-`KeyFileExpired`, is logged as critical), and values under that key file still decrypt. Only the
-current version ever encrypts, so a superseded key file is never reported. The age is the file's
-last write time, so copy key files with their timestamps kept (`cp -p`, `rsync -t`). A plain copy
-resets the clock. A key file dated more than a day ahead of the host's clock
-(`KeyRingBuilder.KeyFileFutureTolerance`) doesn't encrypt at all, since a future date would
-otherwise stretch its age; it still decrypts, and event 13, `KeyFileDatedInTheFuture`, is logged as
-critical.
+**How old a DEK may get is the native policy's.** Every wrapped DEK records, authenticated, when
+it was created. The policy's `[payloads]` table limits its age, for key files and native ephemeral
+keys alike:
 
-```csharp
-builder.WithKeyFileMaxAgeDays(90);                        // 1-3650; default 365
+```toml
+[payloads]
+encrypt_max_age_seconds = 7776000    # 90 days: past it, Encrypt throws EncryptionLimitReachedException; Decrypt still works
+max_age_seconds = 63072000           # 2 years: past it, the key can't be used at all
 ```
 
-```jsonc
-{ "KeyFileMaxAgeDays": 90 }                 // 1-3650; default 365
-```
+Neither is set by default. .NET has no age setting of its own: a key file's write time stopped
+meaning its DEK's age once `hkdfguard rewrap` could rewrite a file without changing its DEK. When
+`encrypt_max_age_seconds` stops a key file, `NativeCryptoProvider` logs a critical message naming
+the version, once per key; the remedy is a new key file at a higher version. The library writes
+audit event 2014 whenever a limit is reached, and it is the only early warning: .NET can't read a
+DEK's creation time. With native ephemeral keys, set the rotation interval below
+`encrypt_max_age_seconds`, so early rotation stays the exception, and the retention below
+`max_age_seconds`. Managed ephemeral keys have no age limit; rotation bounds them.
 
 What this means in practice:
 
 - **Release regularly.** A data encryption key lives exactly as long as its release, so release
   cadence is rotation cadence. If a release stays in production for a long time, schedule a
-  redeployment, even one with no code changes, to rotate its key - a key file older than
-  `KeyFileMaxAgeDays` stops encrypting. Compliance rules about key age belong in the deployment
-  process.
+  redeployment, even one with no code changes, to rotate its key. Compliance rules about key age
+  belong in the deployment process, and in the policy's `[payloads]` limits.
+- **Rotate by adding a version.** A key file replaced in place takes effect at the library's next
+  refresh, and values the old DEK wrote then fail to decrypt. Replace a version's key file only in
+  the same deployment that replaces every value under that version.
 - **Expect the cache to be empty after a restart.** Everything encrypted under an ephemeral key
   becomes unreadable once the process restarts, so treat cached values as rebuildable. Never
   persist them. Rotating the cache key on every restart is intended.
-- **A background refresh is not a rotation.** Every `KeyRefreshInterval` seconds a provider re-reveals
-  the same key, to confirm the KEK is still reachable. It never changes which key encrypts; only a
-  release, a restart, or a scheduled ephemeral rotation does that.
+- **A background refresh is not a rotation.** The library's refresh re-reveals the same DEK, to
+  confirm the KEK is still reachable. It never changes which key encrypts; only a release, a
+  restart, or an ephemeral rotation does that.
 - **Size the retention to the cache's life.** A cached value is readable only while the key that
   encrypted it is in the ring: the current key, or a superseded one still within retention. With
   the defaults (24-hour rotation, 24-hour retention) a value written just before a rotation stays
   readable for at least 24 hours and at most 48. If values must live longer, raise the retention;
   if a key's exposure window matters more, lower it and treat older cached values as rebuildable.
+- **Keep native ephemeral keys within the session limit.** Each native ephemeral key the rings
+  in a process hold is one wrapped-key session, about `retention / interval + 1` per ring, and the
+  policy's `[session] max_wrapped_sessions` (16 by default) caps them. Past it, creating a key
+  fails with a message naming `max_wrapped_sessions`. Key files have a limit of their own,
+  `max_sessions` (8 by default), per process and caller identity.
 
 ## Architecture overview
 
 ```
-                      +------------------------------------------+
-                      | Hardware Security Module (TPM2 / Enclave) |
-                      +------------------------------------------+
-                                           |
-                                  (Wraps / Unwraps)
-                                           v
-+---------------------+       +---------------------------------------+
-| Native KMS Library  | <---> |   IKeyWrapper (NativeHkdfKeyWrapperV1, |
-+---------------------+       |   resolved once per process by        |
-                               |   NativeHost)                         |
-                               +---------------------------------------+
-                                           |
-                                  (Reveals DEK)
-                                           v
-                              +---------------------------+
-                              |       ICryptoProvider      |  <-- background timer refreshes
-                              |    (AesGcmCryptoProvider)  |      + zeroes the outgoing session
-                              +---------------------------+
-                                           |
-                                   (AEAD Encrypt/Decrypt)
-                                           v
-                              +---------------------------+
-                              |     IDataEncryptionKey     |
-                              |    (DataEncryptionKey)     |
-                              +---------------------------+
-                                           |
-                               (Version Management / AAD)
-                                           v
-               +-------------------------------------------------------+
-               |                       KeyRing                         |
-               +-------------------------------------------------------+
-                    /                      |                       \
-                   v                       v                        v
-     +------------------------+  +--------------------------+  +------------------------------+
-     |     IDataProtector      |  |  IProtectedCache /        |  | IProtectedConfigurationRoot   |
-     | (strings / char spans)  |  |  IProtectedReadOnlyCache  |  | (IConfigurationRoot wrapper)  |
-     +------------------------+  +--------------------------+  +------------------------------+
+                  +--------------------------------------------+
+                  | Hardware-backed KEK (TPM2 / Secure Enclave) |
+                  +--------------------------------------------+
+                                       |
+                              (Wraps / unwraps)
+                                       v
+   +--------------------------------------------------------------+
+   | Native HkdfGuard library                                      |
+   |  reads key files, holds each DEK in protected memory,         |
+   |  refreshes it under the machine policy, does the AEAD         |
+   +--------------------------------------------------------------+
+                                       ^
+                  (HkdfGuard.Native.Interop: verified load, P/Invoke)
+                                       |
+          +-------------------------------------------------------+
+          |                    ICryptoProvider                     |
+          |  NativeCryptoProvider (key files, native ephemeral)     |
+          |  InMemoryCryptoProvider (managed ephemeral)             |
+          +-------------------------------------------------------+
+                                       |
+                               (AEAD in the value form)
+                                       v
+                          +---------------------------+
+                          |     IDataEncryptionKey     |
+                          |    (DataEncryptionKey)     |
+                          +---------------------------+
+                                       |
+                           (Version management / AAD)
+                                       v
+           +-------------------------------------------------------+
+           |                       KeyRing                         |
+           +-------------------------------------------------------+
+                /                      |                       \
+               v                       v                        v
+ +------------------------+  +--------------------------+  +------------------------------+
+ |     IDataProtector      |  |  IProtectedCache /        |  | IProtectedConfigurationRoot   |
+ | (strings / char spans)  |  |  IProtectedReadOnlyCache  |  | (IConfigurationRoot wrapper)  |
+ +------------------------+  +--------------------------+  +------------------------------+
 ```
 
 Same shape as every other port in this workspace (the .NET repo drives the design, so Java/Go/
@@ -283,34 +300,48 @@ Node/Python mirror this layering, adding their own consumer branches as they cat
 
 1. **KEK (Key Encryption Key)** - a hardware-backed key managed by the OS/TPM/Enclave, referenced
    only by a service name. The plaintext KEK never enters this process's memory.
-2. **DEK (Data Encryption Key)** - a 256-bit symmetric key wrapped by the KEK. Can be persisted to
-   disk or generated ephemerally in memory - both are a `DataEncryptionKey` around an
-   `ICryptoProvider` minted via `ICryptoProviderFactory.CreateAsync`/`CreateEphemeralAsync` respectively.
-3. **`ICryptoProvider`** - the active AEAD (AES-256-GCM) cipher session holding the unwrapped DEK.
-   Automatically refreshes its session on a configured schedule (1-300 seconds), zeroing the
-   outgoing one.
+2. **DEK (Data Encryption Key)** - a 256-bit symmetric key. On a host it is wrapped by the KEK, in
+   a key file or a native ephemeral key's payload, and revealed only inside the native library; a
+   managed ephemeral key's DEK is generated in pinned memory and never wrapped. Each is a
+   `DataEncryptionKey` around an `ICryptoProvider` minted by an `ICryptoProviderFactory`
+   (`OpenKeyFileAsync`, `CreateNativeEphemeralAsync` or `CreateEphemeral`).
+3. **`ICryptoProvider`** - encrypts and decrypts under one key, with one algorithm, in the value
+   form.
 4. **`KeyRing`** - manages multiple versioned keys. Adding a new key version doesn't break
    decryption of data already protected under older versions.
 5. **Formatted encrypted value** - the standardized `enc::v{version}::{base64}` string, handled by
    `IEncryptedFormatProvider`/`DefaultFormatProvider`. Values are capped at 4096 characters by
    default (about 3 KB of UTF-8 plaintext; configurable via the `DefaultFormatProvider` constructor):
    `Parse` rejects longer input before decoding it, and `Format` refuses to produce a value `Parse`
-   would then reject, so an oversized secret fails when it's encrypted, not when it's read.
+   would then reject, so an oversized secret fails when it's encrypted, not when it's read. `Parse`
+   also refuses base64 that isn't canonical (missing padding, non-zero trailing bits), as the
+   native library does.
+
+Three kinds of file sit on a host, and only one is read by .NET:
+
+| File | Holds | Read by |
+|---|---|---|
+| Key file | A wrapped DEK, from `hkdfguard wrap` | The native library only |
+| Protected-secret file | A wrapped password, from `hkdfguard protect` | The native library, for `NativeSecretSource` |
+| Secrets file | `enc::v{n}::` values, one per file (`FilePerSecretCache`) or a JSON document (`JsonSecretsFileReadOnlyCache`) | .NET, through `TrustedFile` and `KeyFileTrust`; each value is decrypted through the ring |
+
+On Linux the native library opens a key file or protected-secret file only beneath a folder the
+policy's `[key_files] roots` allows - by default `/etc/hkdfguard/keys` and
+`/var/lib/hkdfguard/keys` - and refuses any other with `FileOutsideRoots` (-40). Give each service
+a folder of its own in one of them, such as `/etc/hkdfguard/keys/com.company.orders/`; to keep key
+files elsewhere, list that folder in the policy.
 
 ## Solution layout
 
 | Project | Purpose |
 |---|---|
 | `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
-| `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `IKeyWrapper`, `ICryptoProvider`, `ICryptoProviderFactory`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
-| `HkdfGuard.CryptoProvider.AesGcm256` | `AesGcmCryptoSession` (internal, key-bound at construction) wrapped directly by the public `AesGcmCryptoProvider` (an `ICryptoProvider` that reveals/refreshes it from an `IKeyWrapper` + wrapped bytes, and only ever holds one active session at a time; also exposes `GetEncryptedAllocationLength`/`GetDecryptedAllocationLength` for sizing buffers), minted via `AesGcmCryptoProviderFactory` (an `ICryptoProviderFactory`); plus `PipelineDataProtector` (an `IPipelineDataProtector` over one in-memory key, for protecting values in a pipeline before a durable KEK exists - see below). Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`; its `HkdfGuardTelemetry.CryptoProviderAesGcm256` component keeps its own independent `EnableSensitiveLogging` flag rather than sharing `Root`'s. |
-| `HkdfGuard.KeyWrapping.V1` | `NativeHkdfKeyWrapperV1` (an `IKeyWrapper`, whose async methods complete synchronously) and `NativeHost`, which resolve and bind the current OS's native KMS library (Linux/.so, macOS/.dylib, Windows/.dll - see `Interop/`) to wrap and unwrap a 32-byte DEK under a service-identified KEK held entirely outside this process. |
-| `HkdfGuard.SecureFile` | `TrustedKeyFile.ReadAsync`, `TrustedFile.ReadAsync` and `KeyFileTrust`. `TrustedKeyFile` is the managed equivalent of the native library's `hkdfguard_open_file`, for key wrappers with no native library to read key files through (network KMS providers): it refuses a key file unless it, and every folder above it, is owned and modifiable only by the operating system's administrators and the principals a `KeyFileTrust` adds (Windows ACLs and final-path check; Linux/macOS ownership and mode bits, following only trusted symbolic links), and refuses contents that aren't a wrapped key (over `WrappedKeyLimits.MaxBytes`, or what looks like an unwrapped key). `TrustedFile` applies the same location checks to any other file - secret files, certificates - with only a caller-chosen size limit, read at most one byte past whatever the file reports; its parser overload reads into pinned memory zeroed once the parser returns, for contents that are themselves secret. Depends on `HkdfGuard.Abstractions`. |
-| `HkdfGuard.KeyWrapping.AwsKms` | `AwsKmsKeyWrapper` - an `IKeyWrapper` over one symmetric AWS KMS key (`Encrypt`/`Decrypt`/`GenerateDataKeyWithoutPlaintext`, the key pinned on every `Decrypt`, an optional encryption context bound as AAD), reading key files through `HkdfGuard.SecureFile`. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `AWSSDK.KeyManagementService`. |
-| `HkdfGuard.KeyWrapping.AzureKeyVault` | `AzureKeyVaultKeyWrapper` - an `IKeyWrapper` over two Azure Key Vault keys: an RSA key wraps each DEK (RSA-OAEP-256) and a separate EC P-256 key signs each wrapped DEK (ES256), verified before every unwrap, so only principals allowed to sign can create a key file it accepts. Both keys pinned by name, rotation-safe by version; an optional context bound into the signature; key files read through `HkdfGuard.SecureFile`. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Azure.Security.KeyVault.Keys`. |
-| `HkdfGuard.KeyWrapping.GoogleKms` | `GoogleKmsKeyWrapper` - an `IKeyWrapper` over one symmetric Google Cloud KMS key (`Encrypt`/`Decrypt`, the key pinned on every `Decrypt`, a fixed HkdfGuard label and an optional context bound as AAD, CRC32C checksums on every request and response), reading key files through `HkdfGuard.SecureFile`. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Google.Cloud.Kms.V1`. |
-| `HkdfGuard.KeyWrapping.HashiCorpVault` | `HashiCorpVaultTransitKeyWrapper` - an `IKeyWrapper` over one key in a HashiCorp Vault transit secrets engine (`encrypt`/`decrypt`/`datakey/wrapped` over Vault's HTTP API, the key pinned by its path, an optional context bound as `associated_data` and never silently dropped), with retries, no redirects, and the token supplied by an `IVaultTokenSource` (from `HkdfGuard.Integration.HashiCorpVault`, whose `VaultHttp` rules it follows) into pinned memory and zeroed after each request. Reads key files through `HkdfGuard.SecureFile`. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `HkdfGuard.Integration.HashiCorpVault`. |
-| `HkdfGuard.DataEncryptionKey` | The application-facing API: `KeyRing`/`KeyRingBuilder`, `IDataProtector`/`DataProtector`, `DataEncryptionKey` (the `IDataEncryptionKey` over an `ICryptoProvider` - output sizing and telemetry; disposing it disposes its provider), and the default `enc::v{version}::{base64}` wire format. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
+| `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `ICryptoProvider`, `ICryptoProviderFactory`, `AeadAlgorithm`, `EphemeralKeyStorage`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ServiceNames`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
+| `HkdfGuard.Native.Interop` | Every call into the native HkdfGuard library, and every protection around loading it: the per-platform loaders and resolver (see [Where each platform's library comes from](#1-install-the-native-library-and-provision-a-service)), `HkdfGuardNative` (span-in, status-out methods for the library's AEAD, wrapped-key and protected-secret functions, and `Capabilities`), `NativeStatus` and its descriptions, and `NativeProcessHardening`. Depends on `HkdfGuard.Abstractions`. |
+| `HkdfGuard.Native` | The native library's keys. `NativeCryptoProviderFactory` (an `ICryptoProviderFactory`) opens key files and native ephemeral keys in the library, which alone reads key files, and refuses to open one key file under two algorithms in a process; `NativeCryptoProvider` encrypts and decrypts through it in the value form, mapping every native status to the exception .NET code expects. `NativeSecretSource` is an `IProtectedReadOnlyCache` over passwords written by `hkdfguard protect` - for `CertificateOptionsLoader`'s password, say. Depends on `HkdfGuard.Native.Interop`, `HkdfGuard.CryptoProvider.Managed` and `HkdfGuard.Diagnostics`. |
+| `HkdfGuard.CryptoProvider.Managed` | Everything that encrypts in managed code, with no native library: the AES-256-GCM and ChaCha20-Poly1305 sessions (internal; ChaCha20-Poly1305 keyed by the same derived key as the native library's), `InMemoryCryptoProvider` (a managed ephemeral key), `ManagedCryptoProviderFactory` (an `ICryptoProviderFactory` for rings of managed ephemeral keys alone), `EncryptionBudget`, and `PipelineDataProtector` (an `IPipelineDataProtector` over one in-memory DEK, for protecting values in a pipeline - see below). Its `HkdfGuardTelemetry.CryptoProviderManaged` component keeps its own independent `EnableSensitiveLogging` flag rather than sharing `Root`'s. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
+| `HkdfGuard.SecureFile` | `TrustedFile.ReadAsync` and `KeyFileTrust`, for the files .NET does read - secrets files and certificates, never key files: it refuses a file unless it, and every folder above it, is owned and modifiable only by the operating system's administrators and the principals a `KeyFileTrust` adds (Windows ACLs and final-path check; Linux/macOS ownership and mode bits, following only trusted symbolic links), with a caller-chosen size limit, read at most one byte past whatever the file reports; its parser overload reads into pinned memory zeroed once the parser returns, for contents that are themselves secret. Depends on `HkdfGuard.Abstractions`. |
+| `HkdfGuard.DataEncryptionKey` | The application-facing API: `KeyRing`/`KeyRingBuilder`, `IDataProtector`/`DataProtector`, `DataEncryptionKey` (the `IDataEncryptionKey` over an `ICryptoProvider` - output sizing and telemetry; disposing it disposes its provider), and the default `enc::v{version}::{base64}` wire format. Never references native code. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
 | `HkdfGuard.Cache` | `ProtectedCache` (an `IProtectedCache` backed by an `IKeyRing` - encrypts under the ring's current key on Add/AddOrUpdate and records its version, reveals under that version on Decrypt, so it follows key rotation; nothing held as plaintext beyond a single call; each value is bound to its name as AAD, so a ciphertext under any other name fails authentication, and names match ignoring ASCII case only) `ProtectedCacheCollection` (aggregates multiple `IProtectedReadOnlyCache` sources behind one read-only surface, checked in registration order), `FilePerSecretCache` (an `IProtectedReadOnlyCache` over a local folder of one already-encrypted file per secret, each read through `TrustedFile` on its first lookup and cached still encrypted, as the file holds it; each value bound to its file name through `ProtectedConfigurationPurpose`, and names that can't be a file name inside the folder reported missing), and `RemoteSecretCache` (the shared base of the secret-store caches below: fetch-on-miss of one named secret through a `SecretValueSink` bound to that name - its whole value and, by `secret#key`, the keys it holds, all from one fetch - one fetch per secret at a time, missing values not remembered, exact or ASCII-case-insensitive name matching, and telemetry - a subclass supplies only `IsValidName` and `Fetch`) with `SecretJsonBody` (takes a secret out of a JSON response body into pinned memory and returns the body with it blanked, for an SDK to parse). Depends on `HkdfGuard.Abstractions`, `HkdfGuard.Diagnostics` and `HkdfGuard.SecureFile`. |
 | `HkdfGuard.Cache.JsonSecretsFile` | `JsonSecretsFileReadOnlyCache` - an `IProtectedReadOnlyCache` over one JSON file holding every secret, as `ISecretPipelineWriter.WriteJsonSecrets` writes it: a single object mapping each secret's name to its already-encrypted value. The whole file is read through `TrustedFile` on the first lookup, every value authenticated under its name (any failure refuses the whole file, which is read again next time), and the values kept still encrypted; names match ignoring ASCII case, and follow `FilePerSecretCache`'s name rule. Depends on `HkdfGuard.Cache`, `HkdfGuard.Diagnostics` and `HkdfGuard.SecureFile`. |
 | `HkdfGuard.Pipeline` | `SecretPipelineWriter` (the shared base of the secret stores' `ISecretPipelineWriter`s: takes a fixed list of secret names - `name` or `name#key` - and an `IPipelineDataProtector`, reads each secret once however many of its keys are listed, encrypts every value at once bound to its file name (`/` and `#` become `__`), keeps only the encrypted values, and writes them as one file per secret, the layout `FilePerSecretCache` reads, or as one JSON file of them all (`WriteJsonSecrets`), the file `JsonSecretsFileReadOnlyCache` reads - each also to a stream, as a tar archive of the files or as the JSON, for a remote command's stdin such as `ssh -T host sudo -n tar -x …`; no key ring is involved - a store's writer supplies only `ReadSecretAsync`) and `PinnedBody` (reads a response body into pinned memory). Implemented in `HkdfGuard.Pipeline.HashiCorpVault`, `HkdfGuard.Pipeline.AwsSecretsManager`, `HkdfGuard.Pipeline.AzureKeyVault` and `HkdfGuard.Pipeline.GoogleSecretManager`, which never reference the runtime caches. A value that isn't UTF-8 text is refused, since the protector encrypts text. Depends on `HkdfGuard.Abstractions` and `HkdfGuard.Cache` (for `FilePerSecretCache`'s file-name rule). |
@@ -327,45 +358,35 @@ Node/Python mirror this layering, adding their own consumer branches as they cat
 | `HkdfGuard.EncryptedConfiguration` | `ProtectedConfigurationRoot` (an `IProtectedConfigurationRoot`) - wraps an `IConfigurationRoot`, revealing values formatted as protected secrets via a `KeyRing`; configuration itself only ever holds ciphertext, and `Decrypt` reads fresh from the underlying root every time so `Reload` takes effect immediately. Each value is bound to its own configuration key (`ProtectedConfigurationPurpose`), so a value copied to another key fails to decrypt. A key with no value, or a plain one, reads as missing; a value marked as protected (`enc::v...`) that doesn't parse - cut short, edited - throws `FormatException` rather than reading as missing, so a lookup can't fall through to another source past a damaged secret (a custom `IEncryptedFormatProvider` opts in by implementing `HasFormatMarker`). |
 | `HkdfGuard.Integration.ConfigurationResolver` | `ProtectedCacheValueProvider` - a [ConfigurationResolver](https://github.com/runsecure/configurationresolver-dotnet) value provider over any `IProtectedReadOnlyCache`, so `${name}` items in a template (a connection string, a config file) resolve from the protected caches and `IProtectedConfigurationRoot`: each value decrypted straight into the resolver's destination, or through a stack or pinned buffer zeroed afterwards, never a string (`TryGetValue` throws unless `AllowStringValues` is set). `PrefetchAsync` fetches a template's keys from a remote cache without blocking, so `Resolve` then reads only from memory; `AddProtectedCache` adds one to a `ConfigurationResolverBuilder`. `ResolvingProtectedCacheCollection` is a `ProtectedCacheCollection` whose values may be templates: on the first lookup of a value from a source added with `AddTemplateSource` that holds items, it resolves them from every source (then any added value providers), encrypts the result under the ring's current key bound to its name, and caches it until `Invalidate(name)` or `Clear()`. Values from a source added with `Add` are never templates and are answered unchanged, `${...}` or not - so a shared store others can write to can't make the application pull its own secrets into a value; values without items are answered by their source unchanged, and names match exactly. Depends on `HkdfGuard.Abstractions` and `ConfigurationResolver`. |
 | `HkdfGuard.DependencyInjection` | `AddKeyRingAsync` - builds a `KeyRing` asynchronously at registration and registers it as a singleton in an `IServiceCollection`. |
-| `HkdfGuard.Options` | `HkdfGuardOptions`/`HkdfGuardOptionsValidator`/`HkdfGuardOptionsExtensions.ApplyTo` - a plain-data mirror of `KeyRingBuilder`'s configuration surface (`ServiceName`, `KeyRefreshInterval`, `MaxRefreshFailures`/`FailOpenOnRefreshFailure`, the ephemeral rotation and retention, `KeyFileMaxAgeDays`, key files, ephemeral keys), for binding a `KeyRing`'s identity/policy/key files from configuration. `ApplyTo` doesn't run the validator - partial options are fine - but it throws `ArgumentException` for the two pairs of settings that contradict each other (`FailOpenOnRefreshFailure` with `MaxRefreshFailures`, `DisableEphemeralKeyRotation` with `EphemeralKeyRotationHours`) rather than let the later one win. |
-| `HkdfGuard.Options.Certificate` | `CertificateOptions`/`CertificateOptionsValidator`/`CertificateOptionsLoader` - a plain-data description of where one `X509Certificate2` and its private key are opened from: exactly one of a Windows certificate store or a macOS keychain (an X509 `StoreLocation` and `StoreName`, and the certificate's subject distinguished name - so a renewal under the same subject needs no configuration change, and the one opened is the one valid now that expires last), an OpenSSL 3 provider on Linux (`tpm2` or `pkcs11`, the key's URI, and the certificate as a PEM file - .NET's own `X509Store` on Linux is unprotected key files, so it isn't offered), or a PKCS#12 or PEM file. A file's key must be password-protected, and the password is never in the options: `PasswordSecretName` names the secret it is read from, unless `AllowUnprotectedPrivateKey` is set for development. The validator refuses a native source on another operating system, a subject that isn't a distinguished name, and a thumbprint that isn't 40 or 64 hex digits. `CertificateOptionsLoader` (`Load`/`LoadAsync`) validates the options and opens the `X509Certificate2`: from a store, the certificate with that subject that is valid now - with its private key, when required - and expires last; from Linux, the PEM certificate with the OpenSSL provider key attached; from a file, with its password decrypted from an `IProtectedReadOnlyCache` into pinned memory, zeroed once the key is read, and the key imported non-exportable and not persisted (a PEM key on Windows is moved out of the ephemeral key .NET imports it as, so SChannel can present it). A certificate that isn't valid now, or lacks a required private key, is refused. `Thumbprint` (SHA-1 or SHA-256 hex, however it was copied) pins the one certificate to open: from a store it chooses only the certificate with that hash, with `Subject` then optional, so another certificate added under the same subject by whoever can write to the store is never picked; from a file or Linux certificate file the certificate read must have it, so a replaced file is refused. Every certificate and key file is read through `TrustedFile` with the loader's `KeyFileTrust` (administrators only by default): refused unless only those principals could have written or replaced it and the folders above it, and read into pinned memory zeroed once parsed. Opening the OpenSSL provider key and the operating system's own store is excluded from coverage, as the native bindings are. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Microsoft.Extensions.Options`. |
-| `HkdfGuard.Native` | The native HkdfGuard library's keys. `NativeCryptoProviderFactory` (an `ICryptoProviderFactory`) opens key files and native ephemeral keys in the library, which alone reads key files; `NativeCryptoProvider` encrypts and decrypts through it in the value form. `NativeSecretSource` is an `IProtectedReadOnlyCache` over passwords written by `hkdfguard protect` - for `CertificateOptionsLoader`'s password, say. Depends on `HkdfGuard.Native.Interop`, `HkdfGuard.CryptoProvider.Managed` and `HkdfGuard.Diagnostics`. |
-| `HkdfGuard.Diagnostics.Test`, `HkdfGuard.Abstractions.Test`, `HkdfGuard.CryptoProvider.AesGcm256.Test`, `HkdfGuard.KeyWrapping.V1.Test`, `HkdfGuard.SecureFile.Test`, `HkdfGuard.KeyWrapping.AwsKms.Test`, `HkdfGuard.KeyWrapping.AzureKeyVault.Test`, `HkdfGuard.KeyWrapping.GoogleKms.Test`, `HkdfGuard.KeyWrapping.HashiCorpVault.Test`, `HkdfGuard.DataEncryptionKey.Test`, `HkdfGuard.Cache.Test`, `HkdfGuard.Cache.JsonSecretsFile.Test`, `HkdfGuard.Cache.AzureKeyVault.Test`, `HkdfGuard.Cache.AwsSecretsManager.Test`, `HkdfGuard.Cache.GoogleSecretManager.Test`, `HkdfGuard.Cache.HashiCorpVault.Test`, `HkdfGuard.Integration.HashiCorpVault.Test`, `HkdfGuard.EncryptedConfiguration.Test`, `HkdfGuard.Integration.ConfigurationResolver.Test`, `HkdfGuard.DependencyInjection.Test`, `HkdfGuard.Options.Test`, `HkdfGuard.Options.Certificate.Test`, `HkdfGuard.Native.Test` | xUnit test suites, maintained at full line/branch coverage for their respective projects. |
+| `HkdfGuard.Options` | `HkdfGuardOptions`/`HkdfGuardOptionsValidator`/`HkdfGuardOptionsExtensions.ApplyTo` - a plain-data mirror of `KeyRingBuilder`'s configuration surface (`ServiceName`, `Algorithm`, `EphemeralKeyStorage`, the ephemeral rotation and retention, key files - each a `Version`, `Path` and optional `Algorithm` - and ephemeral keys), for binding a `KeyRing`'s identity, policy and key files from configuration. `ApplyTo` doesn't run the validator - partial options are fine - but it throws `ArgumentException` when `DisableEphemeralKeyRotation` and `EphemeralKeyRotationHours` are both set, rather than let the later one win. Depends on `HkdfGuard.DataEncryptionKey`. |
+| `HkdfGuard.Options.Certificate` | `CertificateOptions`/`CertificateOptionsValidator`/`CertificateOptionsLoader` - a plain-data description of where one `X509Certificate2` and its private key are opened from: exactly one of a Windows certificate store or a macOS keychain (an X509 `StoreLocation` and `StoreName`, and the certificate's subject distinguished name - so a renewal under the same subject needs no configuration change, and the one opened is the one valid now that expires last), an OpenSSL 3 provider on Linux (`tpm2` or `pkcs11`, the key's URI, and the certificate as a PEM file - .NET's own `X509Store` on Linux is unprotected key files, so it isn't offered), or a PKCS#12 or PEM file. A file's key must be password-protected, and the password is never in the options: `PasswordSecretName` names the secret it is read from, unless `AllowUnprotectedPrivateKey` is set for development. The validator refuses a native source on another operating system, a subject that isn't a distinguished name, and a thumbprint that isn't 40 or 64 hex digits. `CertificateOptionsLoader` (`Load`/`LoadAsync`) validates the options and opens the `X509Certificate2`: from a store, the certificate with that subject that is valid now - with its private key, when required - and expires last; from Linux, the PEM certificate with the OpenSSL provider key attached; from a file, with its password decrypted from an `IProtectedReadOnlyCache` into pinned memory, zeroed once the key is read, and the key imported non-exportable and not persisted (a PEM key on Windows is moved out of the ephemeral key .NET imports it as, so SChannel can present it). A certificate that isn't valid now, or lacks a required private key, is refused. `Thumbprint` (SHA-1 or SHA-256 hex, however it was copied) pins the one certificate to open: from a store it chooses only the certificate with that hash, with `Subject` then optional, so another certificate added under the same subject by whoever can write to the store is never picked; from a file or Linux certificate file the certificate read must have it, so a replaced file is refused. Every certificate and private key file is read through `TrustedFile` with the loader's `KeyFileTrust` (administrators only by default): refused unless only those principals could have written or replaced it and the folders above it, and read into pinned memory zeroed once parsed. Opening the OpenSSL provider key and the operating system's own store is excluded from coverage, as the native bindings are. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Microsoft.Extensions.Options`. |
+| `HkdfGuard.Diagnostics.Test`, `HkdfGuard.Abstractions.Test`, `HkdfGuard.Native.Interop.Test`, `HkdfGuard.Native.Test`, `HkdfGuard.CryptoProvider.Managed.Test`, `HkdfGuard.SecureFile.Test`, `HkdfGuard.DataEncryptionKey.Test`, `HkdfGuard.Cache.Test`, `HkdfGuard.Cache.JsonSecretsFile.Test`, `HkdfGuard.Cache.AzureKeyVault.Test`, `HkdfGuard.Cache.AwsSecretsManager.Test`, `HkdfGuard.Cache.GoogleSecretManager.Test`, `HkdfGuard.Cache.HashiCorpVault.Test`, `HkdfGuard.Pipeline.Test`, `HkdfGuard.Pipeline.AwsSecretsManager.Test`, `HkdfGuard.Pipeline.AzureKeyVault.Test`, `HkdfGuard.Pipeline.GoogleSecretManager.Test`, `HkdfGuard.Pipeline.HashiCorpVault.Test`, `HkdfGuard.Integration.HashiCorpVault.Test`, `HkdfGuard.EncryptedConfiguration.Test`, `HkdfGuard.Integration.ConfigurationResolver.Test`, `HkdfGuard.DependencyInjection.Test`, `HkdfGuard.Options.Test`, `HkdfGuard.Options.Certificate.Test` | xUnit test suites, maintained at full line/branch coverage for their respective projects. |
 
 Requires **.NET 10** (`net10.0`).
 
 ## Getting started
 
-### 1. Wrap or reveal a DEK
+### 1. Install the native library and provision a service
 
-`NativeHkdfKeyWrapperV1` is an `IKeyWrapper` bound to whichever native KMS library matches the
-current OS (resolved once per process by `NativeHost`), identified only by a service name. Since
-`Decrypt` takes the wrapped payload as an explicit argument rather than one bound at construction,
-a single instance freely handles both directions, and any number of different wrapped payloads
-sharing that service name:
+Key files, native ephemeral keys and protected secrets all need the native HkdfGuard library,
+0.9.4 or later, and its tool, `hkdfguard`, on the host. A ring of managed ephemeral keys alone
+needs neither: build it with `ManagedCryptoProviderFactory` from `HkdfGuard.CryptoProvider.Managed`.
 
-```csharp
-var wrapper = new NativeHkdfKeyWrapperV1("my.service");
+No native library creates a KEK when it encrypts, decrypts or wraps. Provision each service once
+with `hkdfguard provision --service-name <name>` (as root, or elevated on Windows), or every call
+fails. A service name is 1-128 ASCII letters, digits or dots, never starts with a dot and never
+contains `..`, so `my.service` rather than `my-service`. `ServiceNames` holds the rule.
+`KeyRingBuilder.WithServiceName`, `NativeSecretSource` and the options validator all enforce it,
+so a bad name fails with a message saying which rule it broke, before any native call.
 
-// Generate a fresh 32-byte DEK inside the native library and get back only its wrapped form:
-byte[] wrapped = new byte[512]; // native library's own payload format/size
-int written = await wrapper.GenerateAndWrapAsync(wrapped);
+Then deliver each key file to the host, as [Deliver a DEK](docs/how-to/deliver-a-dek.md) shows,
+and protect any certificate password with `hkdfguard protect`, as
+[Protect a certificate's password](docs/how-to/protect-a-certificate-password.md) shows.
 
-// Later, reveal the DEK from that wrapped payload for the same service:
-byte[] dek = new byte[32];
-await wrapper.UnwrapAsync(wrapped.AsMemory(0, written), dek);
-// ... use it, then CryptographicOperations.ZeroMemory(dek)
-```
-
-`WrapAsync` wraps a DEK you already hold. Failures surface as `CryptographicException`. The native
-ABI has no concept of Additional Authenticated Data, so `IKeyWrapper` has no AAD parameter.
-
-No native library creates a KEK during wrap or unwrap. Provision each service once with
-`hkdfguard provision --service-name <name>` (elevated on Windows), or every call fails.
-A service name is 1-128 ASCII letters, digits or dots, never starts with a dot and never contains
-`..`, so `my.service` rather than `my-service`. `ServiceNames` holds the rule. `NativeHkdfKeyWrapperV1`,
-`KeyRingBuilder.WithServiceName` and the options validator all enforce it, so a bad name fails
-with a message saying which rule it broke, before any native call.
+`HkdfGuardNative.Capabilities` says which of the library's function groups the installed library
+exports. Every 0.9.4 library exports all of them; one that lacks a group is older or broken, and a
+feature that needs it throws `PlatformNotSupportedException`, saying what is missing and to install
+0.9.4 or later.
 
 Where each platform's library comes from:
 
@@ -405,7 +426,7 @@ On **Windows**, before mapping it, `WindowsNativeLibraryLoader` requires all of 
   other signed binaries, such as `hkdfguard.exe`, pass the signature checks, so
   this check is what refuses one renamed into place.
 - Its version resource - also covered by the signature - is at least `MinimumLibraryVersion`
-  (0.9.0). An older release, or one with no version resource, is refused even though it is
+  (0.9.4). An older release, or one with no version resource, is refused even though it is
   genuinely signed.
 
 Its dependencies are then loaded from System32 only (`LoadLibraryEx` with
@@ -441,7 +462,7 @@ system install that merely can't be examined (say, a directory this process may 
   a Developer ID Application certificate issued through Apple's CA to the HkdfGuard team
   (`MFW3T8R8J3`). A development-signed build, or any other binary the team signs, is refused.
 - The library's own version - its `LC_ID_DYLIB` current version, in the Mach-O header the
-  signature covers - is at least `MinimumLibraryVersion` (0.9.0). An older release is refused even
+  signature covers - is at least `MinimumLibraryVersion` (0.9.4). An older release is refused even
   though it is genuinely signed, so it can't be put in place of a current one. A universal (fat)
   file is refused outright: releases are a single arm64 image, and the header that decides which
   slice dyld maps is covered by no signature.
@@ -568,150 +589,39 @@ them - thread-pool workers for `async` I/O, timers and `Task.Run`. Calling it fi
 covers the threads that exist then, not the ones the runtime adds later, so **use
 `RequireProtectedSignature` for a Windows service**: it closes later threads too.
 
-### Wrapping under AWS KMS instead
-
-`AwsKmsKeyWrapper` (package `HkdfGuard.KeyWrapping.AwsKms`) is an `IKeyWrapper` over one symmetric
-AWS KMS key. Use it in place of `NativeHkdfKeyWrapperV1` wherever a wrapper is taken. Every call is
-a KMS request, authorized by the process's IAM credentials and recorded in CloudTrail:
-
-```csharp
-using var kms = new AmazonKeyManagementServiceClient(); // default credential and region chain
-var wrapper = new AwsKmsKeyWrapper(kms,
-    "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
-    new Dictionary<string, string> { ["purpose"] = "my.service" });
-```
-
-- `GenerateAndWrapAsync` calls `GenerateDataKeyWithoutPlaintext` for an AES-256 key, so the
-  plaintext DEK never leaves KMS on that call. `WrapAsync` calls `Encrypt` and `UnwrapAsync` calls `Decrypt`.
-- The key is pinned on every `Decrypt`. A symmetric ciphertext names its own key, and without the pin
-  a substituted key file wrapped under any other key the principal may use would still be revealed.
-  Prefer a key ARN to an alias: `Decrypt` resolves an alias when it is called, so re-pointing the
-  alias makes DEKs wrapped under the old key unreadable. KMS's automatic key rotation keeps the
-  ARN and needs nothing here.
-- The optional encryption context is KMS's AAD. It is bound into every wrapped DEK, required again
-  to reveal it, and can be required by the key policy (`kms:EncryptionContext:purpose`). CloudTrail
-  logs it in plaintext, so it must never hold a secret.
-- Failures surface as `CryptographicException`, naming KMS's error code (for example
-  `AccessDeniedException` or `InvalidCiphertextException`), with the AWS exception as the inner
-  exception. A failed unwrap zeroes the caller's buffer.
-- Key files are read only from where no untrusted account could have written or replaced them, by
-  the native library's rules, checked in managed code: on Windows, a local fixed drive, reached
-  through no link, junction or substituted drive, with the file and every folder above it owned and
-  modifiable only by SYSTEM, Administrators or TrustedInstaller; on Linux and macOS, the file and
-  every directory above it owned by root and writable by no one else, following only root-owned
-  links. A `KeyFileTrust` passed to the constructor adds the deployment's own account or group. A
-  file that looks like an unwrapped key is refused too. A KMS ciphertext is about 184 bytes, well
-  inside `WrappedKeyLimits.MaxBytes`.
-- The principal needs `kms:Encrypt`, `kms:Decrypt` and `kms:GenerateDataKeyWithoutPlaintext` on the key.
-  A process that only reads existing key files needs only `kms:Decrypt`.
-
-[Wrap keys with AWS KMS](docs/how-to/use-aws-kms.md) walks through creating the key, the IAM
-permissions for each role, credentials, and creating key files.
-
-### Wrapping under Azure Key Vault instead
-
-`AzureKeyVaultKeyWrapper` (package `HkdfGuard.KeyWrapping.AzureKeyVault`) wraps each DEK under an
-RSA key in Key Vault and signs it with a separate EC P-256 key; unwrap verifies the signature
-first. RSA wrapping needs only the public key, so without the signature anyone could create a key
-file holding a DEK they chose; with it, only principals allowed to sign can:
-
-```csharp
-var wrapper = new AzureKeyVaultKeyWrapper(
-    new Uri("https://myvault.vault.azure.net/keys/myapp-wrap"),
-    new Uri("https://myvault.vault.azure.net/keys/myapp-sign"),
-    new DefaultAzureCredential(),
-    context: "my.service");
-```
-
-[Wrap keys with Azure Key Vault](docs/how-to/use-azure-key-vault.md) covers creating both keys,
-the role for each identity, and rotation.
-
-### Wrapping under Google Cloud KMS instead
-
-`GoogleKmsKeyWrapper` (package `HkdfGuard.KeyWrapping.GoogleKms`) is an `IKeyWrapper` over one
-symmetric Cloud KMS key, pinned on every `Decrypt`. Each wrapped DEK is bound, as AAD, to a fixed
-HkdfGuard label and an optional context, and every request and response is checked with CRC32C.
-The client signs in with Application Default Credentials:
-
-```csharp
-var kms = await KeyManagementServiceClient.CreateAsync();
-var wrapper = new GoogleKmsKeyWrapper(kms,
-    "projects/my-project/locations/us-east1/keyRings/myapp/cryptoKeys/myapp-wrap",
-    context: "my.service");
-```
-
-As with AWS KMS, any principal allowed to encrypt under the key can create a key file the wrapper
-accepts: give the application `roles/cloudkms.cryptoKeyDecrypter` only.
-[Wrap keys with Google Cloud KMS](docs/how-to/use-google-kms.md) covers creating the key, the role
-for each identity, and rotation.
-
-### Wrapping under HashiCorp Vault transit instead
-
-`HashiCorpVaultTransitKeyWrapper` (package `HkdfGuard.KeyWrapping.HashiCorpVault`) is an
-`IKeyWrapper` over one key in a Vault transit secrets engine, called over Vault's HTTP API with no
-SDK. The key is pinned by its path on every request; an optional context is bound as
-`associated_data`. The token comes from an `IVaultTokenSource` (`StaticVaultTokenSource` for one you
-hold), copied into pinned memory and zeroed once each request is sent. Pass in the token however
-your application is given it:
-
-```csharp
-using var token = new StaticVaultTokenSource(vaultToken); // HkdfGuard.Integration.HashiCorpVault; the Vault token, passed in or configured
-using var wrapper = new HashiCorpVaultTransitKeyWrapper(
-    new Uri("https://vault.example.com:8200"), "myapp-kek", token, context: "my.service");
-```
-
-- `WrapAsync` calls `encrypt` and `UnwrapAsync` calls `decrypt`. Without a context,
-  `GenerateAndWrapAsync` calls `datakey/wrapped`, so the plaintext DEK never leaves Vault; with one it
-  generates the DEK locally and calls `encrypt`, because `datakey/wrapped` ignores `associated_data`.
-  A response saying Vault ignored a parameter is refused, so a context is never silently dropped.
-- Give each role `update`, never `create`, on just the paths it calls: with `create`, `encrypt` on a
-  mistyped key name makes a new key. A process that only reads key files needs only `decrypt`.
-- The address must be https except on loopback; the wrapper follows no redirects, and retries
-  transient failures (no answer, 429, 5xx other than 501) with backoff and jitter.
-- Failures surface as `CryptographicException` naming Vault's status and errors; a failed unwrap
-  zeroes the caller's buffer. Key files are read through `HkdfGuard.SecureFile`, as for AWS KMS.
-
-[Wrap keys with HashiCorp Vault transit](docs/how-to/use-hashicorp-vault-transit.md) covers creating
-the key, the policy for each role, tokens and options.
-
 ### 2. Build a `KeyRing`
 
-`KeyRingBuilder` fluently collects a service name/cache-expiry/rotation
-policy, a shared `IKeyWrapper` and an `ICryptoProviderFactory`, and any number of wrapped-DEK
-files - one per version - then reads each file, mints its own `ICryptoProvider` (via
-`ICryptoProviderFactory.CreateAsync`), and wires it into a `DataEncryptionKey`.
-`WithEphemeralKey` registers a version whose key is instead generated fresh at build time (via
-`ICryptoProviderFactory.CreateEphemeralAsync`) and never written to disk - it shares the same
-`IKeyWrapper`/`ICryptoProviderFactory`, so no extra configuration is needed for it. Range checks
-happen in the setters (`WithServiceName`, `WithKeyRefreshInterval`, `WithMaxRefreshFailures`); `BuildAsync` checks that a key
-wrapper, a crypto provider factory, a key refresh interval (there's no default), and at least one key
-were configured. `BuildAsync` reads every key file through the key wrapper
-(`IKeyWrapper.ReadKeyFileAsync`). `NativeHkdfKeyWrapperV1` reads it through the native library's
-`hkdfguard_open_file`, which refuses a key file another account could have written or replaced (a
-link, junction or short name in its path, or loose ownership or permissions), and one that holds
-what looks like an unwrapped key: a refusal is a `FileNotFoundException`,
-`UnauthorizedAccessException` or `InvalidDataException` naming the native status (see
-[the CLI reference](docs/reference/cli.md#status-codes)). There is no fallback reader: every key
-wrapper must implement `ReadKeyFileAsync` itself, refusing a file that an untrusted account could
-have written or replaced, since whoever can replace a key file chooses the key new data is
-encrypted under. A wrapped key is at most `WrappedKeyLimits.MaxBytes` (512) bytes, which leaves
-room for larger keys and extra fingerprinting beyond today's 125-byte macOS payload; raising that
-one constant also resizes the buffer an ephemeral key is generated into. If anything fails or is cancelled partway through, every provider
-it already created is disposed.
+`KeyRingBuilder` fluently collects a service name, an `ICryptoProviderFactory`, the ring's default
+algorithm, and any number of keys - key files, one per version, and ephemeral keys. `BuildAsync`
+then opens each one through the factory and wires it into a `DataEncryptionKey`:
 
-Building is asynchronous only: `BuildAsync` reads the key files and reveals every key through the
-key wrapper without blocking a thread, which matters once the key wrapper is network-backed (a
-cloud KMS). There is no synchronous `Build()` - await it at startup.
+- each key file with `OpenKeyFileAsync(serviceName, Path.GetFullPath(path), algorithm)`. The path
+  is a string to .NET: the native library alone opens, reads and checks the file;
+- each ephemeral key with `CreateEphemeral(algorithm)`, or, with
+  `WithEphemeralKeyStorage(EphemeralKeyStorage.Native)`, `CreateNativeEphemeralAsync(serviceName,
+  algorithm)`.
+
+`BuildAsync` checks that a factory and at least one key were configured, that a service name was
+given if any key file or native ephemeral key needs one, and that no key file is registered at
+two versions. Opening a key file runs every check the library makes - the file's trust and
+location, the KEK, the policy, memory locking - so a bad key file fails here, as a
+`FileNotFoundException`, `UnauthorizedAccessException`, `InvalidDataException` or
+`CryptographicException` naming the native status (see
+[the CLI reference](docs/reference/cli.md#status-codes)). If anything fails or is cancelled partway
+through, every key it already created is disposed.
+
+Building is asynchronous only: a native ephemeral key is generated through the KEK, which on a TPM
+takes tens to hundreds of milliseconds, and `BuildAsync` does it on the thread pool. There is no
+synchronous `Build()` - await it at startup.
 
 ```csharp
 var ring = await new KeyRingBuilder()
-    .WithServiceName("my.service")
-    .WithKeyRefreshInterval(60)   // seconds, 1-300 - required before building
-    .WithMaxRefreshFailures(5) // optional: default 3; WithFailOpenOnRefreshFailure() opts out of failing closed
-    .WithKeyWrapper(new NativeHkdfKeyWrapperV1("my.service"))
-    .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory(logger)) // logger: ILogger<AesGcmCryptoProvider>
-    .WithKeyFile(version: 1, pathToFile: "/path/to/wrapped-dek-v1.bin")
-    .WithEphemeralKey(version: 2)
+    .WithServiceName("com.company.orders")
+    .WithCryptoProviderFactory(new NativeCryptoProviderFactory(logger)) // logger: ILogger<NativeCryptoProvider>, optional
+    .WithKeyFile(version: 1, pathToFile: "/etc/hkdfguard/keys/com.company.orders/v1.key")      // AES-256-GCM, the default
+    .WithKeyFile(version: 2, pathToFile: "/etc/hkdfguard/keys/com.company.orders/v2.key",
+        AeadAlgorithm.ChaCha20Poly1305)                                                         // as its pipeline wrote it
+    .WithEphemeralKey(version: 3)
     .BuildAsync(cancellationToken);
 ```
 
@@ -719,25 +629,38 @@ Registering additional key files at higher version numbers (e.g. during a rotati
 needed to advance `ring.CurrentVersion` - existing ciphertext tagged with older versions continues
 to decrypt correctly as long as those files stay registered.
 
-The ring owns its keys: disposing it disposes every key, which stops each provider's background
-refresh and zeroes its DEK. Prefer `await ring.DisposeAsync()` (or `await using`), which awaits each
-provider's refresh loop instead of blocking on it; `Dispose()` remains for `IDisposable` callers.
+The ring owns its keys: disposing it disposes every key. A managed key's DEK is zeroed, and a
+native ephemeral key's session is released. A key file's native session is the library's: it
+wipes it after `idle_seconds` without a call, or at process exit. Prefer
+`await ring.DisposeAsync()` (or `await using`); `Dispose()` remains for `IDisposable` callers.
+
+`NativeCryptoProviderFactory` remembers, for the life of the process, the algorithm each key file
+was opened with. Opening the same key file under the other algorithm, from any ring in the
+process, throws `InvalidOperationException`: one DEK is used with one algorithm.
 
 Or via `HkdfGuard.DependencyInjection`'s `AddKeyRingAsync`. The DI container can't construct a
 service asynchronously, so the ring is built eagerly, at registration - before the container
 exists - and then registered as a singleton. If a `KeyRing` is already registered, the call does
-nothing and the configure delegate is never run, so no keys are revealed for a ring that would be
+nothing and the configure delegate is never run, so no keys are opened for a ring that would be
 thrown away. Once the ring has been resolved, the container owns it and disposes it at shutdown:
 
 ```csharp
 await builder.Services.AddKeyRingAsync(ring => ring
-    .WithServiceName("my.service")
-    .WithKeyRefreshInterval(60)
-    .WithKeyWrapper(new NativeHkdfKeyWrapperV1("my.service"))
-    .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-    .WithKeyFile(version: 1, pathToFile: "/path/to/wrapped-dek-v1.bin"));
+    .WithCryptoProviderFactory(new NativeCryptoProviderFactory(logger))
+    .WithServiceName("com.company.orders")
+    .WithKeyFile(1, "/etc/hkdfguard/keys/com.company.orders/v1.key")           // AES-256-GCM
+    .WithKeyFile(2, "/etc/hkdfguard/keys/com.company.orders/v2.key", AeadAlgorithm.ChaCha20Poly1305));
 ```
 
+`HkdfGuard.Options`' `HkdfGuardOptions` holds the same settings for binding from configuration
+(`ServiceName`, `Algorithm`, `EphemeralKeyStorage`, the rotation and retention, `KeyFiles` - each a
+`Version`, `Path` and optional `Algorithm` - and `EphemeralKeys`), and `ApplyTo` applies them to a
+builder. The algorithm and storage are named as their enum members: `"ChaCha20Poly1305"`,
+`"Native"`.
+
+On Linux every key file must sit beneath a `[key_files]` root; a folder per service inside
+`/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys` needs no policy change. A key file anywhere else
+fails `BuildAsync` with `FileOutsideRoots` (-40).
 ### 3. Encrypt and decrypt
 
 ```csharp
@@ -760,18 +683,45 @@ reports a missing name as 0 bytes and an empty value would be indistinguishable 
 
 ### Ephemeral, in-memory-only keys
 
-For runtime encryption that doesn't need a durable, file-backed key at all,
-`ICryptoProviderFactory.CreateEphemeralAsync` generates and wraps a fresh DEK once via
-`IKeyWrapper.GenerateAndWrapAsync` - the plaintext DEK never crosses that call's return value, and
-nothing here is ever written to or read from a file. The key - and everything encrypted under
-it - lasts only as long as the process. Wrap the resulting `ICryptoProvider` in a
-`DataEncryptionKey`, exactly as for a file-backed key (or just call
-`KeyRingBuilder.WithEphemeralKey` - see above, which does exactly this):
+For runtime encryption that doesn't need a key file at all, `WithEphemeralKey` registers a version
+whose key is generated when the ring is built, never written anywhere, and lasts only as long as
+the process - and so does everything encrypted under it.
+
+By default it is a managed key: `InMemoryCryptoProvider`, a random 32-byte DEK in pinned memory,
+zeroed on dispose. No native library is needed, so a ring of managed ephemeral keys alone works
+anywhere:
 
 ```csharp
-var provider = await new AesGcmCryptoProviderFactory().CreateEphemeralAsync(
-    new NativeHkdfKeyWrapperV1("my.service"), expirySeconds: 60);
-await using var ephemeralKey = new DataEncryptionKey(provider);
+await using var ring = await new KeyRingBuilder()
+    .WithCryptoProviderFactory(new ManagedCryptoProviderFactory())
+    .WithEphemeralKey(version: 1)
+    .BuildAsync();
+```
+
+A managed key is protected only by the process's memory: a crash dump or a debugger that can read
+the process can read its DEK. Where that matters, make the ring's ephemeral keys native. The
+library then generates and wraps each one under the service's KEK and keeps its DEK in protected
+memory; the ring holds only the wrapped payload:
+
+```csharp
+await using var ring = await new KeyRingBuilder()
+    .WithServiceName("com.company.orders")
+    .WithCryptoProviderFactory(new NativeCryptoProviderFactory())
+    .WithEphemeralKeyStorage(EphemeralKeyStorage.Native) // every ephemeral version, rotated ones included
+    .WithEphemeralKey(version: 1)
+    .BuildAsync();
+```
+
+It needs a KEK for the service on the host, and a library that exports the wrapped-key functions
+(every 0.9.4 library does); without them `BuildAsync` throws, and never falls back to managed keys.
+See [Key concepts](#key-concepts) for what a native ephemeral key does and doesn't protect against,
+and [Key rotation](#key-rotation) for the session limit.
+
+A key can also be created outside a ring, through the factory, and wrapped in a
+`DataEncryptionKey`:
+
+```csharp
+await using var key = new DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 ```
 
 `DataEncryptionKey` shares its name with its namespace, so code that itself lives inside another
@@ -797,7 +747,7 @@ int written = secrets.Decrypt("Db-Password", buffer); // 0 if there's no such fi
 
 Each file must be encrypted for its own name, with the purpose
 `ProtectedConfigurationPurpose.For(name)`. That is what
-[pipeline protection](#pipeline-protection---encrypt-now-wrap-later) writes for the secret
+[pipeline protection](#pipeline-protection---encrypt-now-wrap-on-the-host) writes for the secret
 identifier `name`, and what `ring.CreateProtector(ProtectedConfigurationPurpose.For(name))`
 writes. A file copied under another name fails with a `CryptographicException` when it is
 loaded, and isn't cached, so a corrected file is read on the next lookup.
@@ -951,7 +901,7 @@ holds a token you already hold only in that protected form; nothing renews it, s
 every fetch fails with 403. The address must be https except on loopback, and the cache's own HTTP
 handler follows no redirects, which would carry the token elsewhere. To trust a private CA or
 present a client certificate, set `Tls` (`VaultTlsOptions`: PEM, or a password-protected PKCS#12
-key store whose password the key ring encrypts), the same options the transit key wrapper takes; to
+key store whose password the key ring encrypts), the same options `VaultClient` takes; to
 use a proxy other than the system's, pass a handler in the options (the cache's own handler
 uses the system proxy or `HTTPS_PROXY`, but always reaches a loopback address directly). A `SocketsHttpHandler` or `HttpClientHandler` follows
 redirects by default, and .NET drops only the `Authorization` header when it does, so the cache
@@ -1064,35 +1014,56 @@ public sealed class MySecretStoreCache(MyClient client, IKeyRing ring)
 }
 ```
 
-### Pipeline protection - encrypt now, wrap later
+### Pipeline protection - encrypt now, wrap on the host
 
-`IPipelineDataProtector` (in Abstractions) is for the moment before a durable KEK exists - e.g. a
-provisioning pipeline that must encrypt secrets in flight. It deliberately diverges from
-`IDataProtector`: rather than binding one purpose at construction, every `Encrypt`/`Decrypt` takes
-a `secretIdentifier` - the configuration key the value will be stored under, as its full path
-(`"ConnectionStrings:Admin"`). One instance - one key - protects many secrets, each bound to its
-own identifier, and a value moved to a different key fails authentication. Implementations bind
-the identifier as Additional Authenticated Data through `ProtectedConfigurationPurpose`, which
-every AEAD cipher supports (AES-GCM, ChaCha20-Poly1305, AES-GCM-SIV), so the interface isn't tied
-to one algorithm.
+`IPipelineDataProtector` (in Abstractions) is for the deployment pipeline, which has no native
+library, TPM or policy, and must encrypt secrets before any key file exists. It deliberately
+diverges from `IDataProtector`: rather than binding one purpose at construction, every
+`Encrypt`/`Decrypt` takes a `secretIdentifier` - the configuration key the value will be stored
+under, as its full path (`"ConnectionStrings:Admin"`). One instance - one key - protects many
+secrets, each bound to its own identifier, and a value moved to a different key fails
+authentication. Implementations bind the identifier as Additional Authenticated Data through
+`ProtectedConfigurationPurpose`, which every AEAD cipher supports, so the interface isn't tied to
+one algorithm.
 
-`PipelineDataProtector` implements it: a random 32-byte key generated in memory, one AES-GCM
-session for its whole lifetime (no key wrapper, no refresh), and every value stamped with the key
-version the key will later be registered under. Once the key is wrapped and registered at that
-version, `ProtectedConfigurationRoot.Decrypt(secretIdentifier)` reveals each value (or, directly,
+`PipelineDataProtector` (in `HkdfGuard.CryptoProvider.Managed`) implements it: a random 32-byte
+DEK generated in memory, one algorithm for its whole lifetime, and every value stamped with the
+key version the DEK's key file will be registered under. Once the DEK is wrapped on the host and
+registered at that version, with that algorithm, `ProtectedConfigurationRoot.Decrypt(secretIdentifier)`
+reveals each value (or, directly,
 `ring.CreateProtector(ProtectedConfigurationPurpose.For(secretIdentifier))`).
 
 ```csharp
-using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+    AeadAlgorithm.Aes256Gcm);                                                      // or ChaCha20Poly1305
 string formatted = protector.Encrypt("secret value", "ConnectionStrings:Admin");   // "enc::v3::..."
 
-// At the end of the pipeline, hand the key to the native platform's wrap process:
-ReadOnlySpan<char> base64Key = protector.GetKeyAsBase64();
+// At the end of the pipeline, pipe the DEK to hkdfguard: wrap --dek-stdin on the host, or
+// seal-dek --dek-stdin here for signed delivery.
+await protector.WriteDekAsync(tool.StandardInput.BaseStream);
 ```
 
+**The DEK exists in memory only, and is persisted only on the host.** The protector generates it
+and never accepts one: no constructor, method or option supplies a DEK, so every pipeline run, and
+every protector, has its own. It leaves the process only through `WriteDekAsync` or
+`GetKeyAsBase64`, to the `hkdfguard` tool, and must never be written to a secret store, a pipeline
+variable, an artifact, a cache or a log. Both hand over the DEK itself; for ChaCha20-Poly1305 the
+host derives the cipher's key from it, as the protector did.
+
+The host must register the key file at `KeyVersion`, with the same `Algorithm`: neither the key
+file nor the DEK records the algorithm. So have the pipeline emit the key file's configuration (the
+host's `KeyFiles` entry: `Version`, `Path`, `Algorithm`) along with the values, rather than set it
+by hand. [Deliver a DEK from a pipeline to a host](docs/how-to/deliver-a-dek.md) shows a whole
+pipeline: reading a secret store, signed and plaintext delivery, and that entry.
+
+The secret stores' pipeline writers (`HkdfGuard.Pipeline.AwsSecretsManager`, `.AzureKeyVault`,
+`.GoogleSecretManager` and `.HashiCorpVault`) take any `IPipelineDataProtector`, and write each
+secret's encrypted value in the layout `FilePerSecretCache` or `JsonSecretsFileReadOnlyCache` reads.
+
 `ProtectedConfigurationRoot` reads each value back with the same purpose the pipeline derived from
-its secret identifier, so the value only decrypts under the key it was written for - an attacker who can edit the configuration file can't move an admin connection
-string into a less-privileged setting.
+its secret identifier, so the value only decrypts under the key it was written for - an attacker
+who can edit the configuration file can't move an admin connection string into a less-privileged
+setting.
 
 The purpose is `HkdfGuard.EncryptedConfiguration:` plus the key with ASCII letters `a-z`
 upper-cased and every other character left as it is; its UTF-8 bytes are the AAD. A key that isn't
@@ -1106,55 +1077,26 @@ Values written under the earlier rule, which followed .NET's own case table, dec
 their keys are ASCII; any with non-ASCII letters must be re-encrypted, which the
 fresh-key-per-deployment model does anyway.
 
-`GetKeyAsBase64` returns a span over a buffer the protector owns. Disposing the protector zeroes
-the key and that buffer, so consume the span first and never copy it into a `string`.
+`WriteDekAsync` writes base64 of the DEK, with no line ending, from pinned memory it zeroes
+afterwards. `GetKeyAsBase64` returns a span over a buffer the protector owns, for a caller that
+must write the DEK itself; never copy it into a `string`. Disposing the protector zeroes the DEK,
+the ChaCha20-Poly1305 key derived from it, and that buffer.
 
-Hand the key to the native wrap tool on **standard input** with `--dek-stdin`, never as a
-command-line argument or environment variable. Process listings, shell history, CI logs and crash
-reports capture those; a pipe is visible only to the two processes on either end. Write it as bytes
-from a buffer you then zero, rather than through a `string` or a `TextWriter`, whose internal
-buffers can't be cleared:
-
-```csharp
-var start = new ProcessStartInfo(initializeToolPath) { RedirectStandardInput = true, UseShellExecute = false };
-foreach (var arg in new[] { "wrap", "--service-name", "my.service", "--key-file-path", keyFilePath, "--dek-stdin" })
-    start.ArgumentList.Add(arg);
-// Add --group <a local group> to let your application's account read the key file; without it,
-// only the file's owner can.
-
-using var tool = Process.Start(start)!;
-var base64Key = protector.GetKeyAsBase64();
-Span<byte> ascii = stackalloc byte[base64Key.Length];
-try
-{
-    Encoding.ASCII.GetBytes(base64Key, ascii);
-    tool.StandardInput.BaseStream.Write(ascii);
-    tool.StandardInput.BaseStream.Flush();
-}
-finally
-{
-    CryptographicOperations.ZeroMemory(ascii);
-}
-tool.StandardInput.Close();
-tool.WaitForExit();
-protector.Dispose(); // zeroes the key and its base64 form
-```
-
-Every platform's tool also accepts `--dek-file <path>`. Prefer stdin: a file leaves the key on disk until
-it is securely deleted. On macOS, pass `--fingerprint <hex>` as well, so the tool refuses to write a
-key file under any KEK other than the one recorded at provisioning.
+Hand the DEK to the tool on **standard input** with `--dek-stdin`, never as a command-line argument
+or environment variable. Process listings, shell history, CI logs and crash reports capture those;
+a pipe is visible only to the two processes on either end. Every platform's tool also accepts
+`--dek-file <path>`. Prefer stdin: a file leaves the key on disk until it is securely deleted.
 
 ## Diagnostics
 
 All telemetry lives in `HkdfGuard.Diagnostics`. `HkdfGuardTelemetry` exposes one
 `ComponentTelemetry` per component (`Root`, `Cache`, `DataProtection`, `EncryptedConfiguration`,
-`CryptoProviderAesGcm256`, `KeyWrapping`), each with its own `ActivitySource`/`Meter` and an
+`CryptoProviderManaged`), each with its own `ActivitySource`/`Meter` and an
 `EnableSensitiveLogging` flag - `Root`/`Cache`/`DataProtection`/`EncryptedConfiguration` share one
-flag; `CryptoProviderAesGcm256` and `KeyWrapping` each keep their own, independent flag. When
-enabled, operations emit a fixed-name `hkdfguard.sensitive_operation` debug event. Raw key,
-plaintext, and ciphertext bytes are never logged, regardless of this setting, but what the event
-does carry is not nothing - decide before turning it on in production whether your tracing backend
-may hold it:
+flag; `CryptoProviderManaged` keeps its own, independent flag. When enabled, operations emit a
+fixed-name `hkdfguard.sensitive_operation` debug event. Raw key, plaintext, and ciphertext bytes
+are never logged, regardless of this setting, but what the event does carry is not nothing -
+decide before turning it on in production whether your tracing backend may hold it:
 
 - **Identifiers**: cache entry names, configuration keys, and protector purposes
   (`hkdfguard.name`). These often say what a secret is ("ConnectionStrings:Admin"). With a logger,
@@ -1165,12 +1107,22 @@ may hold it:
 - **Key versions**: which version encrypted a value, and whether an added version became current.
 
 Activities come from `HkdfGuard.Abstractions` (`ProtectedCacheBase`, on `Root`), `HkdfGuard.Cache`
-(`Cache`), `HkdfGuard.DataEncryptionKey` (`DataProtection`), `HkdfGuard.CryptoProvider.AesGcm256`
-(`CryptoProviderAesGcm256`, and `DataProtection` for `PipelineDataProtector`) and
-`HkdfGuard.EncryptedConfiguration` (`EncryptedConfiguration`). Nothing emits on `KeyWrapping` yet:
-the key wrappers (`NativeHkdfKeyWrapperV1`, `AwsKmsKeyWrapper`, `AzureKeyVaultKeyWrapper`) and
-`HkdfGuard.SecureFile` record no activities of their own, so wrapping, unwrapping and key-file
-reads show up in a trace only inside the key ring or provider activity that called them, if any.
+(`Cache`), `HkdfGuard.DataEncryptionKey` (`DataProtection`), `HkdfGuard.CryptoProvider.Managed`
+(the `HkdfGuard.CryptoProvider.Managed` source, `CryptoProviderManaged`, and `DataProtection` for
+`PipelineDataProtector`) and `HkdfGuard.EncryptedConfiguration` (`EncryptedConfiguration`). Each
+key's encrypt and decrypt activity carries the key's `algorithm`, and the ring's
+`hkdfguard.data_protection.key_ring.rotate_ephemeral` activity a `trigger`, `schedule` or `limit`.
+`HkdfGuard.Native` records no activities of its own: a native encrypt or decrypt shows up inside
+the key's activity.
+
+**What the native library reports instead.** Key file sessions - refreshes, suspensions,
+resumptions, encryption budget warnings and age limits - are the native library's, and it writes
+them to its own audit log (on Linux, the systemd journal): events 1008-1011 and 2009-2011 for
+sessions, 2014 when a DEK reaches an age limit. Point operators there. `NativeCryptoProviderFactory`
+takes an optional `ILogger<NativeCryptoProvider>`, to which each key logs, once per change, what
+its callers will see: critical when key access is suspended and information when it resumes, an
+error when it reaches its encryption limit, and critical when its DEK is past the policy's
+`encrypt_max_age_seconds` or `max_age_seconds`.
 
 Independently of this flag, failures are always recorded on the current activity
 (`RecordException`), and an exception message can name the entry involved - for example a
@@ -1199,34 +1151,46 @@ dotnet test test/HkdfGuard.DataEncryptionKey.Test --collect:"XPlat Code Coverage
 
 Every library is at 100% line and branch coverage, with two documented exceptions:
 
-- **Native bindings** (`LinuxHkdfGuardKmsLibrary`/`MacOsHkdfGuardKmsLibrary`/
-  `WindowsHkdfGuardKmsLibrary`, the `WinTrust` signature check, and the system calls in
-  `MacOsNative` and `LinuxNative`) are marked `[ExcludeFromCodeCoverage]`. They are thin P/Invoke
+- **Native bindings** (`FunctionPointerApi`, the native library's own function table, the
+  `WinTrust` signature check, the system calls in `MacOsNative` and `LinuxNative`, and the thin
+  members over them, such as `NativeAead` in `HkdfGuard.Native`) are marked
+  `[ExcludeFromCodeCoverage]`. They are thin P/Invoke
   bindings that can only run on their own operating system. The loaders' decisions are covered
   everywhere: the Windows checks run against the real installed DLL on Windows, the macOS and
   Linux checks run against simulated filesystems on every platform, and the Linux checks also run
   against the real filesystem and the installed package on Linux. `NativeProcessHardening.Apply()`
   hardens the whole test host, so its tests (Windows and Linux) run only when a runsettings file
   sets `HKDFGUARD_TEST_PROCESS_HARDENING` to `1`.
-- **`AesGcmCryptoProvider`'s refresh loop and `KeyRing`'s ephemeral rotation loop** each have one
-  unreachable branch: the loop's exit when its `PeriodicTimer` reports it has been disposed. Each
-  timer is local to its loop and disposed only after it, so this never happens; the check stays as
-  a guard against a future busy loop.
+- **`KeyRing`'s ephemeral rotation loop** has one unreachable branch: the loop's exit when its
+  `PeriodicTimer` reports it has been disposed. The timer is local to its loop and disposed only
+  after it, so this never happens; the check stays as a guard against a future busy loop.
 
-`NativeKeyWrappingIntegrationTests` make real calls against a provisioned service. They are
-reported as skipped, never passed, unless `HKDFGUARD_TEST_SERVICE` names one. Set
-`HKDFGUARD_TEST_SERVICE_OTHER` to a second provisioned service to test cross-service isolation
-against a different KEK. Set them in a runsettings file, which `dotnet test` applies to the test
-process only; `.gitignore` excludes `*.runsettings`. Create `native.runsettings` in the repository
-root:
+`HkdfGuard.Native.Test` covers `HkdfGuard.Native` with a fake native library on every platform:
+every native status's exception, the plaintext zeroed on every path, and bad lengths from the
+library refused. The compatibility corpus in `HkdfGuard.DataEncryptionKey.Test`, generated from
+0.9.2 before the value form changed and never edited, checks that values written then still read
+back through every cache and `ProtectedConfigurationRoot`.
+
+### Native integration tests
+
+The native integration tests make real calls against an installed native library (0.9.4 or later)
+and a provisioned service. They are reported as skipped, never passed, where their platform,
+library or service isn't there. `HKDFGUARD_TEST_SERVICE` names the service. On Windows and macOS it
+defaults to `com.hkdfguard.integration.test.221`, which every HkdfGuard port shares, when the
+installed library reports that service provisioned; on Linux it must be set.
+`HKDFGUARD_TEST_SERVICE_OTHER` names a second one, for the cross-service checks. Set them in a
+runsettings file, which `dotnet test` applies to the test process only; `.gitignore` excludes
+`*.runsettings`. Create `native.runsettings` in the repository root:
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
 <RunSettings>
   <RunConfiguration>
     <EnvironmentVariables>
-      <HKDFGUARD_TEST_SERVICE>hkdfguard.integrationtest</HKDFGUARD_TEST_SERVICE>
-      <!-- <HKDFGUARD_TEST_SERVICE_OTHER>[second service]</HKDFGUARD_TEST_SERVICE_OTHER> -->
+      <HKDFGUARD_TEST_SERVICE>com.hkdfguard.integration.test.221</HKDFGUARD_TEST_SERVICE>
+      <HKDFGUARD_TEST_SERVICE_OTHER>com.hkdfguard.integration.test.221.other</HKDFGUARD_TEST_SERVICE_OTHER>
+      <!-- Linux, where the library enforces key file roots: -->
+      <!-- <HKDFGUARD_TEST_KEY_FILE_ROOTS>1</HKDFGUARD_TEST_KEY_FILE_ROOTS> -->
       <!-- <HKDFGUARD_TEST_PROCESS_HARDENING>1</HKDFGUARD_TEST_PROCESS_HARDENING> -->
     </EnvironmentVariables>
   </RunConfiguration>
@@ -1234,102 +1198,70 @@ root:
 ```
 
 ```bash
-hkdfguard provision --service-name hkdfguard.integrationtest   # elevated on Windows
-dotnet test test/HkdfGuard.KeyWrapping.V1.Test --settings native.runsettings
+dotnet test test/HkdfGuard.Native.Interop.Test --settings native.runsettings
+dotnet test test/HkdfGuard.Native.Test --settings native.runsettings
 ```
 
-On a Linux host with a TPM, the package installs no policy, so nothing can be provisioned until
-root adds one. `scripts/provision-linux-test-key.sh` does that for a test host running hkdfguard
-0.9.4 or later: run it with `sudo` from the account that runs the tests (which must be in the `tss`
-group and the TPM key directory's group, `hkdfguard`). It writes a policy that requires the TPM,
-provisions the test service and `<service>.other` as root, pins the TPM's storage root key and both
-keys' Names, makes each key's authValue file readable by the test account's own group, and confirms
-that account can use both keys. Re-running it keeps the keys and their pins. It never replaces a
-policy it didn't write; `--reprovision` replaces both test keys, and `--remove` retires them and
-removes its policy. With it in place,
-`LinuxNativeIntegrationTests` also run: they check the exact Linux status codes, the native
-library's own service-name and length checks, that a failed unwrap zeroes the caller's buffer,
-that tampering anywhere in a payload is refused, and that a key file written by
-`hkdfguard wrap` unwraps through `NativeHkdfKeyWrapperV1`.
+- **`HkdfGuard.Native.Interop.Test`** checks the loaders and the binding against the real library:
+  `LinuxNativeLibraryLoaderSystemTests`, `WindowsNativeLibraryLoaderTests` (installed-library
+  cases), `NativeInteropIntegrationTests` (the exact status codes, the library's own name and
+  length checks, outputs zeroed on failure, tampering refused) and `NativeProcessHardeningTests`.
+- **`HkdfGuard.Native.Test`** checks the runtime end to end:
+  - `NativeKeyFileIntegrationTests`: the shared AEAD vectors' DEK, delivered with
+    `hkdfguard wrap`, decrypts every vector under both algorithms; round trips; wrong AAD,
+    flipped bits and truncation refused; missing, untrusted and pre-0.9.4 key files; and, with
+    `HKDFGUARD_TEST_KEY_FILE_ROOTS=1`, a key file outside every root refused with -40.
+  - `PipelineToHostIntegrationTests`: `PipelineDataProtector`, under each algorithm, writes values
+    and pipes its DEK to `hkdfguard wrap`, and a ring over the key file reads every value back.
+  - `NativeEphemeralKeyIntegrationTests`: a ring of native ephemeral keys round-trips under each
+    algorithm, two keys don't read each other's values, and a service with no KEK fails
+    `BuildAsync`.
+  - `NativeSecretSourceIntegrationTests`: a password written by `hkdfguard protect` reads back as
+    text and bytes, and is refused under another secret name or service.
+  - `NativePolicyIntegrationTests`: `max_wrapped_sessions` and `encrypt_max_age_seconds` enforced,
+    for key files and native ephemeral keys.
+    They need the policy changed first, so they run only when `HKDFGUARD_TEST_MAX_WRAPPED_SESSIONS`
+    or `HKDFGUARD_TEST_ENCRYPT_MAX_AGE_SECONDS` says it was, and only on their own
+    (`--filter FullyQualifiedName~NativePolicyIntegrationTests`).
 
-Set `HKDFGUARD_TEST_SERVICE` in `native.runsettings` to `com.hkdfguard.integration.test.221`, then:
+The tests use six key files at once, within the library's default `max_sessions` of 8.
+
+**Linux.** The package installs no policy, so nothing can be provisioned until root adds one.
+`scripts/provision-linux-test-key.sh` does that for a test host running hkdfguard 0.9.4 or later:
+run it with `sudo` from the account that runs the tests (which must be in the `tss` group and the
+TPM key directory's group, `hkdfguard`). It writes a policy that requires the TPM, provisions the
+test service and `<service>.other` as root, pins the TPM's storage root key and both keys' Names,
+makes each key's authValue file readable by the test account's own group, and confirms that account
+can use both keys. It also creates `/var/lib/hkdfguard/keys/<test user>-tests`, owned by the test
+account, mode 0700: the library reads key files only beneath its key file roots, and only root can
+make a folder there, so the tests write every key file in it, one subfolder per run. Re-running the
+script keeps the keys and their pins. It never replaces a policy it didn't write; `--reprovision`
+replaces both test keys, and `--remove` retires them and removes its policy.
 
 ```bash
 sudo scripts/provision-linux-test-key.sh
-dotnet test test/HkdfGuard.KeyWrapping.V1.Test --settings native.runsettings
+dotnet test test/HkdfGuard.Native.Test --settings native.runsettings
 ```
 
-`AwsKmsIntegrationTests` make real calls against a symmetric KMS key. They are reported as skipped,
-never passed, unless `HKDFGUARD_TEST_AWS_KMS_KEY_ID` names one, which the git-ignored
-`aws.runsettings` does. Credentials and region come from the SDK's usual chain (for example the
-profile `aws configure` writes). The tests never create, alter or delete a key:
+**Windows.** `scripts/provision-windows-test-key.ps1` provisions `com.hkdfguard.integration.test.221`
+(elevated). It also retires the legacy per-platform test KEK `com.hkdfguard.native.windows.test`,
+after asking (`-KeepLegacyKey` keeps it), and `-Remove` retires the test KEKs instead - each only
+after `hkdfguard status` confirms its fingerprint (`-WhatIf` shows what would be deleted). The
+installed-library cases need `%ProgramFiles%\HkdfGuard\v1\HkdfGuard.dll`.
 
-```powershell
-dotnet test test/HkdfGuard.KeyWrapping.AwsKms.Test --settings aws.runsettings
-```
-
-[Run the AWS KMS integration tests](docs/how-to/run-aws-kms-integration-tests.md) sets up a test
-key, a low-privilege IAM user and the runsettings file.
-
-`AzureKeyVaultIntegrationTests` make real calls against an RSA wrapping key and an EC P-256
-signing key. They are reported as skipped, never passed, unless `HKDFGUARD_TEST_AZURE_WRAP_KEY_ID`
-and `HKDFGUARD_TEST_AZURE_SIGN_KEY_ID` both name one, which the git-ignored `azure.runsettings`
-does. Credentials come from `DefaultAzureCredential` (for example `az login`):
-
-```powershell
-dotnet test test/HkdfGuard.KeyWrapping.AzureKeyVault.Test --settings azure.runsettings
-```
-
-[Run the Azure Key Vault integration tests](docs/how-to/run-azure-key-vault-integration-tests.md)
-sets up a test vault, both keys and your role on them.
-
-`GoogleKmsIntegrationTests` make real calls against a symmetric Cloud KMS key. They are reported
-as skipped, never passed, unless `HKDFGUARD_TEST_GOOGLE_KMS_KEY_NAME` names one, which the
-git-ignored `google.runsettings` does. Credentials come from Application Default Credentials (for
-example `gcloud auth application-default login`):
-
-```powershell
-dotnet test test/HkdfGuard.KeyWrapping.GoogleKms.Test --settings google.runsettings
-```
-
-[Run the Google Cloud KMS integration tests](docs/how-to/run-google-kms-integration-tests.md) sets
-up a test key and your role on it.
-
-### Native integration test coverage
-
-The same platform native integration cases exist in every HkdfGuard port (.NET, Java, Python, Go,
-Node). In `HkdfGuard.KeyWrapping.V1.Test` each platform's suite is reported as skipped - never
-passed - where its platform, library or service isn't there:
-
-- **Windows** - `WindowsNativeLibraryLoaderTests` (installed-library cases), `NativeKeyFileTests`,
-  `NativeKeyWrappingIntegrationTests`, `NativeEndToEndTests`, `NativeProcessHardeningTests`. The
-  installed-library cases run wherever `%ProgramFiles%\HkdfGuard\v1\HkdfGuard.dll` is installed;
-  the round trips also need a provisioned KEK - `HKDFGUARD_TEST_SERVICE`, or
-  `com.hkdfguard.integration.test.221` (`scripts/provision-windows-test-key.ps1`), which the
-  installed library's `hkdfguard_kek_exists` confirms. The script also retires the legacy
-  per-platform test KEK `com.hkdfguard.native.windows.test`, after asking (`-KeepLegacyKey` keeps
-  it), and `-Remove` retires the test KEKs instead - each only after `hkdfguard status` confirms its
-  fingerprint (`-WhatIf` shows what would be deleted).
-- **Linux** - `LinuxNativeLibraryLoaderSystemTests` run against the real filesystem and dynamic
-  linker on any Linux host, with their installed-library cases needing the `libhkdfguard1`
-  package; `LinuxNativeIntegrationTests` also need `HKDFGUARD_TEST_SERVICE`, and some
-  `HKDFGUARD_TEST_SERVICE_OTHER`, the policy's `tpm.require_pinned_names`, or `/usr/bin/hkdfguard`
-  (see `scripts/provision-linux-test-key.sh` above). The Linux library refuses a key file below
-  any group- or other-writable directory, sticky or not, so the tests that write one use a private
-  (0700) folder under `$XDG_RUNTIME_DIR` or `~/.cache/hkdfguard-tests` - never `/tmp` - and are
-  reported as skipped, with the reason, where neither is trusted.
-- **macOS** - `MacOsNativeIntegrationTests` run on macOS against the real filesystem and Security
-  framework, with their installed-library cases needing `libhkdfguard.dylib` at
-  `/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`) and `hkdfguard`
-  beside it. The shared round trips run against `HKDFGUARD_TEST_SERVICE`, or
-  `com.hkdfguard.integration.test.221` when `hkdfguard status` reports it present.
-  The first call under that service from a freshly built test host can raise a keychain dialog
-  ("Always Allow"); if nobody answers it within 60 seconds the tests fail and say so, rather than
-  hang.
+**macOS.** The installed-library cases need `libhkdfguard.dylib` at
+`/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`) and `hkdfguard` beside it. The
+first call under the test service from a freshly built test host can raise a keychain dialog
+("Always Allow"); if nobody answers it within 60 seconds the tests fail and say so, rather than
+hang.
 
 `NativeProcessHardeningTests` harden the test host itself, so they also need
 `HKDFGUARD_TEST_PROCESS_HARDENING` set to `1` in the runsettings file, and are best run one at a
 time.
+
+The secret-store caches and pipeline writers have integration tests of their own against real
+stores (`HKDFGUARD_TEST_AWS_*`, `HKDFGUARD_TEST_AZURE_*`, `HKDFGUARD_TEST_GOOGLE_*`,
+`HKDFGUARD_TEST_VAULT_*`), skipped unless their variables are set.
 
 Native release artifacts are never committed: `.gitignore` excludes every `runtimes/` folder.
 

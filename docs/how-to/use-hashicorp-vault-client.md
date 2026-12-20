@@ -44,7 +44,7 @@ To trust a private CA or present a client certificate, set `Tls` to a `VaultTlsO
 PEM, as vault-client-go does, or a password-protected PKCS#12 trust store (`TrustStoreFile`) and
 client key store (`ClientKeyStoreFile`). A store's password is given encrypted, by a protector on
 your key ring created for `VaultTlsOptions.PasswordPurpose` (`VaultTlsOptions.ProtectPassword`),
-and decrypted only while the store is read. The transit key wrapper and the secret cache take the
+and decrypted only while the store is read. The secret cache and the pipeline writer take the
 same `VaultTlsOptions` through their own `Tls` option.
 
 A few rules keep these settings from reaching further than you meant:

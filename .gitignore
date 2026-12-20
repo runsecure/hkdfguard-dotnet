@@ -63,7 +63,7 @@ nunit-*.xml
 *.user
 **/.DS_Store
 
-# Native release artifacts (e.g. src/HkdfGuard.KeyWrapping.V1/runtimes/) are distributed and
+# Native release artifacts (e.g. src/HkdfGuard.Native.Interop/runtimes/) are distributed and
 # installed separately, never committed. Matches a runtimes folder at any depth.
 runtimes/
 
@@ -72,3 +72,13 @@ runtimes/
 
 # Command output a tool writes beside the solution (e.g. a restore/benchmark run log). Never committed.
 .output.txt
+
+# Test Logs
+*.log
+
+# BenchmarkDotNet output: only the Markdown report tables (results/*.md) are committed. Its logs,
+# CSV and HTML reports, and anything else it writes stay local.
+BenchmarkDotNet.Artifacts/*
+!BenchmarkDotNet.Artifacts/results/
+BenchmarkDotNet.Artifacts/results/*
+!BenchmarkDotNet.Artifacts/results/*.md

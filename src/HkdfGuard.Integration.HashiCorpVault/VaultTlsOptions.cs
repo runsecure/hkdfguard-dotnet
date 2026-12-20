@@ -6,7 +6,7 @@ using HkdfGuard.Abstractions;
 namespace HkdfGuard.Integration.HashiCorpVault;
 
 /// <summary>
-/// Which certificates the client - or the HashiCorp Vault transit key wrapper or secret cache -
+/// Which certificates the client - or the HashiCorp Vault secret cache or pipeline writer -
 /// trusts Vault's to be signed by, and which it presents for the cert auth method
 /// (https://developer.hashicorp.com/vault/docs/auth/cert) or a Vault requiring mutual TLS. Applied
 /// to the SocketsHttpHandler requests go through; all unset, the operating system's trust store

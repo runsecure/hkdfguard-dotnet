@@ -11,7 +11,7 @@ namespace HkdfGuard.Integration.HashiCorpVault;
 /// <summary>
 /// The rules every HkdfGuard request to Vault follows, for code that makes its own requests rather
 /// than going through <see cref="VaultClient"/> - HashiCorpVaultSecretCache and
-/// HashiCorpVaultTransitKeyWrapper, which read secrets and keys into pinned memory themselves:
+/// HashiCorpVaultSecretPipelineWriter, which read secrets into pinned memory themselves:
 /// where requests may go, which tokens and paths can be sent, how a token is put on a request and
 /// wiped once it has gone, which failures are worth retrying and how long to wait, and what Vault's
 /// error responses say.
@@ -24,10 +24,10 @@ public static class VaultHttp
     /// <summary>The longest wait <see cref="RetryDelay"/> returns, jitter aside.</summary>
     public static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(10);
 
-    /// <summary>The fewest retries the secret cache and the transit key wrapper allow.</summary>
+    /// <summary>The fewest retries the secret cache and the pipeline writer allow.</summary>
     public const int MinRetryCount = 3;
 
-    /// <summary>The most retries the secret cache and the transit key wrapper allow.</summary>
+    /// <summary>The most retries the secret cache and the pipeline writer allow.</summary>
     public const int MaxRetryCount = 10;
 
     private const string TokenHeader = "X-Vault-Token";
@@ -162,7 +162,7 @@ public static class VaultHttp
     }
 
     /// <summary>
-    /// Checks the settings the secret cache and the transit key wrapper share: where the engine is
+    /// Checks the settings the secret cache and the pipeline writer share: where the engine is
     /// mounted, the namespace, each attempt's timeout, and how often and how soon to retry.
     /// </summary>
     /// <param name="paramName">The options' parameter name, which the exceptions carry.</param>

@@ -8,10 +8,11 @@ It takes about 20 minutes. You need:
 
 - Windows 10 or 11, or Windows Server 2019 or later, with administrator rights for one step.
 - The .NET 10 SDK.
-- The HkdfGuard native package for Windows.
+- The HkdfGuard native package for Windows, 0.9.4 or later.
 
 macOS and Linux work the same way with different install paths and tool options; see the
 [CLI reference](reference/cli.md#macos) for macOS and its [Linux section](reference/cli.md#linux).
+On Linux, key files must also go in a folder the native policy allows; step 5 says where.
 
 ## How the pieces fit
 
@@ -20,19 +21,21 @@ HkdfGuard never holds your master key. There are two keys:
 - The **KEK** (key-encryption key) lives in the TPM, or in the Windows software key store when
   there is no TPM. It never leaves it. Each KEK is identified by a **service name**, such as
   `com.example.myapp`.
-- A **DEK** (data encryption key) is what actually encrypts your data, with AES-256-GCM. On disk
-  it exists only *wrapped*, encrypted under the KEK. Your process asks the native library to unwrap
-  it at startup and holds it in memory that is zeroed when you're done.
+- A **DEK** (data encryption key) is what actually encrypts your data, with AES-256-GCM or
+  ChaCha20-Poly1305. On disk it exists only *wrapped*, encrypted under the KEK. The native library
+  unwraps it into its own protected memory and does the encryption there, so your process never
+  holds the DEK.
 
 Two separate things are installed:
 
 | Part | Where it comes from | What it does |
 |---|---|---|
 | The .NET libraries | NuGet, or a project reference | Everything your code calls |
-| `HkdfGuard.dll` and `hkdfguard.exe` | The HkdfGuard native package, installed to `%ProgramFiles%\HkdfGuard\v1` | Hold and use the KEK |
+| `HkdfGuard.dll` and `hkdfguard.exe` | The HkdfGuard native package, installed to `%ProgramFiles%\HkdfGuard\v1` | Hold and use the KEK, read key files, and encrypt and decrypt |
 
 The .NET library loads `HkdfGuard.dll` only from that folder, and only after checking its
-folder permissions and its signature. It never searches `PATH` or your application folder.
+folder permissions, its signature and its version. It never searches `PATH` or your application
+folder.
 
 ## 1. Install the native package
 
@@ -84,8 +87,7 @@ Create a console app and add the libraries:
 dotnet new console -n HkdfGuardDemo
 cd HkdfGuardDemo
 dotnet add package HkdfGuard.DataEncryptionKey
-dotnet add package HkdfGuard.CryptoProvider.AesGcm256
-dotnet add package HkdfGuard.KeyWrapping.V1
+dotnet add package HkdfGuard.Native
 ```
 
 > **TODO (maintainer):** confirm these package IDs once the packages are published.
@@ -93,15 +95,14 @@ dotnet add package HkdfGuard.KeyWrapping.V1
 Replace `Program.cs` with:
 
 ```csharp
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.Abstractions;
 using HkdfGuard.DataEncryptionKey;
-using HkdfGuard.KeyWrapping.V1;
+using HkdfGuard.Native;
 
 await using var ring = await new KeyRingBuilder()
     .WithServiceName("com.example.myapp")
-    .WithKeyWrapper(new NativeHkdfKeyWrapperV1("com.example.myapp"))
-    .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-    .WithKeyRefreshInterval(60)
+    .WithCryptoProviderFactory(new NativeCryptoProviderFactory())
+    .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
     .WithEphemeralKey(version: 1)
     .BuildAsync();
 
@@ -123,21 +124,26 @@ The launch code is 0000
 
 What happened:
 
-- `BuildAsync` asked the native library to generate a fresh DEK and wrap it under your KEK. It
-  then unwrapped it into protected memory. The plaintext DEK was never on disk.
-- `enc::v1::...` is the stored form: `v1` is the key version, and the rest is the AES-GCM
-  ciphertext in base64.
+- `BuildAsync` asked the native library to generate a fresh DEK and wrap it under your KEK. The
+  ring keeps only the wrapped form, in memory. The plaintext DEK was never on disk, and never in
+  your process.
+- `enc::v1::...` is the stored form: `v1` is the key version, and the rest is the ciphertext in
+  base64. The key is AES-256-GCM, the default; `.WithAlgorithm(AeadAlgorithm.ChaCha20Poly1305)`
+  would make it ChaCha20-Poly1305.
 - `"customer-notes"` is the protector's **purpose**. It is bound into every value, so a value
   encrypted by one protector never decrypts under a protector with another name.
-- `WithKeyRefreshInterval(60)` makes the library re-check the KEK every 60 seconds. If the KEK
-  stops being available (it was deleted, or your account lost access), encryption stops after
-  three failed checks, about three minutes, until access returns. The interval is also each
-  check's deadline: a check that takes longer counts as failed, so don't go below about 10
-  seconds on a TPM, which can be slow to answer when it is busy.
+- The native library re-checks the KEK on a timer, once a minute by default. If the KEK stops being
+  available (it was deleted, or your account lost access), encryption and decryption stop after
+  three failed checks, until access returns. The machine's HkdfGuard policy sets those numbers, not
+  your code.
 
 **The catch:** an ephemeral key exists only in this process. Run the program again and the first
 value can't be decrypted, because that key is gone. That's right for short-lived data such as
 session tokens. Data you store needs a key file.
+
+Without `WithEphemeralKeyStorage(EphemeralKeyStorage.Native)`, the ephemeral key is a managed one:
+a random DEK in your process's memory, with no KEK. It needs no native library at all, but a crash
+dump or debugger that reads your process can read it.
 
 ## 4. Understand key files
 
@@ -150,57 +156,50 @@ reads the DEK on standard input, wraps it under the service's KEK, and writes th
 only its owner can read and write it. Its `--group` option adds a local group whose members can
 read the file too: the group your application's account is in.
 
-Your application reads the key file through the native library, which refuses one that another
-account could have written or replaced. Keep key files in a folder only administrators and
-deployers can write to, reached through real folders (no links, junctions or short names like
-`PROGRA~1`), and never under `C:\ProgramData`.
+Only the native library reads key files. Your application passes it the path; the library refuses
+a key file that another account could have written or replaced. Keep key files in a folder only
+administrators and deployers can write to, reached through real folders (no links, junctions or
+short names like `PROGRA~1`), and never under `C:\ProgramData`.
 
 Whether `wrap` needs elevation, and which accounts may use a service's KEK, is up to the native
 library on each platform; see `hkdfguard wrap --help` and the native library's documentation.
 
-Where does the DEK come from? In a deployment pipeline, use `PipelineDataProtector`. It
-generates a key in memory and can encrypt your configuration secrets under it. At the end of the
-pipeline you pass that same key to `wrap`. This tutorial skips the configuration secrets and only
-creates the file.
+Where does the DEK come from? In a deployment pipeline, `PipelineDataProtector` generates it in
+memory and encrypts your configuration secrets under it. At the end of the pipeline it hands the
+same DEK to `wrap`, and nowhere else. This tutorial skips the configuration secrets and only
+creates the file. [Deliver a DEK from a pipeline to a host](how-to/deliver-a-dek.md) shows the
+whole pipeline.
 
 ## 5. Create a key file
 
-Add this method to your program. It generates a DEK, passes it to `wrap` on standard input, and
-zeroes every copy it controls:
+Add this method to your program. It generates a DEK and writes it to `wrap`'s standard input,
+from memory it zeroes afterwards:
 
 ```csharp
 using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 
-static void CreateKeyFile(string toolPath, string serviceName, string keyFilePath, string group)
+static async Task CreateKeyFileAsync(string toolPath, string serviceName, string keyFilePath, string group)
 {
-    using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
+    using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1,
+        AeadAlgorithm.Aes256Gcm);
 
     var start = new ProcessStartInfo(toolPath) { RedirectStandardInput = true, UseShellExecute = false };
     foreach (var arg in new[] { "wrap", "--service-name", serviceName, "--key-file-path", keyFilePath, "--group", group, "--dek-stdin" })
         start.ArgumentList.Add(arg);
 
     using var tool = Process.Start(start)!;
-    var base64Key = protector.GetKeyAsBase64();
-    Span<byte> ascii = stackalloc byte[base64Key.Length];
-    try
-    {
-        Encoding.ASCII.GetBytes(base64Key, ascii);
-        tool.StandardInput.BaseStream.Write(ascii);
-        tool.StandardInput.BaseStream.Flush();
-    }
-    finally
-    {
-        CryptographicOperations.ZeroMemory(ascii);
-    }
+    await protector.WriteDekAsync(tool.StandardInput.BaseStream);
     tool.StandardInput.Close();
-    tool.WaitForExit();
+    await tool.WaitForExitAsync();
     if (tool.ExitCode != 0)
         throw new InvalidOperationException($"hkdfguard wrap failed with exit code {tool.ExitCode}.");
 }
 ```
+
+The key file doesn't record the algorithm. Whatever registers it must name the one its protector
+used, here AES-256-GCM.
 
 Before you call it on Windows, prepare the folder it writes to. The native library refuses a key
 file anywhere under `C:\ProgramData`, where every user may create entries, and in a folder created
@@ -208,10 +207,15 @@ directly under `C:\` with its default permissions. From an elevated PowerShell, 
 a folder of their own, with inherited permissions removed:
 
 ```powershell
-New-Item -ItemType Directory -Force C:\HkdfGuardKeys\myapp | Out-Null
+New-Item -ItemType Directory -Force C:\HkdfGuardKeys\com.example.myapp | Out-Null
 icacls C:\HkdfGuardKeys /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" "HkdfGuardDeployers:(OI)(CI)M"
 icacls C:\HkdfGuardKeys /setowner "*S-1-5-32-544" /T
 ```
+
+On Linux, use a folder per service beneath one of the policy's key file roots, by default
+`/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys`: for example
+`/etc/hkdfguard/keys/com.example.myapp/`. The library refuses a key file anywhere else with
+`FileOutsideRoots` (-40), unless the policy's `[key_files] roots` lists its folder.
 
 Then make the call from an elevated prompt, or as a member of `HkdfGuardDeployers`. Under the
 production security model, the Windows default, `wrap` refuses any other account, and the library
@@ -222,72 +226,74 @@ explains both rules.
 Call it once:
 
 ```csharp
-CreateKeyFile(
+await CreateKeyFileAsync(
     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"HkdfGuard\v1\hkdfguard.exe"),
     serviceName: "com.example.myapp",
-    keyFilePath: @"C:\HkdfGuardKeys\myapp\v1.key",
+    keyFilePath: @"C:\HkdfGuardKeys\com.example.myapp\v1.key",
     group: "HkdfGuardUsers");
 ```
 
 > **Security:** pass the DEK on standard input, as above. Never pass it as a command-line argument
 > or an environment variable: process listings, shell history, CI logs and crash dumps record
 > those. Don't build it in a PowerShell or Bash variable either. Those strings can't be cleared
-> from memory.
+> from memory. And never store it anywhere else: the key file is its only durable copy.
 
 ## 6. Use the key file
 
-Replace `WithEphemeralKey` with `WithKeyFile`:
+Replace the ephemeral key with the key file:
 
 ```csharp
 await using var ring = await new KeyRingBuilder()
     .WithServiceName("com.example.myapp")
-    .WithKeyWrapper(new NativeHkdfKeyWrapperV1("com.example.myapp"))
-    .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-    .WithKeyRefreshInterval(60)
-    .WithKeyFile(version: 1, pathToFile: @"C:\HkdfGuardKeys\myapp\v1.key")
+    .WithCryptoProviderFactory(new NativeCryptoProviderFactory())
+    .WithKeyFile(version: 1, pathToFile: @"C:\HkdfGuardKeys\com.example.myapp\v1.key", AeadAlgorithm.Aes256Gcm)
     .BuildAsync();
 ```
 
 Now values survive a restart: encrypt, run the program again, and decrypt the earlier value.
+`BuildAsync` opens the key file in the native library straight away, so a missing or untrusted key
+file fails here, not at the first `Encrypt`.
 
 The `version` you give `WithKeyFile` is what appears as `v1` in every value. When you rotate, add a
 `v2.key` with `WithKeyFile(version: 2, ...)`. New values use the highest version, and older values
-still decrypt as long as their key file stays registered.
+still decrypt as long as their key file stays registered. Rotate by adding a version: if you
+replace a version's key file in place, values the old DEK wrote stop decrypting.
 
 > This step makes the key file the key your program encrypts with, so you can watch a value survive
 > a restart. In an application, key files hold what your deployment pipeline encrypted, and are
 > read at runtime to decrypt it. For values the application encrypts while it runs, add an
-> ephemeral key at a higher version (`.WithEphemeralKey(version: 2)`): its encryption budget is counted exactly, in the one
-> process that holds it. See the README's encryption budget section.
+> ephemeral key at a higher version (`.WithEphemeralKey(version: 2)`): its encryption budget is
+> counted exactly, in the one process that holds it. See the README's *Key concepts*.
 
-Rotate at least yearly. AES-GCM is only safe for a limited number of encryptions under one key,
-and a key file outlives the process that counts them. So a key file stops encrypting 365 days
-after it was last written (`WithKeyFileMaxAgeDays`, or `KeyFileMaxAgeDays` in `appsettings.json`,
-sets anywhere from 1 to 3650). A warning is logged at 90% of that age. After it, encrypting throws
-`EncryptionLimitReachedException`, and values under that key file still decrypt. The age is the
-file's last write time, so copy key files with their timestamps kept (`cp -p`, `rsync -t`). A plain
-copy resets the clock.
+How old a DEK may get before it stops encrypting is the native library's policy, not your code's:
+its `encrypt_max_age_seconds` and `max_age_seconds` limits, which are unset by default. Past the
+first, encrypting throws `EncryptionLimitReachedException` and values under that key file still
+decrypt; deploy a new key file at a higher version.
 
 ## If something goes wrong
 
 | You see | Cause | Fix |
 |---|---|---|
 | `DllNotFoundException` naming `%ProgramFiles%\HkdfGuard\v1` | The native package isn't installed | Step 1 |
-| `SecurityException` | The installed DLL, or a folder above it, failed verification: wrong signature, or writable by non-administrators | Reinstall the native package; don't change that folder's permissions |
+| `SecurityException` | The installed DLL, or a folder above it, failed verification: wrong signature, older than 0.9.4, or writable by non-administrators | Reinstall the native package, 0.9.4 or later; don't change that folder's permissions |
+| `PlatformNotSupportedException` saying the library does not support something | The installed library is older than 0.9.4, or broken | Install 0.9.4 or later |
 | `CryptographicException` ... `status -17` | No KEK is provisioned for this service name | Step 2, with the same service name |
 | `CryptographicException` ... `status -18` | The KEK exists, but this account may not use it | Add the account to `HkdfGuardUsers`, then sign out and in |
-| `CryptographicException` ... `status -16` | The key file was wrapped under a different service's KEK | Use the service name the file was created with |
-| `CryptographicException` ... `status -11` | The key file was altered | Restore it from your deployment artifacts |
+| `CryptographicException` ... `status -16` or `-11` | The key file was wrapped under a different service's KEK, or altered | Use the service name the file was created with, or restore the file from your deployment artifacts |
 | `UnauthorizedAccessException` ... `status -39` | The key file's path isn't trusted: a link, junction or short name in it, or a file or folder another account can write | Move the file to a folder only administrators can write to, and use its full path |
+| `UnauthorizedAccessException` ... `status -40` | (Linux) The key file isn't beneath a `[key_files]` root | Move it to a folder per service under `/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys` |
 | `InvalidDataException` ... `status -37` | The "key file" holds what looks like an **unwrapped** key | Treat the key as exposed: replace it, and create the file with `wrap` |
-| `InvalidDataException` ... `status -35`, `-36` or `-38` | The file isn't a key file: wrong size, or not a valid wrapped key | Check the path; recreate it with `wrap` |
+| `InvalidDataException` ... `status -35`, `-36` or `-38` | The file isn't a key file: wrong size, or not a valid wrapped key. `-35` is also what a key file written before 0.9.4 gives | Check the path; recreate it with `wrap` |
+| `AuthenticationTagMismatchException` naming the key version and an algorithm | The value was altered, or was written under another algorithm or DEK | Register the key file with the algorithm its pipeline used |
 | `ArgumentException` about the service name | The name breaks the rule in step 2 | Use letters, digits and dots only |
-| `EncryptionLimitReachedException` naming a key file | The current key file is older than `KeyFileMaxAgeDays` (365 by default) | Wrap a new key file and register it at a higher version (step 6); old values keep decrypting |
+| `EncryptionLimitReachedException` naming `encrypt_max_age_seconds` | The key file's DEK is older than the policy allows for encrypting | Wrap a new key file and register it at a higher version (step 6); old values keep decrypting |
 
 Every native error message includes the status code and its meaning.
 
 ## Next steps
 
 - [`hkdfguard` reference](reference/cli.md): every command and option.
+- [Deliver a DEK from a pipeline to a host](how-to/deliver-a-dek.md).
+- [Protect a certificate's password](how-to/protect-a-certificate-password.md).
 - The README's *Key rotation*, *Pipeline protection* and *Diagnostics* sections, until their how-to
   pages are written.

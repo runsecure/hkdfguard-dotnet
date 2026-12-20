@@ -5,7 +5,7 @@ using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
 
 /// <summary>
-/// The rules HashiCorpVaultSecretCache, HashiCorpVaultTransitKeyWrapper and VaultClient share, and the
+/// The rules HashiCorpVaultSecretCache, HashiCorpVaultSecretPipelineWriter and VaultClient share, and the
 /// token types that moved here with them. Those packages' own suites test how they use them.
 /// </summary>
 public class VaultHttpTests

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>HkdfGuard's runtime over the native HkdfGuard library: a crypto provider factory whose keys - key files, and native ephemeral keys - never leave the library's protected memory. Values are in the native value form, so .NET does no cryptography and no base64 work on a host.</Description>
+    <Description>HkdfGuard's runtime over the native HkdfGuard library: a crypto provider factory whose keys - key files, and native ephemeral keys - never leave the library's protected memory, and a source for certificate passwords written by hkdfguard protect. Values are in the native value form, so .NET does no cryptography and no base64 work on a host.</Description>
   </PropertyGroup>
 
   <ItemGroup>

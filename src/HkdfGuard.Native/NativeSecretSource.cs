@@ -66,7 +66,7 @@ public sealed class NativeSecretSource : IProtectedReadOnlyCache
         }
 
         if ((native.Capabilities & NativeCapabilities.Secrets) != NativeCapabilities.Secrets)
-            throw new PlatformNotSupportedException("The installed native HkdfGuard library does not support protected secrets.");
+            throw new PlatformNotSupportedException("The installed native HkdfGuard library does not support protected secrets: it is older than 0.9.4, or broken. Install hkdfguard 0.9.4 or later.");
 
         _native = native;
         _serviceName = serviceName;
