@@ -36,7 +36,7 @@ public class PinnedKeyMaterialTests
     [Fact]
     public void Pipeline_KeyAndItsBase64Form_ArePinned_AndBothAreZeroedOnDispose()
     {
-        var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), 1);
+        var protector = new PipelineDataProtector(new DefaultFormatProvider(), 1);
         _ = protector.GetKeyAsBase64();
         var key = protector.Key;
         var base64 = protector.Base64Buffer!;
@@ -55,7 +55,7 @@ public class PinnedKeyMaterialTests
     public void Pipeline_ValuesPastTheStackLimit_RoundTrip()
     {
         Assert.True(Encoding.UTF8.GetByteCount(LargeSecret) > HkdfGuard.Abstractions.ArrayUtility.MaxStackBytes);
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(100_000), 1);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(100_000), 1);
 
         var formatted = protector.Encrypt(LargeSecret, "Big:Secret");
         var result = new char[protector.GetMaxDecryptedLength(formatted)];

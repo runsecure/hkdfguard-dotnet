@@ -14,12 +14,16 @@ namespace HkdfGuard.Pipeline.AwsSecretsManager;
 /// independent of HkdfGuard.Cache.AwsSecretsManager's runtime cache, and of any key ring, with its
 /// own client. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var writer = new AwsSecretsManagerSecretPipelineWriter(protector,
 ///     ["prod/app#username", "prod/app#password", "prod/api-key"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a Secrets Manager secret name, optionally with a key after '#': "prod/api-key"

@@ -112,7 +112,7 @@ trailing newline is allowed. `--dek-stdin` refuses an interactive console: pipe 
 > - Don't build or hold the DEK in a PowerShell or Bash variable either: those strings can't be
 >   cleared from memory. Write it to the tool's input from a byte buffer you zero afterwards. See
 >   [Getting started, step 5](../getting-started.md#5-create-a-key-file) for a C# example using
->   `AesGcmPipelineDataProtector`.
+>   `PipelineDataProtector`.
 > - The key file must be a real file on a local drive, reached through real folders: the tool
 >   refuses links, junctions, 8.3 short names (`PROGRA~1`), and mapped or SUBST drives. Keep it in
 >   a folder only administrators can write to. A key file is not a secret, but anyone who can

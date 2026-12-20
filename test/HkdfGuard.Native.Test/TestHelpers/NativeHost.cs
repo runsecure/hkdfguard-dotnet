@@ -55,7 +55,18 @@ internal static class NativeHost
     /// Delivers <paramref name="dek"/> into a new key file with hkdfguard wrap --dek-stdin, as a
     /// pipeline does. A missing command fails the test: the native suite must run in full.
     /// </summary>
-    public static async Task<string> WrapAsync(string directory, ReadOnlyMemory<byte> dek)
+    public static Task<string> WrapAsync(string directory, ReadOnlyMemory<byte> dek)
+        => WrapAsync(directory, async stdin =>
+        {
+            await using var writer = new StreamWriter(stdin, leaveOpen: true);
+            await writer.WriteAsync(Convert.ToBase64String(dek.Span));
+        });
+
+    /// <summary>
+    /// Runs hkdfguard wrap --dek-stdin into a new key file, with <paramref name="writeDek"/> writing
+    /// its standard input - a pipeline's IPipelineDataProtector.WriteDekAsync, for one.
+    /// </summary>
+    public static async Task<string> WrapAsync(string directory, Func<Stream, Task> writeDek)
     {
         var tool = Tool ?? throw new InvalidOperationException(
             "The hkdfguard command was not found beside the installed native library; it is installed with the library's package.");
@@ -73,7 +84,7 @@ internal static class NativeHost
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        await process.StandardInput.WriteAsync(Convert.ToBase64String(dek.Span));
+        await writeDek(process.StandardInput.BaseStream);
         process.StandardInput.Close();
 
         using var timeout = new CancellationTokenSource(ToolTimeout);

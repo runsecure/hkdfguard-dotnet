@@ -158,7 +158,7 @@ deployers can write to, reached through real folders (no links, junctions or sho
 Whether `wrap` needs elevation, and which accounts may use a service's KEK, is up to the native
 library on each platform; see `hkdfguard wrap --help` and the native library's documentation.
 
-Where does the DEK come from? In a deployment pipeline, use `AesGcmPipelineDataProtector`. It
+Where does the DEK come from? In a deployment pipeline, use `PipelineDataProtector`. It
 generates a key in memory and can encrypt your configuration secrets under it. At the end of the
 pipeline you pass that same key to `wrap`. This tutorial skips the configuration secrets and only
 creates the file.
@@ -176,7 +176,7 @@ using HkdfGuard.DataEncryptionKey.FormatProvider;
 
 static void CreateKeyFile(string toolPath, string serviceName, string keyFilePath, string group)
 {
-    using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
+    using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
 
     var start = new ProcessStartInfo(toolPath) { RedirectStandardInput = true, UseShellExecute = false };
     foreach (var arg in new[] { "wrap", "--service-name", serviceName, "--key-file-path", keyFilePath, "--group", group, "--dek-stdin" })

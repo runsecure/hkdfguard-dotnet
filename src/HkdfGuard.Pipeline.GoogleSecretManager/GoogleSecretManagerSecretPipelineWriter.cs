@@ -21,13 +21,17 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 /// of any key ring, with its own client. Naming, encrypting, keeping and writing are
 /// <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var writer = GoogleSecretManagerSecretPipelineWriter.Create("my-project",
 ///     await GoogleCredential.GetApplicationDefaultAsync(), protector,
 ///     ["db-login#username", "db-login#password", "api-key"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a Secret Manager secret ID - 1-255 ASCII letters, digits, hyphens and

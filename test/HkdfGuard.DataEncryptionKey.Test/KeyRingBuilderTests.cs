@@ -163,7 +163,7 @@ public class KeyRingBuilderTests
     {
         var factory = new RecordingCryptoProviderFactory();
         var path = AbsentKeyFile();
-        using var pipeline = new AesGcmPipelineDataProtector(new FormatProvider.DefaultFormatProvider(), keyVersion: 1);
+        using var pipeline = new PipelineDataProtector(new FormatProvider.DefaultFormatProvider(), keyVersion: 1);
         var formatted = pipeline.Encrypt("from-the-pipeline", "Database:Password");
         factory.KeyFileDeks[path] = Convert.FromBase64String(new string(pipeline.GetKeyAsBase64()));
 

@@ -16,7 +16,7 @@ namespace HkdfGuard.EncryptedConfiguration.Test;
 /// End to end, from a deployment pipeline encrypting configuration through to the application
 /// decrypting it at runtime, with real files in between:
 /// <list type="number">
-/// <item>Pipeline: random secrets are encrypted with AesGcmPipelineDataProtector, each bound to its
+/// <item>Pipeline: random secrets are encrypted with PipelineDataProtector, each bound to its
 /// own full configuration path (passed as the secret identifier), and written to a nested JSON
 /// configuration file alongside some plain settings. The pipeline's key is then handed to the host,
 /// which wraps it into a key file under the service's KEK - here RecordingCryptoProviderFactory
@@ -201,7 +201,7 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public void APipelineSecretTooLargeForTheFormat_IsRefusedAtEncryptTime()
     {
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
 
         // ~4 KB of plaintext can't fit in a 4096-character formatted value.
         Assert.Throws<ArgumentException>(() => protector.Encrypt(new string('x', 4000), "Certificates:TooLarge"));
@@ -223,7 +223,7 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
         var configurationPath = Path.Combine(_directory, $"appsettings.{run}.json");
         var keyFilePath = Path.Combine(_directory, $"dek.{run}.bin");
 
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
 
         var json = new JsonObject();
         foreach (var (path, value) in PlainSettings)

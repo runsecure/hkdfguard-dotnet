@@ -13,13 +13,17 @@ namespace HkdfGuard.Pipeline.HashiCorpVault;
 /// runtime. It is independent of HkdfGuard.Cache.HashiCorpVault's runtime cache, and of any key
 /// ring. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var token = new StaticVaultTokenSource(vaultToken);
 /// using var writer = new HashiCorpVaultSecretPipelineWriter(address, token, protector,
 ///     ["myapp/db#username", "myapp/db#password", "myapp/api"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a path within the engine, with the key to read after '#': "myapp/db#password"

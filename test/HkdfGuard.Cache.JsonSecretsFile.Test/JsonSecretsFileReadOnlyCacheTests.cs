@@ -62,7 +62,7 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
     [Fact]
     public async Task WhatAPipelineWrites_DecryptsUnderTheKeyItWraps()
     {
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
         using var writer = new InMemoryWriter(protector, new Dictionary<string, string> { ["db-password"] = "pässwörd", ["api-key"] = "key" });
         await writer.PullSecretsAsync();
         writer.WriteJsonSecrets(FilePath);

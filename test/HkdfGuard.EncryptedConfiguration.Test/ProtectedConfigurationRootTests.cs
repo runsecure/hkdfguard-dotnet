@@ -310,7 +310,7 @@ public class ProtectedConfigurationRootTests
     public async Task Decrypt_ReadsAValueWrittenByAPipelineDataProtectorWithTheKeysAad()
     {
         var keyBytes = RandomNumberGenerator.GetBytes(32);
-        using var pipeline = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
         var formatted = pipeline.Encrypt("from-the-pipeline", "Database:Password");
         var dek = Convert.FromBase64String(new string(pipeline.GetKeyAsBase64()));
 

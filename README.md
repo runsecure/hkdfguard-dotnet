@@ -67,7 +67,7 @@ tracking and purpose-scoped Additional Authenticated Data (AAD).
 - **Two kinds of key, two lifetimes.** The intended operating model:
   - *Deployment keys* (key files) exist so the application can **decrypt** what its pipeline
     wrote. Each deployment gets a fresh random DEK: the pipeline generates it
-    (`AesGcmPipelineDataProtector`), protects that deployment's configuration with it, and hands it
+    (`PipelineDataProtector`), protects that deployment's configuration with it, and hands it
     to the native wrapper to produce the key file. Nothing is carried forward from a previous
     deployment, so keys are never rotated in place and old versions never need to stay registered.
     How often keys rotate is therefore set by how often you deploy, and the library has no
@@ -303,7 +303,7 @@ Node/Python mirror this layering, adding their own consumer branches as they cat
 |---|---|
 | `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
 | `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `IKeyWrapper`, `ICryptoProvider`, `ICryptoProviderFactory`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
-| `HkdfGuard.CryptoProvider.AesGcm256` | `AesGcmCryptoSession` (internal, key-bound at construction) wrapped directly by the public `AesGcmCryptoProvider` (an `ICryptoProvider` that reveals/refreshes it from an `IKeyWrapper` + wrapped bytes, and only ever holds one active session at a time; also exposes `GetEncryptedAllocationLength`/`GetDecryptedAllocationLength` for sizing buffers), minted via `AesGcmCryptoProviderFactory` (an `ICryptoProviderFactory`); plus `AesGcmPipelineDataProtector` (an `IPipelineDataProtector` over one in-memory key, for protecting values in a pipeline before a durable KEK exists - see below). Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`; its `HkdfGuardTelemetry.CryptoProviderAesGcm256` component keeps its own independent `EnableSensitiveLogging` flag rather than sharing `Root`'s. |
+| `HkdfGuard.CryptoProvider.AesGcm256` | `AesGcmCryptoSession` (internal, key-bound at construction) wrapped directly by the public `AesGcmCryptoProvider` (an `ICryptoProvider` that reveals/refreshes it from an `IKeyWrapper` + wrapped bytes, and only ever holds one active session at a time; also exposes `GetEncryptedAllocationLength`/`GetDecryptedAllocationLength` for sizing buffers), minted via `AesGcmCryptoProviderFactory` (an `ICryptoProviderFactory`); plus `PipelineDataProtector` (an `IPipelineDataProtector` over one in-memory key, for protecting values in a pipeline before a durable KEK exists - see below). Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`; its `HkdfGuardTelemetry.CryptoProviderAesGcm256` component keeps its own independent `EnableSensitiveLogging` flag rather than sharing `Root`'s. |
 | `HkdfGuard.KeyWrapping.V1` | `NativeHkdfKeyWrapperV1` (an `IKeyWrapper`, whose async methods complete synchronously) and `NativeHost`, which resolve and bind the current OS's native KMS library (Linux/.so, macOS/.dylib, Windows/.dll - see `Interop/`) to wrap and unwrap a 32-byte DEK under a service-identified KEK held entirely outside this process. |
 | `HkdfGuard.SecureFile` | `TrustedKeyFile.ReadAsync`, `TrustedFile.ReadAsync` and `KeyFileTrust`. `TrustedKeyFile` is the managed equivalent of the native library's `hkdfguard_open_file`, for key wrappers with no native library to read key files through (network KMS providers): it refuses a key file unless it, and every folder above it, is owned and modifiable only by the operating system's administrators and the principals a `KeyFileTrust` adds (Windows ACLs and final-path check; Linux/macOS ownership and mode bits, following only trusted symbolic links), and refuses contents that aren't a wrapped key (over `WrappedKeyLimits.MaxBytes`, or what looks like an unwrapped key). `TrustedFile` applies the same location checks to any other file - secret files, certificates - with only a caller-chosen size limit, read at most one byte past whatever the file reports; its parser overload reads into pinned memory zeroed once the parser returns, for contents that are themselves secret. Depends on `HkdfGuard.Abstractions`. |
 | `HkdfGuard.KeyWrapping.AwsKms` | `AwsKmsKeyWrapper` - an `IKeyWrapper` over one symmetric AWS KMS key (`Encrypt`/`Decrypt`/`GenerateDataKeyWithoutPlaintext`, the key pinned on every `Decrypt`, an optional encryption context bound as AAD), reading key files through `HkdfGuard.SecureFile`. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `AWSSDK.KeyManagementService`. |
@@ -1076,14 +1076,14 @@ the identifier as Additional Authenticated Data through `ProtectedConfigurationP
 every AEAD cipher supports (AES-GCM, ChaCha20-Poly1305, AES-GCM-SIV), so the interface isn't tied
 to one algorithm.
 
-`AesGcmPipelineDataProtector` implements it: a random 32-byte key generated in memory, one AES-GCM
+`PipelineDataProtector` implements it: a random 32-byte key generated in memory, one AES-GCM
 session for its whole lifetime (no key wrapper, no refresh), and every value stamped with the key
 version the key will later be registered under. Once the key is wrapped and registered at that
 version, `ProtectedConfigurationRoot.Decrypt(secretIdentifier)` reveals each value (or, directly,
 `ring.CreateProtector(ProtectedConfigurationPurpose.For(secretIdentifier))`).
 
 ```csharp
-using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
 string formatted = protector.Encrypt("secret value", "ConnectionStrings:Admin");   // "enc::v3::..."
 
 // At the end of the pipeline, hand the key to the native platform's wrap process:
@@ -1166,7 +1166,7 @@ may hold it:
 
 Activities come from `HkdfGuard.Abstractions` (`ProtectedCacheBase`, on `Root`), `HkdfGuard.Cache`
 (`Cache`), `HkdfGuard.DataEncryptionKey` (`DataProtection`), `HkdfGuard.CryptoProvider.AesGcm256`
-(`CryptoProviderAesGcm256`, and `DataProtection` for `AesGcmPipelineDataProtector`) and
+(`CryptoProviderAesGcm256`, and `DataProtection` for `PipelineDataProtector`) and
 `HkdfGuard.EncryptedConfiguration` (`EncryptedConfiguration`). Nothing emits on `KeyWrapping` yet:
 the key wrappers (`NativeHkdfKeyWrapperV1`, `AwsKmsKeyWrapper`, `AzureKeyVaultKeyWrapper`) and
 `HkdfGuard.SecureFile` record no activities of their own, so wrapping, unwrapping and key-file

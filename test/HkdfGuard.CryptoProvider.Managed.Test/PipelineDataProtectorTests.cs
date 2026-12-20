@@ -6,12 +6,12 @@ using HkdfGuard.Diagnostics;
 
 namespace HkdfGuard.CryptoProvider.Managed.Test;
 
-public class AesGcmPipelineDataProtectorTests
+public class PipelineDataProtectorTests
 {
     private const string Id = "Pipeline:Secret";
     private const int Version = 3;
 
-    private static AesGcmPipelineDataProtector Create(int version = Version)
+    private static PipelineDataProtector Create(int version = Version)
         => new(new DefaultFormatProvider(), version);
 
     private static string Decrypt(IPipelineDataProtector protector, string formatted, string secretIdentifier)
@@ -199,7 +199,7 @@ public class AesGcmPipelineDataProtectorTests
     public async Task PipelineValues_DecryptThroughAKeyRingProtectorForTheIdentifiersPurpose()
     {
         var key = RandomNumberGenerator.GetBytes(32);
-        using var pipeline = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
         var formatted = pipeline.Encrypt("hello", Id);
 
         using var ring = await RingHoldingAsync(key, Version);
@@ -214,7 +214,7 @@ public class AesGcmPipelineDataProtectorTests
         using var ring = await RingHoldingAsync((byte[])key.Clone(), Version);
         var formatted = ring.CreateProtector(ProtectedConfigurationPurpose.For(Id)).Encrypt("hello");
 
-        using var pipeline = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version, key);
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), Version, key);
 
         Assert.Equal("hello", Decrypt(pipeline, formatted, Id));
     }
@@ -223,7 +223,7 @@ public class AesGcmPipelineDataProtectorTests
     public async Task PipelineValues_DoNotDecryptUnderAPlainPurposeOfTheSameName()
     {
         var key = RandomNumberGenerator.GetBytes(32);
-        using var pipeline = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
         var formatted = pipeline.Encrypt("hello", Id);
 
         using var ring = await RingHoldingAsync(key, Version);
@@ -235,7 +235,7 @@ public class AesGcmPipelineDataProtectorTests
     public void GetKeyAsBase64_EncodesTheKey()
     {
         var key = RandomNumberGenerator.GetBytes(32);
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
 
         Assert.Equal(Convert.ToBase64String(key), new string(protector.GetKeyAsBase64()));
     }
@@ -268,7 +268,7 @@ public class AesGcmPipelineDataProtectorTests
     public async Task WriteDekAsync_WritesTheBase64KeyAsAscii_WithoutALineEnding_AndLeavesTheStreamOpen()
     {
         var key = RandomNumberGenerator.GetBytes(32);
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])key.Clone());
         using var stdin = new FlushRecordingStream();
 
         await protector.WriteDekAsync(stdin);
@@ -315,8 +315,8 @@ public class AesGcmPipelineDataProtectorTests
     [Fact]
     public void Encrypt_CountsAgainstTheKeysBudgetAndStopsAtTheLimit()
     {
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version,
-            RandomNumberGenerator.GetBytes(32), new EncryptionBudget(warningThreshold: 1, limit: 2));
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version,
+            RandomNumberGenerator.GetBytes(32), budget: new EncryptionBudget(warningThreshold: 1, limit: 2));
 
         var formatted = protector.Encrypt("one", Id);
         protector.Encrypt("two", Id);
@@ -330,7 +330,7 @@ public class AesGcmPipelineDataProtectorTests
     public void Dispose_ZeroesTheKey()
     {
         var key = RandomNumberGenerator.GetBytes(32);
-        var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), Version, key);
+        var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version, key);
 
         protector.Dispose();
 
@@ -373,15 +373,147 @@ public class AesGcmPipelineDataProtectorTests
     [Fact]
     public void Constructor_WithNullFormatProvider_Throws()
     {
-        Assert.Throws<ArgumentNullException>(() => new AesGcmPipelineDataProtector(null!, Version));
+        Assert.Throws<ArgumentNullException>(() => new PipelineDataProtector(null!, Version));
     }
 
     // A KeyRing whose only key, at `version`, is `key` - what the ring looks like once the
     // pipeline's key has been wrapped on the host and its key file opened.
-    private static Task<KeyRing> RingHoldingAsync(byte[] key, int version)
+    private static Task<KeyRing> RingHoldingAsync(byte[] key, int version, AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
     {
         var ring = new KeyRing(new DefaultFormatProvider());
-        ring.Add(version, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, key)));
+        ring.Add(version, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.FromDek(algorithm, key)));
         return Task.FromResult(ring);
+    }
+
+    public static readonly TheoryData<AeadAlgorithm> Algorithms = new() { AeadAlgorithm.Aes256Gcm, AeadAlgorithm.ChaCha20Poly1305 };
+
+    private static AeadAlgorithm Other(AeadAlgorithm algorithm)
+        => algorithm == AeadAlgorithm.Aes256Gcm ? AeadAlgorithm.ChaCha20Poly1305 : AeadAlgorithm.Aes256Gcm;
+
+    [Fact]
+    public void TheDefaultAlgorithm_IsAes256Gcm()
+    {
+        using var protector = Create();
+
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, protector.Algorithm);
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void EachAlgorithm_RoundTrips(AeadAlgorithm algorithm)
+    {
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version, algorithm);
+
+        var formatted = protector.Encrypt("hello, pipeline", Id);
+
+        Assert.Equal(algorithm, protector.Algorithm);
+        Assert.StartsWith("enc::v3::", formatted);
+        Assert.Equal("hello, pipeline", Decrypt(protector, formatted, Id));
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public async Task EachAlgorithmsValues_DecryptOnTheHost_UnderTheSameAlgorithmOnly(AeadAlgorithm algorithm)
+    {
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), Version, algorithm);
+        var formatted = pipeline.Encrypt("hello", Id);
+        var dek = Convert.FromBase64String(new string(pipeline.GetKeyAsBase64()));
+
+        using var host = await RingHoldingAsync((byte[])dek.Clone(), Version, algorithm);
+        using var misconfigured = await RingHoldingAsync(dek, Version, Other(algorithm));
+
+        Assert.Equal("hello", Decrypt(host.CreateProtector(ProtectedConfigurationPurpose.For(Id)), formatted));
+        Assert.Throws<AuthenticationTagMismatchException>(
+            () => misconfigured.CreateProtector(ProtectedConfigurationPurpose.For(Id)).Decrypt(formatted, new char[16]));
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public async Task EachAlgorithm_ReadsTheHostsValues(AeadAlgorithm algorithm)
+    {
+        var dek = RandomNumberGenerator.GetBytes(32);
+        using var host = await RingHoldingAsync((byte[])dek.Clone(), Version, algorithm);
+        var formatted = host.CreateProtector(ProtectedConfigurationPurpose.For(Id)).Encrypt("from the host");
+
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), Version, dek, algorithm);
+
+        Assert.Equal("from the host", Decrypt(pipeline, formatted, Id));
+    }
+
+    [Fact]
+    public async Task ChaCha20Poly1305_HandsOverTheDek_NeverItsDerivedKey()
+    {
+        var dek = RandomNumberGenerator.GetBytes(32);
+        // K_chacha, derived independently: one HMAC-SHA256 block over the vectors' KDF input
+        // ([1]_32 || "hkdfguard-aead-v1" || 0x00 || context || [256]_32), as AeadVectorTests checks.
+        var kdfInput = Convert.FromHexString("00000001686b646667756172642d616561642d7631000200000100");
+        var kChacha = HMACSHA256.HashData(dek, kdfInput);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version, (byte[])dek.Clone(), AeadAlgorithm.ChaCha20Poly1305);
+        using var stdin = new MemoryStream();
+
+        await protector.WriteDekAsync(stdin);
+
+        Assert.Equal(kChacha, protector.SessionKey); // the session holds K_chacha...
+        Assert.Equal(System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(dek)), stdin.ToArray()); // ...and hands over the DEK
+        Assert.Equal(Convert.ToBase64String(dek), new string(protector.GetKeyAsBase64()));
+        Assert.NotEqual(Convert.ToBase64String(kChacha), new string(protector.GetKeyAsBase64()));
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void Dispose_ZeroesTheDek_TheSessionKey_AndTheBase64Buffer(AeadAlgorithm algorithm)
+    {
+        var protector = new PipelineDataProtector(new DefaultFormatProvider(), Version, algorithm);
+        _ = protector.GetKeyAsBase64();
+        var dek = protector.Key;
+        var sessionKey = protector.SessionKey;
+        var base64 = protector.Base64Buffer!;
+        Assert.False(dek.All(b => b == 0));
+        Assert.False(sessionKey.All(b => b == 0));
+
+        protector.Dispose();
+
+        Assert.All(dek, b => Assert.Equal(0, b));
+        Assert.All(sessionKey, b => Assert.Equal(0, b));
+        Assert.All(base64, c => Assert.Equal('\0', c));
+    }
+
+    [Fact]
+    public void AnUnknownAlgorithm_IsRefused()
+        => Assert.Throws<ArgumentOutOfRangeException>(() => new PipelineDataProtector(new DefaultFormatProvider(), Version, (AeadAlgorithm)7));
+
+    [Fact]
+    public void ThePublicSurface_OffersNoWayToSupplyADek()
+    {
+        var type = typeof(PipelineDataProtector);
+        var constructor = Assert.Single(type.GetConstructors());
+        Assert.Equal([typeof(IEncryptedFormatProvider), typeof(int), typeof(AeadAlgorithm)],
+            constructor.GetParameters().Select(p => p.ParameterType));
+
+        // No public method or property takes key material: nothing byte-shaped goes in.
+        var keyShaped = new[] { typeof(byte[]), typeof(Span<byte>), typeof(ReadOnlySpan<byte>), typeof(Memory<byte>),
+            typeof(ReadOnlyMemory<byte>), typeof(char[]), typeof(string) };
+        foreach (var method in type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance
+                     | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly))
+        {
+            foreach (var parameter in method.GetParameters())
+            {
+                // Encrypt's plaintext and Decrypt's value and result are char spans, never a key.
+                Assert.False(keyShaped.Contains(parameter.ParameterType), $"{method.Name}({parameter.Name}) could take a DEK.");
+            }
+        }
+
+        Assert.All(type.GetProperties(), p => Assert.Null(p.GetSetMethod()));
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void TwoProtectors_NeverShareADek(AeadAlgorithm algorithm)
+    {
+        using var first = new PipelineDataProtector(new DefaultFormatProvider(), Version, algorithm);
+        using var second = new PipelineDataProtector(new DefaultFormatProvider(), Version, algorithm);
+
+        Assert.NotEqual(new string(first.GetKeyAsBase64()), new string(second.GetKeyAsBase64()));
+        Assert.Throws<AuthenticationTagMismatchException>(() => second.Decrypt(first.Encrypt("x", Id), Id, new char[16]));
     }
 }

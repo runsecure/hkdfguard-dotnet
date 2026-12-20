@@ -23,7 +23,7 @@ namespace HkdfGuard.Cache;
 /// </para>
 /// <para>
 /// <b>Every value is bound to its name.</b> A file's value must be encrypted with the purpose
-/// ProtectedConfigurationPurpose.For(name) - as AesGcmPipelineDataProtector.Encrypt(value, name),
+/// ProtectedConfigurationPurpose.For(name) - as PipelineDataProtector.Encrypt(value, name),
 /// or ring.CreateProtector(ProtectedConfigurationPurpose.For(name)), writes it - and a file copied
 /// under any other name fails authentication with a CryptographicException when it is loaded,
 /// rather than decrypting as that name's value. A file that fails is not cached, so it is read
