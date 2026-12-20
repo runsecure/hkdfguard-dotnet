@@ -62,4 +62,41 @@ public static partial class HkdfGuardLoggerExtensions
     [LoggerMessage(EventId = 14, Level = LogLevel.Information,
         Message = "Early ephemeral key rotation started: version {KeyVersion} can no longer encrypt ({Reason}).")]
     public static partial void EphemeralKeyRotationStarted(this ILogger logger, int keyVersion, string reason);
+
+    // Events 15-19: a native key's state, logged by HkdfGuard.Native's NativeCryptoProvider - once
+    // per change, never per call. The native library audits each of these too (native §10).
+
+    /// <summary>
+    /// The native library suspended access to a key: it could not refresh it and its policy fails
+    /// closed. Every call fails until a refresh succeeds.
+    /// </summary>
+    [LoggerMessage(EventId = 15, Level = LogLevel.Critical,
+        Message = "Key access suspended for {Key}: the native library could not refresh it and its policy fails closed. Calls fail until a refresh succeeds; see the native audit log.")]
+    public static partial void NativeKeyAccessSuspended(this ILogger logger, string key);
+
+    /// <summary>A call under a key the native library had suspended succeeded again.</summary>
+    [LoggerMessage(EventId = 16, Level = LogLevel.Information,
+        Message = "Key access resumed for {Key}.")]
+    public static partial void NativeKeyAccessResumed(this ILogger logger, string key);
+
+    /// <summary>A native key reached its encryption budget: it no longer encrypts, and still decrypts.</summary>
+    [LoggerMessage(EventId = 17, Level = LogLevel.Error,
+        Message = "{Key} has reached its encryption limit: it no longer encrypts; values under it still decrypt.")]
+    public static partial void NativeEncryptionLimitReached(this ILogger logger, string key);
+
+    /// <summary>
+    /// A native key reached the policy's [payloads] encrypt_max_age_seconds: it no longer encrypts,
+    /// and still decrypts.
+    /// </summary>
+    [LoggerMessage(EventId = 18, Level = LogLevel.Critical,
+        Message = "{Key} has passed the native policy's encrypt_max_age_seconds and no longer encrypts; values under it still decrypt. {Remedy}")]
+    public static partial void NativeKeyRotationRequired(this ILogger logger, string key, string remedy);
+
+    /// <summary>
+    /// A native key is past the policy's [payloads] max_age_seconds, or dated in the future: it
+    /// neither encrypts nor decrypts.
+    /// </summary>
+    [LoggerMessage(EventId = 19, Level = LogLevel.Critical,
+        Message = "{Key} has passed the native policy's max_age_seconds, or its DEK is dated in the future: it no longer encrypts or decrypts.")]
+    public static partial void NativePayloadExpired(this ILogger logger, string key);
 }
