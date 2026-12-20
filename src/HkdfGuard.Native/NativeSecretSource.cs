@@ -9,7 +9,13 @@ namespace HkdfGuard.Native;
 /// An IProtectedReadOnlyCache over protected-secret files - passwords written by
 /// <c>hkdfguard protect</c>, each wrapped under a service's KEK and bound to its secret name - for
 /// CertificateOptionsLoader's password, say (spec §10). Only the native library reads the files,
-/// with its ownership, permission and (on Linux) key file root checks.
+/// with its ownership, permission and key file root checks.
+/// <para>
+/// Linux only: a certificate file there needs its password kept somewhere. On macOS a certificate
+/// comes from the keychain (CertificateOptions.MacOS), and on Windows from the certificate store
+/// (CertificateOptions.Windows); neither needs a password, so those libraries don't protect
+/// secrets and this class can't be constructed there.
+/// </para>
 /// <code>
 /// printf '%s' "$PFX_PASSWORD" | sudo hkdfguard protect -sn com.company.orders \
 ///     -sid tls-pfx-password --secret-stdin \
@@ -39,8 +45,8 @@ public sealed class NativeSecretSource : IProtectedReadOnlyCache
     /// <exception cref="ArgumentException">serviceName breaks a ServiceNames rule; a secret name isn't 1-64
     /// bytes of lowercase ASCII letters, digits, '.', '_' and '-'; or a path is empty, contains NUL, or
     /// isn't fully qualified</exception>
-    /// <exception cref="PlatformNotSupportedException">The installed native library can't unwrap secrets,
-    /// or there is none for this platform</exception>
+    /// <exception cref="PlatformNotSupportedException">This isn't Linux, or the installed native library
+    /// can't unwrap secrets, or there is none for this platform</exception>
     /// <exception cref="DllNotFoundException">The native library is not installed</exception>
     public NativeSecretSource(string serviceName, IReadOnlyDictionary<string, string> protectedSecretFiles)
         : this(NativeAead.Instance, serviceName, protectedSecretFiles)
@@ -66,12 +72,21 @@ public sealed class NativeSecretSource : IProtectedReadOnlyCache
         }
 
         if ((native.Capabilities & NativeCapabilities.Secrets) != NativeCapabilities.Secrets)
-            throw new PlatformNotSupportedException("The installed native HkdfGuard library does not support protected secrets: it is older than 0.9.4, or broken. Install hkdfguard 0.9.4 or later.");
+            throw new PlatformNotSupportedException(NoSecretsMessage(OperatingSystem.IsLinux()));
 
         _native = native;
         _serviceName = serviceName;
         _files = files;
     }
+
+    /// <summary>
+    /// Why a library without the Secrets group can't be used: on Linux, an old or broken install;
+    /// elsewhere, protected secrets don't exist, and the certificate belongs in the OS store.
+    /// </summary>
+    internal static string NoSecretsMessage(bool isLinux)
+        => isLinux
+            ? "The installed native HkdfGuard library does not support protected secrets: it is older than 0.9.4, or broken. Install hkdfguard 0.9.4 or later."
+            : "Protected-secret files are Linux only. On macOS, load the certificate from the keychain (CertificateOptions.MacOS); on Windows, from the certificate store (CertificateOptions.Windows). Neither needs a password.";
 
     /// <summary>Tests only: receives the pinned secret buffer of each Decrypt once it has been zeroed.</summary>
     internal Action<byte[]>? SecretBufferReleased { get; set; }

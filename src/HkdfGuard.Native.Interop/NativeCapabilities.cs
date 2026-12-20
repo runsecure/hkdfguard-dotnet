@@ -13,7 +13,11 @@ public enum NativeCapabilities
     /// <summary><c>hkdfguard_encrypt</c> and <c>hkdfguard_decrypt</c> (ADR-0003).</summary>
     Aead = 1,
 
-    /// <summary><c>hkdfguard_open_secret_file</c> and <c>hkdfguard_unwrap_secret</c>.</summary>
+    /// <summary>
+    /// <c>hkdfguard_open_secret_file</c> and <c>hkdfguard_unwrap_secret</c>: Linux only. On macOS and
+    /// Windows a certificate comes from the keychain or the certificate store, which need no
+    /// password, so their libraries never export this group.
+    /// </summary>
     Secrets = 2,
 
     /// <summary><c>hkdfguard_harden_process_with_flags</c>.</summary>

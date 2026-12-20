@@ -115,8 +115,10 @@ public class NativeErrorsTests
     {
         var native = new FakeNativeAead();
 
-        Assert.Contains("max_sessions", NativeErrors.Map(NativeStatus.SessionLimitReached, NativeErrors.Phase.Open, KeyFile, native).Message);
-        Assert.Contains("max_wrapped_sessions", NativeErrors.Map(NativeStatus.SessionLimitReached, NativeErrors.Phase.Open, Wrapped, native).Message);
+        Assert.Contains(NativeErrors.PolicySetting("[session] max_sessions", "SessionMaxSessions"),
+            NativeErrors.Map(NativeStatus.SessionLimitReached, NativeErrors.Phase.Open, KeyFile, native).Message);
+        Assert.Contains(NativeErrors.PolicySetting("[session] max_wrapped_sessions", "SessionMaxWrappedSessions"),
+            NativeErrors.Map(NativeStatus.SessionLimitReached, NativeErrors.Phase.Open, Wrapped, native).Message);
     }
 
     [Fact]
@@ -124,7 +126,18 @@ public class NativeErrorsTests
     {
         var native = new FakeNativeAead();
 
-        Assert.Contains("encrypt_max_age_seconds", NativeErrors.Map(NativeStatus.KeyRotationRequired, NativeErrors.Phase.Encrypt, KeyFile, native).Message);
-        Assert.Contains("max_age_seconds", NativeErrors.Map(NativeStatus.PayloadExpired, NativeErrors.Phase.Decrypt, KeyFile, native).Message);
+        Assert.Contains(NativeErrors.PolicySetting("[payloads] encrypt_max_age_seconds", "PayloadEncryptMaxAgeSeconds"),
+            NativeErrors.Map(NativeStatus.KeyRotationRequired, NativeErrors.Phase.Encrypt, KeyFile, native).Message);
+        Assert.Contains(NativeErrors.PolicySetting("[payloads] max_age_seconds", "PayloadMaxAgeSeconds"),
+            NativeErrors.Map(NativeStatus.PayloadExpired, NativeErrors.Phase.Decrypt, KeyFile, native).Message);
+    }
+
+    [Fact]
+    public void PolicySettings_AreSpelledAsThisPlatformsPolicySpellsThem()
+    {
+        var expected = OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsWindows() ? "windows" : "macos";
+
+        Assert.Equal(expected, NativeErrors.PolicySetting("linux", "macos", "windows"));
+        Assert.Equal(OperatingSystem.IsLinux() ? "linux" : "macos", NativeErrors.PolicySetting("linux", "macos"));
     }
 }

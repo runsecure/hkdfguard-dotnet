@@ -4,7 +4,7 @@
 
 - **`provision`** creates a service's KEK. Wrapping and unwrapping never create one.
 - **`wrap`** turns a DEK into a key file, from plaintext or from a signed envelope.
-- **`protect`** wraps a password into a protected-secret file, for `NativeSecretSource`.
+- **`protect`** wraps a password into a protected-secret file, for `NativeSecretSource` (Linux only).
 - **`rewrap`** moves a key file to the service's current KEK, keeping its DEK.
 - **`decrypt`** decrypts one value, for checking a deployment by hand.
 - **`seal-dek`** and its companions seal a DEK into a signed envelope in a pipeline.
@@ -211,8 +211,10 @@ service's KEK has that fingerprint, the one `provision` printed.
 
 ### `protect`
 
-Wraps a password, 1 to 256 bytes, under the service's KEK, bound to `--secret-name`, and writes it
-to `--key-file-path` as `wrap` writes a key file. `NativeSecretSource` reads it back.
+Linux only. Wraps a password, 1 to 256 bytes, under the service's KEK, bound to `--secret-name`,
+and writes it to `--key-file-path` as `wrap` writes a key file. `NativeSecretSource` reads it back.
+On macOS and Windows a certificate lives in the keychain or certificate store, which needs no
+password, so their tools have no `protect`.
 
 | Option | Short | Required | Meaning |
 |---|---|---|---|
@@ -292,7 +294,7 @@ Opening a key file or a protected-secret file can fail with:
 | -37 | Holds what looks like an **unwrapped** DEK: 32 raw bytes, optionally followed by one line ending (LF or CRLF), or its hex or base64. Treat it as a key exposure | `InvalidDataException` |
 | -38 | The right size, but not a valid wrapped DEK | `InvalidDataException` |
 | -39 | Untrusted: a link, junction or 8.3 short name in the path, a network, mapped or SUBST drive, or a file or folder another account could write or replace | `UnauthorizedAccessException` |
-| -40 | (Linux) Not beneath a folder the policy's `[key_files] roots` allows, by default `/etc/hkdfguard/keys` and `/var/lib/hkdfguard/keys`. The file is never opened | `UnauthorizedAccessException` |
+| -40 | Not beneath a folder the policy allows key files in (Linux `[key_files] roots`, macOS `KeyFileRoots`, Windows `KeyRootPaths`); by default, Linux: `/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys`; macOS: `/Library/Application Support/HkdfGuard/keys`, or `~/.hkdfguard` with no policy installed; Windows: `%SystemDrive%\HkdfGuardKeys`. The file is never opened | `UnauthorizedAccessException` |
 
 At `BuildAsync` these are thrown as shown. During an `Encrypt` or `Decrypt`, which can reopen a key
 file's session, each is the inner exception of a `CryptographicException`.
@@ -321,6 +323,11 @@ KEK is a Secure Enclave key, so it needs Apple silicon and macOS 13 or later.
   than the one recorded when the service was provisioned.
 - `status` and `retire --fingerprint <hex>` work as on Windows.
 - Service names are matched case-insensitively on macOS.
+- **Where key files go.** `wrap` and `rewrap` write, and the library reads, a key file only beneath
+  a folder the policy's `KeyFileRoots` allows: by default `/Library/Application Support/HkdfGuard/keys`,
+  and, in development mode (no policy installed), `~/.hkdfguard` (create it with
+  `mkdir -m 700 ~/.hkdfguard`). Anywhere else is status -40.
+- There is no `protect`: keep a certificate in the keychain (`CertificateOptions.MacOS`).
 
 For the full options, exit codes, keychain modes (system and per-user) and key file permissions,
 run `hkdfguard --help` and see the macOS native library's documentation.

@@ -14,6 +14,7 @@ namespace HkdfGuard.Native.Test;
 /// HKDFGUARD_TEST_MAX_WRAPPED_SESSIONS=1      [session]  max_wrapped_sessions = 1
 /// HKDFGUARD_TEST_ENCRYPT_MAX_AGE_SECONDS=60  [payloads] encrypt_max_age_seconds = 60
 /// </code>
+/// (Linux's policy.toml; on macOS and Windows, SessionMaxWrappedSessions and PayloadEncryptMaxAgeSeconds.)
 /// Run only this class (dotnet test --filter FullyQualifiedName~NativePolicyIntegrationTests): the
 /// session test assumes no other test in the process holds a wrapped-key session, and the age test
 /// would break any test that encrypts under a key more than a minute old.
@@ -46,7 +47,7 @@ public sealed class NativePolicyIntegrationTests : IDisposable
 
         var ex = await Assert.ThrowsAsync<CryptographicException>(async () =>
             await factory.CreateNativeEphemeralAsync(NativeHost.Service, AeadAlgorithm.Aes256Gcm));
-        Assert.Contains("max_wrapped_sessions", ex.Message);
+        Assert.Contains(NativeErrors.PolicySetting("max_wrapped_sessions", "SessionMaxWrappedSessions"), ex.Message);
 
         first.Dispose(); // releases its session
         using var second = await factory.CreateNativeEphemeralAsync(NativeHost.Service, AeadAlgorithm.Aes256Gcm);
@@ -82,7 +83,7 @@ public sealed class NativePolicyIntegrationTests : IDisposable
         foreach (var (provider, value) in values)
         {
             var ex = Assert.Throws<EncryptionLimitReachedException>(() => Encrypt(provider, aad));
-            Assert.Contains("encrypt_max_age_seconds", ex.Message);
+            Assert.Contains(NativeErrors.PolicySetting("encrypt_max_age_seconds", "PayloadEncryptMaxAgeSeconds"), ex.Message);
 
             var plaintext = new byte[provider.GetMaxPlaintextLength(value.Length)];
             Assert.Equal(5, provider.Decrypt(value, aad, plaintext));

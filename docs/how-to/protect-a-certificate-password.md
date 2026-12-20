@@ -5,9 +5,11 @@ must not sit beside it in plain text. `hkdfguard protect` wraps the password und
 KEK, bound to a secret name, into a file only the native library reads back.
 `NativeSecretSource` reads it from there and hands it to `CertificateOptionsLoader`.
 
-This replaces `HkdfGuard.SystemdCredentials`, which has been removed. It works the same on Linux,
-macOS and Windows. A certificate in the Windows certificate store or a macOS keychain needs no
-password, so this page is for certificate files.
+This replaces `HkdfGuard.SystemdCredentials`, which has been removed. It is **Linux only**: on
+macOS keep the certificate in the keychain (`CertificateOptions.MacOS`), and on Windows in the
+certificate store (`CertificateOptions.Windows`). Neither needs a password, so neither platform's
+native library has `hkdfguard protect`, and `NativeSecretSource` throws
+`PlatformNotSupportedException` there.
 
 ## Before you start
 

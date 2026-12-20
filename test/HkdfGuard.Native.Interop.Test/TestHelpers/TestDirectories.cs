@@ -18,7 +18,14 @@ namespace HkdfGuard.Native.Interop.Test.TestHelpers;
 /// scripts/provision-linux-test-key.sh creates, owned by the test account. A test that needs one is
 /// skipped, with <see cref="KeyFileDirectorySkipReason"/>, when it is missing or untrusted - never
 /// passed.</item>
-/// <item>macOS keeps the plain temporary folder.</item>
+/// <item>macOS reads key files only beneath the policy's KeyFileRoots (-40 otherwise): by default
+/// /Library/Application Support/HkdfGuard/keys, which only root may write in, and, in development
+/// mode (no policy installed), the account's ~/.hkdfguard. There the folders are private (0700)
+/// ones inside ~/.hkdfguard/<see cref="MacOsTestFolderName"/>, created on first use; "~" is the
+/// account's home from the user database, as the library reads it. A Mac with a policy installed
+/// must list ~/.hkdfguard in KeyFileRoots for these tests, or they fail with FileOutsideRoots.
+/// The plain temporary folder is outside every root, so it is what
+/// <see cref="CreateDirectoryOutsideKeyRoots"/> uses there.</item>
 /// </list>
 /// </summary>
 internal static partial class TestDirectories
@@ -28,6 +35,12 @@ internal static partial class TestDirectories
 
     private const string LinuxOutsideRootName = "hkdfguard-tests";
 
+    /// <summary>The macOS library's development key file root, under the account's home.</summary>
+    internal const string MacOsKeyRootUnderHome = ".hkdfguard";
+
+    /// <summary>The folder inside <see cref="MacOsKeyRootUnderHome"/> that holds the tests' key file folders.</summary>
+    internal const string MacOsTestFolderName = "dotnet-tests";
+
     private const UnixFileMode PrivateDirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
     [SupportedOSPlatform("linux")]
@@ -35,6 +48,9 @@ internal static partial class TestDirectories
 
     [SupportedOSPlatform("linux")]
     private static readonly Lazy<(string? Root, string? SkipReason)> LinuxOutsideRoot = new(ResolveLinuxOutsideRoot);
+
+    [SupportedOSPlatform("macos")]
+    private static readonly Lazy<string> MacOsTestFolder = new(ResolveMacOsTestFolder);
 
     /// <summary>
     /// Why a test that needs <see cref="CreateKeyFileDirectory"/> can't run here, or null when it
@@ -44,10 +60,12 @@ internal static partial class TestDirectories
 
     /// <summary>
     /// Why <see cref="CreateDirectoryOutsideKeyRoots"/> can't be used here, or null when it can.
-    /// Non-null everywhere but Linux.
+    /// Non-null everywhere but Linux and macOS.
     /// </summary>
     public static string? OutsideKeyRootsSkipReason
-        => OperatingSystem.IsLinux() ? LinuxOutsideRoot.Value.SkipReason : "Key file roots are Linux only.";
+        => OperatingSystem.IsLinux() ? LinuxOutsideRoot.Value.SkipReason
+            : OperatingSystem.IsMacOS() ? null
+            : "The key file root tests run on Linux and macOS.";
 
     /// <summary>
     /// Writes a key file the way hkdfguard wrap does: readable and writable by its owner only
@@ -76,6 +94,8 @@ internal static partial class TestDirectories
     {
         if (OperatingSystem.IsLinux())
             return CreateLinuxPrivateDirectory(prefix);
+        if (OperatingSystem.IsMacOS())
+            return CreatePrivateDirectory(MacOsTestFolder.Value, prefix);
 
         var path = Directory.CreateTempSubdirectory(prefix).FullName;
         if (!OperatingSystem.IsWindows())
@@ -88,11 +108,49 @@ internal static partial class TestDirectories
 
     /// <summary>
     /// A new, empty, trusted folder that is not beneath any default key file root: a key file in it
-    /// is refused with FILE_OUTSIDE_ROOTS (-40) by a library that enforces roots. Linux only.
+    /// is refused with FILE_OUTSIDE_ROOTS (-40) by a library that enforces roots. Linux and macOS
+    /// (there, the account's own temporary folder).
     /// </summary>
     [SupportedOSPlatform("linux")]
+    [SupportedOSPlatform("macos")]
     public static string CreateDirectoryOutsideKeyRoots(string prefix)
-        => CreateLinuxPrivateDirectory(prefix, LinuxOutsideRoot.Value, nameof(OutsideKeyRootsSkipReason));
+    {
+        if (OperatingSystem.IsLinux())
+            return CreateLinuxPrivateDirectory(prefix, LinuxOutsideRoot.Value, nameof(OutsideKeyRootsSkipReason));
+
+        return Directory.CreateTempSubdirectory(prefix).FullName;
+    }
+
+    /// <summary>
+    /// ~/.hkdfguard/<see cref="MacOsTestFolderName"/>, each missing level created 0700 - the
+    /// library refuses a key file with a group- or other-writable folder above it.
+    /// </summary>
+    [SupportedOSPlatform("macos")]
+    private static string ResolveMacOsTestFolder()
+    {
+        var home = MacOsNative.GetAccountHomeDirectory()
+                   ?? throw new InvalidOperationException("This account has no home directory in the user database, so it has no ~/.hkdfguard key file root.");
+
+        var folder = home;
+        foreach (var part in new[] { MacOsKeyRootUnderHome, MacOsTestFolderName })
+        {
+            folder = Path.Combine(folder, part);
+            if (!Directory.Exists(folder))
+                Directory.CreateDirectory(folder, PrivateDirectoryMode);
+        }
+
+        return folder;
+    }
+
+    /// <summary>A new private (0700) folder, whatever the umask, inside <paramref name="parent"/>.</summary>
+    [UnsupportedOSPlatform("windows")]
+    private static string CreatePrivateDirectory(string parent, string prefix)
+    {
+        var path = Path.Combine(parent, prefix + Path.GetRandomFileName().Replace(".", string.Empty, StringComparison.Ordinal));
+        Directory.CreateDirectory(path, PrivateDirectoryMode);
+        File.SetUnixFileMode(path, PrivateDirectoryMode);
+        return path;
+    }
 
     [SupportedOSPlatform("linux")]
     private static string CreateLinuxPrivateDirectory(string prefix)

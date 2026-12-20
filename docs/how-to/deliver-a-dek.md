@@ -261,7 +261,7 @@ application's memory.
 
 | You see | Cause | Fix |
 |---|---|---|
-| `UnauthorizedAccessException` ... `-40` | The key file isn't beneath a `[key_files]` root (Linux) | Move it into a folder under `/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys`, or list its folder in the policy |
+| `UnauthorizedAccessException` ... `-40` | The key file isn't beneath a key file root of the policy | Move it into a folder under the root (Linux: `/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys`; macOS: `/Library/Application Support/HkdfGuard/keys`, or `~/.hkdfguard` with no policy installed; Windows: `%SystemDrive%\HkdfGuardKeys`), or list its folder in the policy |
 | `UnauthorizedAccessException` ... `-39` | The key file, or a folder above it, could be replaced by another account | Make the folder writable only by root or a deployer |
 | `error: the envelope was not accepted` ... `ENVELOPE_SIGNER_UNTRUSTED` | The pipeline's signer isn't pinned for this service | Add its line under `[delivery.pinned_signers]` |
 | ... `ENVELOPE_EXPIRED` | The envelope outlived `--expires-in`, or `--expires-in` is longer than the host allows | Seal again, with `--expires-in` at or below the host's limit |

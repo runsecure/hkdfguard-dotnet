@@ -233,7 +233,7 @@ public sealed class NativeKeyFileIntegrationTests(NativeKeyFiles keyFiles) : ICl
     [KeyFileRootsFact]
     public async Task AKeyFileOutsideTheKeyFileRoots_SaysWhereKeyFilesMayLive()
     {
-        if (!OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
             return; // the attribute skips; this satisfies the platform analyzer
 
         var directory = TestDirectories.CreateDirectoryOutsideKeyRoots("hkdfguard-native-outside-");
@@ -245,6 +245,7 @@ public sealed class NativeKeyFileIntegrationTests(NativeKeyFiles keyFiles) : ICl
             var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await OpenAsync(path, AeadAlgorithm.Aes256Gcm));
 
             Assert.Contains(NativeErrors.OutsideRootsAdvice, ex.Message);
+            Assert.Contains(OperatingSystem.IsMacOS() ? "KeyFileRoots" : "[key_files] roots", ex.Message);
             Assert.Contains($"{(int)NativeStatus.FileOutsideRoots}", ex.Message);
         }
         finally

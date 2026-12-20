@@ -6,7 +6,8 @@
 # duplicating their logic here. Five jobs:
 #
 #   version  turns the tag into a package version; fails on a malformed tag,
-#            or one whose commit is not on main.
+#            one whose commit is not on main, or one that is not an annotated
+#            tag signed by a key in main's .github/release-signers.
 #   build    build.yml, the same reusable workflow ci.yml runs: build, test,
 #            upload the UNSIGNED output. Holds no signing access at all.
 #   sign     one Windows x64 job, in the "release" environment: Authenticode-
@@ -24,7 +25,9 @@
 # The packages themselves are NOT NuGet-signed (see README.md, "Signing and
 # releases"): the assemblies inside them are Authenticode-signed.
 #
-# To cut a release: git tag v0.1.0; git push origin v0.1.0
+# To cut a release: git tag -s v0.1.0 -m v0.1.0; git push origin v0.1.0
+# The tag must be signed (SSH) by a key in .github/release-signers on main;
+# see README.md, "Cutting a release".
 # Any v0.x.y tag, and any tag with a pre-release suffix, is published as a
 # GitHub pre-release.
 #
@@ -114,6 +117,33 @@ jobs:
           if ($LASTEXITCODE -eq 1) { throw "Tag $env:TAG points at $env:COMMIT, which is not on main. Releases are cut from main only." }
           if ($LASTEXITCODE -ne 0) { throw "git merge-base failed (exit $LASTEXITCODE)" }
           Write-Host "Tag $env:TAG ($env:COMMIT) is on main."
+
+      # Signed by a key main lists, as in hkdfguard-native-mac. The tag is
+      # fetched again as itself: on a tag push, checkout can leave it as a
+      # plain ref without its tag object, and so without its signature. The
+      # allowed signers come from main, never from the tagged commit, so a tag
+      # can't bring its own key. (The workflow file itself still comes from
+      # the tagged commit; the tag ruleset and the environments' reviewers
+      # remain the controls against someone who can push tags and edits this
+      # step out.) The token is passed to this one fetch only, since checkout
+      # keeps no credentials.
+      - name: Require a tag signed by a release signer
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=$auth" \
+            fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] \
+            || { echo "::error::$TAG is not an annotated, signed tag"; exit 1; }
+          signers="$RUNNER_TEMP/release-signers"
+          git show refs/remotes/origin/main:.github/release-signers > "$signers" \
+            || { echo "::error::main has no .github/release-signers"; exit 1; }
+          git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG" \
+            || { echo "::error::$TAG is not signed by a key in main's .github/release-signers"; exit 1; }
 
       - name: Determine the release version
         id: version

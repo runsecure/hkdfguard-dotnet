@@ -19,8 +19,20 @@ internal static class NativeErrors
         Decrypt,
     }
 
+    // Which folders are allowed differs by platform; the library's description, in the detail that
+    // follows, names this platform's setting and defaults.
     internal const string OutsideRootsAdvice =
-        "The file is not beneath a folder the native policy allows key files in ([key_files] roots; by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys); move it there, or list its folder in the policy.";
+        "The file is not beneath a folder the native policy allows key files in; move it beneath one, or add its folder to the policy.";
+
+    /// <summary>
+    /// A native policy setting as this platform's policy spells it: Linux's policy.toml
+    /// (<paramref name="linux"/>), the macOS policy (<paramref name="macOs"/>), or the Windows
+    /// HKLM\Software\Policies\HkdfGuard values (<paramref name="windows"/>, where they differ from macOS').
+    /// </summary>
+    internal static string PolicySetting(string linux, string macOs, string? windows = null)
+        => OperatingSystem.IsLinux() ? linux
+            : OperatingSystem.IsWindows() ? windows ?? macOs
+            : macOs;
 
     internal static Exception Map(NativeStatus status, Phase phase, NativeKeyIdentity key, INativeAead native)
     {
@@ -54,17 +66,19 @@ internal static class NativeErrors
                 return new CryptographicException(
                     $"Key access is suspended: the native library could not refresh {key} and its policy fails closed; see the native audit log. {detail}");
             case NativeStatus.SessionLimitReached:
-                var limit = key.KeyFilePath is null ? "max_wrapped_sessions" : "max_sessions";
+                var limit = key.KeyFilePath is null
+                    ? PolicySetting("[session] max_wrapped_sessions", "SessionMaxWrappedSessions")
+                    : PolicySetting("[session] max_sessions", "SessionMaxSessions");
                 return new CryptographicException(
-                    $"{key}: the native policy's [session] {limit} is reached, so no session could be opened for it. {detail}");
+                    $"{key}: the native policy's {limit} is reached, so no session could be opened for it. {detail}");
             case NativeStatus.EncryptionLimitReached:
                 return new EncryptionLimitReachedException($"{key} has reached its encryption limit; values under it still decrypt. {detail}");
             case NativeStatus.KeyRotationRequired:
                 return new EncryptionLimitReachedException(
-                    $"{key} has passed the native policy's [payloads] encrypt_max_age_seconds and no longer encrypts; values under it still decrypt. {detail}");
+                    $"{key} has passed the native policy's {PolicySetting("[payloads] encrypt_max_age_seconds", "PayloadEncryptMaxAgeSeconds")} and no longer encrypts; values under it still decrypt. {detail}");
             case NativeStatus.PayloadExpired:
                 return new CryptographicException(
-                    $"{key} has passed the native policy's [payloads] max_age_seconds, or its DEK is dated in the future. {detail}");
+                    $"{key} has passed the native policy's {PolicySetting("[payloads] max_age_seconds", "PayloadMaxAgeSeconds")}, or its DEK is dated in the future. {detail}");
 
             case NativeStatus.AlgorithmUnsupported:
                 return open
@@ -88,7 +102,7 @@ internal static class NativeErrors
                 return new CryptographicException($"{key}: this identity may not use the KEK of service '{key.ServiceName}'. {detail}");
             case NativeStatus.MemoryProtectionFailed:
                 return new CryptographicException(
-                    $"{key}: the native library could not protect the key's memory, as the policy's require_locked_memory / use_secretmem demand. {detail}");
+                    $"{key}: the native library could not protect the key's memory, as the policy's {PolicySetting("require_locked_memory / use_secretmem", "SessionRequireLockedMemory", "SessionRequireLockedMemory / SessionUseVbsEnclave")} demand. {detail}");
 
             case NativeStatus.NotSupported:
                 return new PlatformNotSupportedException($"{key}: the installed native library lacks the functions this needs. {detail}");

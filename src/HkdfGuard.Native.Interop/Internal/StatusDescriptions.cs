@@ -48,7 +48,7 @@ internal static class StatusDescriptions
         NativeStatus.FilePlaintextKey => "the key file holds what looks like an UNWRAPPED key (32 raw bytes, optionally followed by one line ending (LF or CRLF), or its hex or base64): treat it as a key exposure",
         NativeStatus.FileMalformed => "the file is not a valid wrapped key; one written by an hkdfguard build before 0.9.4's payload change must be wrapped again",
         NativeStatus.FileUntrusted => "the file's path is not trusted: a file or folder another account could replace",
-        NativeStatus.FileOutsideRoots => "the file is not beneath a folder the native policy allows key files in ([key_files] roots; by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys), so it was not opened; move it there, or list its folder in the policy",
+        NativeStatus.FileOutsideRoots => "the file is not beneath a folder the native policy allows key files in, so it was not opened; move it beneath one, or add its folder to the policy",
         NativeStatus.WinGroupInvalid => @"an HKLM\Software\Policies\HkdfGuard\KeyUseGroups entry is unresolvable, not a group, not host-local, or over-broad",
         NativeStatus.LinuxGroupInvalid => "a deployer group (deployer_groups in the policy, or hkdfguard-deployers) doesn't exist, is over-broad, or can't be looked up; every key-file read fails until it is fixed",
         NativeStatus.MacAccessControlCreationFailed => "the access policy for a new KEK could not be created",
@@ -76,7 +76,7 @@ internal static class StatusDescriptions
         NativeStatus.EnvelopeReplayed => "the envelope was already accepted, or is older than one already accepted",
         NativeStatus.EnvelopeAuthFailed => "the delivered key failed authentication after decapsulation",
         NativeStatus.SignedDeliveryRequired => "a plaintext key was refused by the policy's require_signed_delivery",
-        NativeStatus.NotSupported => "the installed native library lacks the functions this call needs: it is older than 0.9.4, or broken; install 0.9.4 or later",
+        NativeStatus.NotSupported => "the installed native library lacks the functions this call needs: it is older than 0.9.4, or broken; install 0.9.4 or later (protected-secret files are Linux only)",
         _ => null,
     };
 
@@ -87,6 +87,7 @@ internal static class StatusDescriptions
         NativeStatus.PolicyInvalid => "/etc/hkdfguard/policy.toml can't be used: unparsable, an invalid or contradictory setting, insecure ownership or permissions, or a provider this build lacks",
         NativeStatus.KekFingerprintMismatch => "the payload was wrapped under a different KEK than this service's current one: another service, or the KEK or TPM derivation secret has changed",
         NativeStatus.ProcessHardeningFailed => "process hardening failed: core dumps or ptrace access could not be disabled",
+        NativeStatus.FileOutsideRoots => "the file is not beneath a folder the native policy allows key files in ([key_files] roots; by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys), so it was not opened; move it there, or list its folder in the policy",
         _ => null,
     };
 
@@ -100,6 +101,11 @@ internal static class StatusDescriptions
         NativeStatus.KekAccessDenied => "the KEK exists, but this account is not authorized to use it (or, for a new KEK, the process is not elevated); add it to the HkdfGuardUsers group or a KeyUseGroups group",
         NativeStatus.KekInvalid => "the existing KEK's ACL is missing, lacks SYSTEM/Administrators, or grants an over-broad principal",
         NativeStatus.ProcessHardeningFailed => "process hardening failed: the crash-report heap exclusion or the process and thread access lists could not be set, or (with RequireProtectedSignature) the process could not be closed to its own user",
+        NativeStatus.FileOutsideRoots => @"the file is not beneath a folder the native policy allows key files in (KeyRootPaths under HKLM\Software\Policies\HkdfGuard; by default %SystemDrive%\HkdfGuardKeys), so it was not opened; move it there, or list its folder in the policy",
+        NativeStatus.SessionLimitReached => "this process already holds the policy's maximum number of sessions (SessionMaxSessions for key files, SessionMaxWrappedSessions for wrapped keys)",
+        NativeStatus.MemoryProtectionFailed => "key memory could not be locked or put in a VBS enclave, and the policy requires it (SessionRequireLockedMemory, SessionUseVbsEnclave)",
+        NativeStatus.KeyRotationRequired => "the key is older than the policy's PayloadEncryptMaxAgeSeconds: encrypt with a new key; decryption still works",
+        NativeStatus.PayloadExpired => "the key is older than the policy's PayloadMaxAgeSeconds, or is dated in the future while an age limit is set, and can't be used",
         _ => null,
     };
 
@@ -112,6 +118,11 @@ internal static class StatusDescriptions
         NativeStatus.KekAccessDenied => "the keychain denied access: it is locked, there is no session to prompt in, or this process isn't allowed",
         NativeStatus.KekInvalid => "the keychain item for this service can't be reconstructed into a key",
         NativeStatus.ProcessHardeningFailed => "process hardening failed: core dumps or debugger attachment could not be denied, or (with RequireProtectedSignature) the host executable's code signature still allows it - it needs the Hardened Runtime, without get-task-allow or DYLD_* entitlements",
+        NativeStatus.FileOutsideRoots => "the file is not beneath a folder the native policy allows key files in (KeyFileRoots; by default /Library/Application Support/HkdfGuard/keys, and ~/.hkdfguard when no policy is installed), so it was not opened; move it there, or list its folder in the policy",
+        NativeStatus.SessionLimitReached => "this process already holds the policy's maximum number of sessions (SessionMaxSessions for key files, SessionMaxWrappedSessions for wrapped keys)",
+        NativeStatus.MemoryProtectionFailed => "key memory could not be locked, and the policy requires it (SessionRequireLockedMemory)",
+        NativeStatus.KeyRotationRequired => "the key is older than the policy's PayloadEncryptMaxAgeSeconds: encrypt with a new key; decryption still works",
+        NativeStatus.PayloadExpired => "the key is older than the policy's PayloadMaxAgeSeconds, or is dated in the future while an age limit is set, and can't be used",
         _ => null,
     };
 }

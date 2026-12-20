@@ -249,7 +249,7 @@ public class NativeCryptoProviderFactoryTests
         var ex = await Assert.ThrowsAsync<CryptographicException>(async () =>
             await new NativeCryptoProviderFactory(native).CreateNativeEphemeralAsync(Service, AeadAlgorithm.Aes256Gcm));
 
-        Assert.Contains("require_locked_memory", ex.Message);
+        Assert.Contains(NativeErrors.PolicySetting("require_locked_memory", "SessionRequireLockedMemory"), ex.Message);
         Assert.Equal(1, native.CallCount(NativeCallKind.ReleaseWrappedKey));
     }
 

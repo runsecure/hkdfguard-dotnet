@@ -47,9 +47,11 @@ public enum NativeStatus
     FileUntrusted = -39,
 
     /// <summary>
-    /// Linux only: the file's real path, every symlink resolved, is not beneath a folder the
-    /// native policy allows key files in (<c>[key_files] roots</c>; by default
-    /// /etc/hkdfguard/keys and /var/lib/hkdfguard/keys). The library did not open it.
+    /// The file's folder, every symlink resolved, is not beneath a folder the native policy allows
+    /// key files in, so the library did not open it. Linux: <c>[key_files] roots</c>, by default
+    /// /etc/hkdfguard/keys and /var/lib/hkdfguard/keys. macOS: <c>KeyFileRoots</c>, by default
+    /// /Library/Application Support/HkdfGuard/keys, plus ~/.hkdfguard when no policy is installed.
+    /// Windows: <c>KeyRootPaths</c>, by default %SystemDrive%\HkdfGuardKeys.
     /// </summary>
     FileOutsideRoots = -40,
 

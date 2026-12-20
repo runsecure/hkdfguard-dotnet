@@ -66,10 +66,19 @@ public sealed class NativeIntegrationFactAttribute : FactAttribute
     /// </summary>
     public bool NeedsKeyFileDirectory { get; set; }
 
+    /// <summary>
+    /// Needs protected-secret files (hkdfguard protect, the Secrets group): Linux only. macOS and
+    /// Windows keep certificates in the keychain or certificate store, which need no password.
+    /// </summary>
+    public bool NeedsProtectedSecrets { get; set; }
+
+    public const string ProtectedSecretsSkipReason = "Protected-secret files are Linux only.";
+
     public override string? Skip
     {
         get => base.Skip
-               ?? (NativeTestEnvironment.ServiceName is null ? NativeTestEnvironment.SkipReason
+               ?? (NeedsProtectedSecrets && !OperatingSystem.IsLinux() ? ProtectedSecretsSkipReason
+                   : NativeTestEnvironment.ServiceName is null ? NativeTestEnvironment.SkipReason
                    : NeedsKeyFileDirectory ? TestDirectories.KeyFileDirectorySkipReason
                    : null);
         set => base.Skip = value;
@@ -77,7 +86,7 @@ public sealed class NativeIntegrationFactAttribute : FactAttribute
 }
 
 /// <summary>
-/// <see cref="NativeIntegrationFactAttribute"/> on Linux, with a key file folder, when
+/// <see cref="NativeIntegrationFactAttribute"/> on Linux or macOS, with a key file folder, when
 /// HKDFGUARD_TEST_KEY_FILE_ROOTS=1 says the installed library enforces key file roots. Opt-in,
 /// because the library's answer can't tell a build without roots from a broken one: deciding from
 /// it would turn a regression into a skip.
@@ -91,7 +100,7 @@ public sealed class KeyFileRootsFactAttribute : FactAttribute
         get => base.Skip
                ?? new NativeIntegrationFactAttribute { NeedsKeyFileDirectory = true }.Skip
                ?? (Environment.GetEnvironmentVariable(Variable) != "1"
-                   ? $"Set {Variable}=1 where the installed Linux library enforces key file roots."
+                   ? $"Set {Variable}=1 where the installed Linux or macOS library enforces key file roots."
                    : TestDirectories.OutsideKeyRootsSkipReason);
         set => base.Skip = value;
     }

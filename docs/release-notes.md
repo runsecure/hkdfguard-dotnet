@@ -92,7 +92,8 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **Signed DEK delivery.** `PipelineDataProtector.WriteDekAsync` feeds `hkdfguard seal-dek`. The
   host's `hkdfguard wrap --dek-envelope-file` accepts the envelope only from a signer its policy
   pins.
-- **`NativeSecretSource`** for certificate passwords, on Linux, macOS and Windows. Secret names
+- **`NativeSecretSource`** for certificate passwords, on Linux only (macOS and Windows keep the
+  certificate in the keychain or certificate store, which needs no password). Secret names
   are 1-64 lowercase `[a-z0-9._-]`.
 - **`HkdfGuardNative.Capabilities`**, which reports what the installed library supports.
 

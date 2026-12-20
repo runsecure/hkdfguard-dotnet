@@ -1288,12 +1288,23 @@ from strong naming, which these assemblies don't use.
 ### Cutting a release
 
 ```bash
-git tag v0.9.4
+git tag -s v0.9.4 -m v0.9.4
 git push origin v0.9.4
 ```
 
-The tagged commit must be on `main`; a tag anywhere else fails the workflow before anything is
-built or signed. The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
+The tagged commit must be on `main`, and the tag must be annotated and **signed** by a key in
+`.github/release-signers` on `main` (git's `allowed_signers` format; the same release key as
+`hkdfguard-native-mac`). The workflow reads that file from `main`, not from the tagged commit, and
+refuses a tag that is unsigned, lightweight, or signed by any other key. Any of these fails the
+workflow before anything is built or signed. To sign with an SSH key, once:
+
+```bash
+git config gpg.format ssh
+git config user.signingkey ~/.ssh/id_ed25519.pub
+git config gpg.ssh.allowedSignersFile .github/release-signers  # so git tag -v checks it locally
+```
+
+Add or remove a release signer only in a reviewed commit to `main`. The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
 version without the `v` is stamped into every assembly and package. `Version` in
 `Directory.Build.props` is only what a plain local build stamps in; keep it at the release being
 prepared, updating it alongside the tag. The **Release** workflow

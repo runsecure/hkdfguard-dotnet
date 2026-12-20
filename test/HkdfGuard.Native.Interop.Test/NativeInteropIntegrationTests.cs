@@ -34,7 +34,8 @@ public sealed class NativeInteropIntegrationTests : IDisposable
         var capabilities = HkdfGuardNative.Capabilities;
 
         Assert.True(capabilities.HasFlag(NativeCapabilities.Aead), $"capabilities: {capabilities}");
-        Assert.True(capabilities.HasFlag(NativeCapabilities.Secrets), $"capabilities: {capabilities}");
+        // Protected secrets are Linux only: the macOS and Windows libraries never export them.
+        Assert.True(capabilities.HasFlag(NativeCapabilities.Secrets) == OperatingSystem.IsLinux(), $"capabilities: {capabilities}");
         Assert.True(capabilities.HasFlag(NativeCapabilities.Hardening), $"capabilities: {capabilities}");
         Assert.True(File.Exists(HkdfGuardNative.LibraryPath), HkdfGuardNative.LibraryPath);
     }
@@ -126,7 +127,7 @@ public sealed class NativeInteropIntegrationTests : IDisposable
     [KeyFileRootsFact]
     public async Task AKeyFileOutsideTheKeyFileRoots_IsNotOpened()
     {
-        if (!OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
             return; // the attribute skips; this satisfies the platform analyzer
 
         var directory = TestDirectories.CreateDirectoryOutsideKeyRoots("hkdfguard-outside-");
@@ -139,8 +140,11 @@ public sealed class NativeInteropIntegrationTests : IDisposable
             var status = HkdfGuardNative.Encrypt(Service, path, AeadAlgorithm.Aes256Gcm, default, "x"u8, new byte[41], out _);
             Assert.Equal(NativeStatus.FileOutsideRoots, status);
 
-            status = HkdfGuardNative.OpenSecretFile(path, new byte[HkdfGuardNative.SecretWrappedMaxLength], out _);
-            Assert.Equal(NativeStatus.FileOutsideRoots, status);
+            if (OperatingSystem.IsLinux()) // protected-secret files are Linux only
+            {
+                status = HkdfGuardNative.OpenSecretFile(path, new byte[HkdfGuardNative.SecretWrappedMaxLength], out _);
+                Assert.Equal(NativeStatus.FileOutsideRoots, status);
+            }
         }
         finally
         {
@@ -231,8 +235,13 @@ public sealed class NativeInteropIntegrationTests : IDisposable
     [WrappedKeysFact]
     public void APayloadWithAnAlteredFingerprint_NamesAnotherKek()
     {
+        // The payload layout is per-platform: macOS's begins with the KEK fingerprint (bytes 0-31)
+        // and ends with the GCM tag, so its last byte would fail authentication instead.
         var payload = NewPayload();
-        payload[^1] ^= 0x01;
+        if (OperatingSystem.IsMacOS())
+            payload[0] ^= 0x01;
+        else
+            payload[^1] ^= 0x01;
 
         var status = HkdfGuardNative.EncryptWrapped(Service, payload, AeadAlgorithm.Aes256Gcm, default, "x"u8, new byte[41], out _);
 
@@ -241,7 +250,7 @@ public sealed class NativeInteropIntegrationTests : IDisposable
 
     // --- Protected-secret files ----------------------------------------------------------------
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public void AMissingProtectedSecretFile_IsReportedByTheLibrary()
     {
         var status = HkdfGuardNative.OpenSecretFile(Path.Combine(KeyFileDirectory, "missing.secret"), new byte[HkdfGuardNative.SecretWrappedMaxLength], out _);
@@ -249,7 +258,7 @@ public sealed class NativeInteropIntegrationTests : IDisposable
         Assert.Equal(NativeStatus.FileNotFound, status);
     }
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public async Task AKeyFile_IsNotAProtectedSecretFile()
     {
         var keyFile = await NewKeyFileAsync();

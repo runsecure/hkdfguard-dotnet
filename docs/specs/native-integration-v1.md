@@ -26,9 +26,11 @@ Three things have changed in the native libraries:
    AWS, Google, Azure and HashiCorp pipelines, reaches the host through `hkdfguard wrap`, either in
    plaintext or in a signed ML-KEM envelope (ADR-0004). It becomes a native key file. No .NET
    process unwraps a DEK through a cloud KMS any more.
-3. **They protect small secrets.** `hkdfguard protect` wraps a password (1–256 bytes) under the
-   service's KEK, bound to a secret name, into a file that `hkdfguard_open_secret_file` and
-   `hkdfguard_unwrap_secret` read back.
+3. **They protect small secrets (Linux only).** `hkdfguard protect` wraps a password (1–256
+   bytes) under the service's KEK, bound to a secret name, into a file that
+   `hkdfguard_open_secret_file` and `hkdfguard_unwrap_secret` read back. It exists for certificate
+   files' passwords; on macOS and Windows a certificate lives in the keychain or the certificate
+   store, which need no password, so those libraries have no `protect` and no secret functions.
 
 All three libraries (Linux, macOS, Windows) add these with one aligned C ABI: the same
 functions, constants, status codes and buffer rules. Linux ships them in 0.9.4; macOS and
@@ -128,18 +130,21 @@ opens a session.
 `EncryptionLimitReachedException`, `ArgumentException` or `ObjectDisposedException` around
 encrypt and decrypt today catches the same things (§11).
 
-**D12. Certificate passwords come from `hkdfguard protect` files.** `NativeSecretSource`, an
-`IProtectedReadOnlyCache`, replaces `SystemdCredentialSource` for `CertificateOptionsLoader`
-(§10).
+**D12. Certificate passwords come from `hkdfguard protect` files, on Linux.** `NativeSecretSource`,
+an `IProtectedReadOnlyCache`, replaces `SystemdCredentialSource` for `CertificateOptionsLoader`
+(§10). On macOS and Windows the certificate comes from the keychain or the certificate store
+(`CertificateOptions.MacOS` / `.Windows`), and `NativeSecretSource` can't be constructed.
 
 **D13. Only the native library reads a key file.** .NET handles a key file's path as a string
 and nothing more. No .NET code opens, reads, stats, watches, checks the trust of, or tests the
 existence of a key file, in any package. The library does all of that on every open and refresh
 (native §5), and reports every problem with the file as a status (§11). That includes where a
-key file may be: on Linux the library opens one only if its real path, every symlink resolved,
-lies beneath a folder the policy's `[key_files] roots` allows (by default `/etc/hkdfguard/keys`
-and `/var/lib/hkdfguard/keys`), and refuses any other with `FileOutsideRoots` (-40) without
-opening it. .NET does not check the roots, resolve the path's links, or warn about a path
+key file may be: the library opens one only if its folder, every symlink resolved, lies beneath
+a folder the policy allows, and refuses any other with `FileOutsideRoots` (-40) without opening
+it. Linux: `[key_files] roots`, by default `/etc/hkdfguard/keys` and `/var/lib/hkdfguard/keys`.
+macOS: `KeyFileRoots`, by default `/Library/Application Support/HkdfGuard/keys`, and also
+`~/.hkdfguard` in development mode (no policy installed). Windows: `KeyRootPaths`, by default
+`%SystemDrive%\HkdfGuardKeys`. .NET does not check the roots, resolve the path's links, or warn about a path
 outside them; it passes `Path.GetFullPath(path)` and reports the library's answer. The three
 kinds of file on a host, and who reads each:
 
@@ -260,9 +265,12 @@ documentation MUST be updated to say so. The checks don't change.
     `hkdfguard_wrapped_key_release` (ADR-0005), with `hkdfguard_generate_and_wrap_dek`. Only
     native ephemeral keys need it (§8.5).
 
-  Every 0.9.4 library exports all four groups, so a missing group means an older or broken
-  install. Calls into it return `NotSupported`; only the features that need it fail, and their
-  message says to install 0.9.4 or later.
+  Every 0.9.4 library exports `Aead`, `Hardening` and `Wrapped`; the Linux library also exports
+  `Secrets`, which macOS and Windows never do (protected secrets are Linux only, D12). So a
+  missing group means an older or broken install, except `Secrets` off Linux. Calls into a
+  missing group return `NotSupported`; only the features that need it fail. Their message says
+  to install 0.9.4 or later, except `NativeSecretSource` off Linux, which names the OS
+  certificate stores instead.
 - A call into a group the library lacks returns `NativeStatus.NotSupported` without calling
   native code. The higher-level packages turn that into `PlatformNotSupportedException`, naming
   the library path, its version where known, and what is needed.
@@ -290,8 +298,9 @@ or the version:
 - **Key file roots.** Key files, protected-secret files and sessions are read only beneath the
   policy's `[key_files] roots` (D13), with status -40 `FILE_OUTSIDE_ROOTS` otherwise. The
   packages create `/etc/hkdfguard/keys` and `/var/lib/hkdfguard/keys`, `root:root 0755`. A build
-  without roots refuses a policy that has the `[key_files]` table (`PolicyInvalid`). Windows
-  and macOS define -40 in the shared table and never return it.
+  without roots refuses a policy that has the `[key_files]` table (`PolicyInvalid`). The macOS
+  and Windows libraries enforce roots too (`KeyFileRoots`; `KeyRootPaths`), with the defaults in
+  D13, and return -40 the same way.
 - **The encryption-budget registry** keeps a key's count past the end of its last session only
   once it has reached 2^16 (native §8, amended).
 - **Age limits** read by a refresh apply even when that refresh fails; `hkdfguard rewrap` gains
@@ -311,7 +320,7 @@ public enum NativeStatus
 {
     Ok = 0, InvalidArgument = -1, BufferTooSmall = -2, /* … every code in hkdfguard.h …, */
     FileUntrusted = -39,
-    FileOutsideRoots = -40,   // Linux only: the key file is not beneath a key_files root (D13)
+    FileOutsideRoots = -40,   // the key file is not beneath a key file root of the policy (D13)
     SessionSuspended = -112, SessionLimitReached = -113, EncryptionLimitReached = -114,
     AlgorithmUnsupported = -115, CiphertextMalformed = -116, CiphertextAuthFailed = -117,
     MemoryProtectionFailed = -118,
@@ -884,7 +893,9 @@ public sealed class NativeSecretSource : IProtectedReadOnlyCache
 
 - Construction validates the service name, each secret name against the native rule (1–64 bytes
   of `[a-z0-9._-]`; uppercase is refused, as the library refuses it), and each path as fully
-  qualified. It throws `PlatformNotSupportedException` if `Capabilities` lacks `Secrets`.
+  qualified. It throws `PlatformNotSupportedException` if `Capabilities` lacks `Secrets`: on
+  Linux, saying to install 0.9.4 or later; on macOS and Windows, which never have `Secrets`,
+  saying protected secrets are Linux only and naming `CertificateOptions.MacOS` / `.Windows`.
 - A name not in the map is reported missing, exactly as `SystemdCredentialSource` reports one:
   `Decrypt` returns 0 and `TryGetMaxDecryptedLength` returns false.
 - `TryGetMaxDecryptedLength` for a known name: `SecretMaxLength` (256). A secret's UTF-8 byte
@@ -904,8 +915,7 @@ public sealed class NativeSecretSource : IProtectedReadOnlyCache
 
 ### 10.2 Deployment
 
-On Linux (macOS and Windows run the same `hkdfguard protect` command, with their own paths and
-administrator rules):
+On Linux, the only platform with `hkdfguard protect`:
 
 ```sh
 printf '%s' "$PFX_PASSWORD" | sudo hkdfguard protect -sn com.company.orders \
@@ -945,7 +955,7 @@ with `KeyFileTrust`, wherever it is.
 |---|---|---|---|
 | `FileNotFound` (-32) | `FileNotFoundException` | `CryptographicException`, inner `FileNotFoundException` | `FileNotFoundException` |
 | `FileAccessDenied` (-33), `FileUntrusted` (-39) | `UnauthorizedAccessException` | `CryptographicException`, inner the same | `UnauthorizedAccessException` |
-| `FileOutsideRoots` (-40, Linux) | `UnauthorizedAccessException`: "the file is not beneath a folder the native policy allows key files in (`[key_files] roots`; by default `/etc/hkdfguard/keys` and `/var/lib/hkdfguard/keys`); move it there, or list its folder in the policy" | `CryptographicException`, inner the same (the policy's roots changed under an open session) | `UnauthorizedAccessException`, same message |
+| `FileOutsideRoots` (-40) | `UnauthorizedAccessException`: "the file is not beneath a folder the native policy allows key files in; move it beneath one, or add its folder to the policy", then the platform's description, which names its setting and default folders (D13) | `CryptographicException`, inner the same (the policy's roots changed under an open session) | `UnauthorizedAccessException`, same message |
 | `FileTooShort`..`FileMalformed` (-35..-38) | `InvalidDataException` | `CryptographicException`, inner the same | `InvalidDataException` |
 | `FileIo` (-34) | `IOException` | `CryptographicException`, inner the same | `IOException` |
 | `PayloadAuthFailed` (-11) | `CryptographicException` | same | `CryptographicException`: "wrong service or secret name, or the file was altered" |
@@ -1124,11 +1134,14 @@ On Linux, key files and protected-secret files must lie beneath a key file root 
 by the test account, mode 0700 (and `/var/lib/hkdfguard/keys`, `root:root 0755`, if the package
 didn't). That folder is inside a default root, so the test policy needs no `[key_files]` table,
 which a build without roots would refuse. `TestDirectories` writes every key file there, one
-subfolder per test run, and removes it afterwards; it falls back to today's folder only on
-Windows and macOS. A test asserts that a key file outside every root fails with
-`FileOutsideRoots`. It runs when `HKDFGUARD_TEST_KEY_FILE_ROOTS=1` is set, and is skipped with
-that reason otherwise; it never decides from the library's answer, which can't tell a build
-without roots from a broken one. CI sets it on every Linux host whose package enforces roots.
+subfolder per test run, and removes it afterwards. On macOS it uses private (0700) folders in
+`~/.hkdfguard/dotnet-tests`, inside the development-mode root (a Mac with a policy installed must
+list `~/.hkdfguard` in `KeyFileRoots`); on Windows, still the temporary folder. A test asserts
+that a key file outside every root (on macOS, the temporary folder) fails with
+`FileOutsideRoots`. It runs on Linux and macOS when `HKDFGUARD_TEST_KEY_FILE_ROOTS=1` is set, and
+is skipped with that reason otherwise; it never decides from the library's answer, which can't
+tell a build without roots from a broken one. CI sets it on every host whose library enforces
+roots.
 
 The same suite runs on all three platforms, since the ABI is the same. On each, on a host
 provisioned like the existing native tests (`HKDFGUARD_TEST_SERVICE`; key files written owner-only,
@@ -1140,8 +1153,9 @@ provisioned like the existing native tests (`HKDFGUARD_TEST_SERVICE`; key files 
   its DEK to `hkdfguard wrap`; a ring over the resulting key file reads every value back through
   `FilePerSecretCache`;
 - round trip, wrong AAD, flipped bit, truncation, missing and untrusted key files, wrong service;
-- `NativeSecretSource` reads a password written by `hkdfguard protect`, and refuses it under
-  another secret name or service;
+- on Linux, `NativeSecretSource` reads a password written by `hkdfguard protect`, and refuses it
+  under another secret name or service; on macOS and Windows, it refuses to be constructed and
+  names the OS certificate stores;
 - with a fake export table (unit level, §14.1): a library missing a group gives
   `PlatformNotSupportedException`;
 - with a build that exports `Wrapped`: a ring with `Native` storage round-trips through each
@@ -1218,9 +1232,9 @@ Resolved:
 - **Platform reach and minimum version.** Linux, macOS and Windows all ship these functions, with
   the same C ABI, as 0.9.4, deployed with this pre-release. 0.9.4 is the minimum on every
   platform; this .NET release supports all three from its first version (§5.2).
-- **Certificate passwords on Windows and macOS.** `NativeSecretSource` works on all three, beside
-  the OS certificate stores (`CertificateOptions.Windows` / `.MacOS`), which still need no
-  password.
+- **Certificate passwords are Linux only.** `NativeSecretSource` and `hkdfguard protect` exist on
+  Linux alone. On Windows and macOS the certificate comes from the OS certificate stores
+  (`CertificateOptions.Windows` / `.MacOS`), which need no password.
 - **Key file roots** (native 2026-12-18). The library enforces them; .NET only maps -40 and
   moves its examples and tests beneath a root (D13, §5.2, §11, §14.4). No .NET setting.
 - **Early rotation.** Designed in §8.3: the failing `Encrypt` throws, one rotation starts on the

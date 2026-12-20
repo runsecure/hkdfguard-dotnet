@@ -8,6 +8,8 @@ namespace HkdfGuard.Native.Test;
 /// NativeSecretSource against the installed library (spec §14.4): a password written by
 /// hkdfguard protect reads back, and is refused under another secret name or service. Protected-
 /// secret files go beneath a key file root, as key files do; reading one opens no session.
+/// Linux only: on macOS and Windows the source refuses to be built, pointing at the OS
+/// certificate stores.
 /// </summary>
 public sealed class NativeSecretSourceIntegrationTests : IDisposable
 {
@@ -27,7 +29,21 @@ public sealed class NativeSecretSourceIntegrationTests : IDisposable
     private static NativeSecretSource Source(string service, string name, string path)
         => new(service, new Dictionary<string, string> { [name] = path });
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact]
+    public void OnMacOsAndWindows_TheSourcePointsAtTheCertificateStores()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.NotNull(Source(NativeHost.Service, Name, "/var/lib/hkdfguard/keys/unread.secret"));
+            return;
+        }
+
+        var ex = Assert.Throws<PlatformNotSupportedException>(() => Source(NativeHost.Service, Name, Path.Combine(Path.GetTempPath(), "unread.secret")));
+
+        Assert.Equal(NativeSecretSource.NoSecretsMessage(isLinux: false), ex.Message);
+    }
+
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public async Task APasswordWrittenByHkdfguardProtect_ReadsBack_AsTextAndAsBytes()
     {
         var path = await NativeHost.ProtectAsync(Directory, Name, Password);
@@ -41,7 +57,7 @@ public sealed class NativeSecretSourceIntegrationTests : IDisposable
         Assert.Equal(System.Text.Encoding.UTF8.GetBytes(Password), bytes[..source.Decrypt(Name, bytes.AsSpan())]);
     }
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public async Task UnderAnotherSecretName_ThePasswordIsRefused()
     {
         var path = await NativeHost.ProtectAsync(Directory, Name, Password);
@@ -52,7 +68,7 @@ public sealed class NativeSecretSourceIntegrationTests : IDisposable
         Assert.Contains("wrong service or secret name", ex.Message);
     }
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public async Task UnderAnotherService_ThePasswordIsRefused()
     {
         var path = await NativeHost.ProtectAsync(Directory, Name, Password);
@@ -61,7 +77,7 @@ public sealed class NativeSecretSourceIntegrationTests : IDisposable
         Assert.ThrowsAny<CryptographicException>(() => source.Decrypt(Name, new char[256].AsSpan()));
     }
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public void AMissingFile_IsReportedAsOne()
     {
         var path = Path.Combine(Directory, "missing.secret");
@@ -72,7 +88,7 @@ public sealed class NativeSecretSourceIntegrationTests : IDisposable
         Assert.Equal(path, ex.FileName);
     }
 
-    [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
+    [NativeIntegrationFact(NeedsKeyFileDirectory = true, NeedsProtectedSecrets = true)]
     public async Task AKeyFile_IsNotAProtectedSecretFile()
     {
         var keyFile = await NativeHost.NewKeyFileAsync(Directory);

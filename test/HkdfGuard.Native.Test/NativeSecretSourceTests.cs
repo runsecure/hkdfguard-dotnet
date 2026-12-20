@@ -223,8 +223,21 @@ public class NativeSecretSourceTests
     {
         var native = new FakeNativeAead { Capabilities = NativeCapabilities.Aead | NativeCapabilities.Wrapped };
 
-        Assert.Throws<PlatformNotSupportedException>(() =>
+        var ex = Assert.Throws<PlatformNotSupportedException>(() =>
             new NativeSecretSource(native, Service, new Dictionary<string, string> { [Name] = FilePath }));
+
+        Assert.Equal(NativeSecretSource.NoSecretsMessage(OperatingSystem.IsLinux()), ex.Message);
+    }
+
+    [Fact]
+    public void WithoutSecrets_LinuxBlamesTheInstall_AndElsewhereTheOsStoresAreNamed()
+    {
+        Assert.Contains("0.9.4 or later", NativeSecretSource.NoSecretsMessage(isLinux: true));
+
+        var elsewhere = NativeSecretSource.NoSecretsMessage(isLinux: false);
+        Assert.Contains("Linux only", elsewhere);
+        Assert.Contains("CertificateOptions.MacOS", elsewhere);
+        Assert.Contains("CertificateOptions.Windows", elsewhere);
     }
 
     [Fact]
