@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8' />
+<title>HkdfGuard.Benchmarks.NativeCryptoProviderConcurrencyBenchmarks-20261219-183313</title>
+
+<style type="text/css">
+	table { border-collapse: collapse; display: block; width: 100%; overflow: auto; }
+	td, th { padding: 6px 13px; border: 1px solid #ddd; text-align: right; }
+	tr { background-color: #fff; border-top: 1px solid #ccc; }
+	tr:nth-child(even) { background: #f8f8f8; }
+</style>
+</head>
+<body>
+<pre><code>
+BenchmarkDotNet v0.15.8, Linux Zorin OS 18.2
+Intel Core i5-10210U CPU 1.60GHz (Max: 0.40GHz), 1 CPU, 8 logical and 4 physical cores
+.NET SDK 10.0.116
+  [Host]     : .NET 10.0.16 (10.0.16, 10.0.1626.57010), X64 RyuJIT x86-64-v3
+  DefaultJob : .NET 10.0.16 (10.0.16, 10.0.1626.57010), X64 RyuJIT x86-64-v3
+</code></pre>
+<pre><code></code></pre>
+
+<table>
+<thead><tr><th>Method   </th><th>Threads</th><th>Algorithm </th><th>Storage  </th><th>Mean</th><th>Error</th><th>StdDev</th><th>Allocated</th>
+</tr>
+</thead><tbody><tr><td>ParallelEncrypt</td><td>1</td><td>Aes256Gcm</td><td>KeyFile</td><td>5.190 &mu;s</td><td>0.0118 &mu;s</td><td>0.0098 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>1</td><td>Aes256Gcm</td><td>KeyFile</td><td>4.431 &mu;s</td><td>0.0254 &mu;s</td><td>0.0212 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>1</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>4.762 &mu;s</td><td>0.0260 &mu;s</td><td>0.0203 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>1</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>4.061 &mu;s</td><td>0.0140 &mu;s</td><td>0.0131 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>1</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>7.246 &mu;s</td><td>0.0984 &mu;s</td><td>0.1011 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>1</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>6.445 &mu;s</td><td>0.0339 &mu;s</td><td>0.0283 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>1</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>6.756 &mu;s</td><td>0.0288 &mu;s</td><td>0.0269 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>1</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>5.953 &mu;s</td><td>0.0127 &mu;s</td><td>0.0112 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>2</td><td>Aes256Gcm</td><td>KeyFile</td><td>2.909 &mu;s</td><td>0.0556 &mu;s</td><td>0.0703 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>2</td><td>Aes256Gcm</td><td>KeyFile</td><td>2.439 &mu;s</td><td>0.0477 &mu;s</td><td>0.0446 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>2</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>2.689 &mu;s</td><td>0.0295 &mu;s</td><td>0.0246 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>2</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>2.270 &mu;s</td><td>0.0333 &mu;s</td><td>0.0295 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>2</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>3.928 &mu;s</td><td>0.0543 &mu;s</td><td>0.0454 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>2</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>3.474 &mu;s</td><td>0.0691 &mu;s</td><td>0.0679 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>2</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>3.848 &mu;s</td><td>0.0710 &mu;s</td><td>0.0664 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>2</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>3.281 &mu;s</td><td>0.0653 &mu;s</td><td>0.0699 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>4</td><td>Aes256Gcm</td><td>KeyFile</td><td>2.229 &mu;s</td><td>0.0248 &mu;s</td><td>0.0232 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>4</td><td>Aes256Gcm</td><td>KeyFile</td><td>1.916 &mu;s</td><td>0.0161 &mu;s</td><td>0.0151 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>4</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>2.085 &mu;s</td><td>0.0193 &mu;s</td><td>0.0180 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>4</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>1.796 &mu;s</td><td>0.0111 &mu;s</td><td>0.0104 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>4</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>2.825 &mu;s</td><td>0.0392 &mu;s</td><td>0.0366 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>4</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>2.548 &mu;s</td><td>0.0254 &mu;s</td><td>0.0238 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>4</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>2.646 &mu;s</td><td>0.0364 &mu;s</td><td>0.0341 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelDecrypt</td><td>4</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>2.361 &mu;s</td><td>0.0288 &mu;s</td><td>0.0269 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>8</td><td>Aes256Gcm</td><td>KeyFile</td><td>1.764 &mu;s</td><td>0.0181 &mu;s</td><td>0.0161 &mu;s</td><td>1 B</td>
+</tr><tr><td>ParallelDecrypt</td><td>8</td><td>Aes256Gcm</td><td>KeyFile</td><td>1.505 &mu;s</td><td>0.0173 &mu;s</td><td>0.0161 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>8</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>1.618 &mu;s</td><td>0.0119 &mu;s</td><td>0.0111 &mu;s</td><td>1 B</td>
+</tr><tr><td>ParallelDecrypt</td><td>8</td><td>Aes256Gcm</td><td>NativeEphemeral</td><td>1.409 &mu;s</td><td>0.0131 &mu;s</td><td>0.0123 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>8</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>2.190 &mu;s</td><td>0.0289 &mu;s</td><td>0.0241 &mu;s</td><td>1 B</td>
+</tr><tr><td>ParallelDecrypt</td><td>8</td><td>ChaCha20Poly1305</td><td>KeyFile</td><td>1.915 &mu;s</td><td>0.0158 &mu;s</td><td>0.0140 &mu;s</td><td>-</td>
+</tr><tr><td>ParallelEncrypt</td><td>8</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>2.015 &mu;s</td><td>0.0184 &mu;s</td><td>0.0163 &mu;s</td><td>1 B</td>
+</tr><tr><td>ParallelDecrypt</td><td>8</td><td>ChaCha20Poly1305</td><td>NativeEphemeral</td><td>1.809 &mu;s</td><td>0.0112 &mu;s</td><td>0.0099 &mu;s</td><td>-</td>
+</tr></tbody></table>
+</body>
+</html>

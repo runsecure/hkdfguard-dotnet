@@ -15,6 +15,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HkdfGuard.Native\HkdfGuard.Native.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
+    <!-- For the D13 architecture test only: the packages it inspects, and SecureFile, its control. -->
+    <ProjectReference Include="..\..\src\HkdfGuard.Options\HkdfGuard.Options.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.SecureFile\HkdfGuard.SecureFile.csproj" />
   </ItemGroup>
 
   <!-- The native integration tests share HkdfGuard.Native.Interop.Test's gates and key file folders. -->

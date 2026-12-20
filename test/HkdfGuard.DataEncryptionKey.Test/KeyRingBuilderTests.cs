@@ -94,6 +94,30 @@ public class KeyRingBuilderTests
     }
 
     [Fact]
+    public async Task Build_HandsTheFactoryAKeyFileInAFolderNoOneCanRead_WithoutTouchingIt()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+            return; // a mode-000 folder still lets root in; Windows has no such mode
+
+        var directory = Directory.CreateTempSubdirectory("hkdfguard-unreadable-").FullName;
+        try
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.None);
+            var path = Path.Combine(directory, "v1.key");
+            var factory = new RecordingCryptoProviderFactory();
+
+            await using var ring = await ConfiguredBuilder(factory).WithKeyFile(1, path).BuildAsync();
+
+            Assert.Equal([(Service, path, AeadAlgorithm.Aes256Gcm)], factory.OpenKeyFileCalls);
+        }
+        finally
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Build_PassesARelativeKeyFilePathAsItsFullPath()
     {
         var factory = new RecordingCryptoProviderFactory();

@@ -12,6 +12,7 @@
     <ProjectReference Include="..\..\src\HkdfGuard.Cache.JsonSecretsFile\HkdfGuard.Cache.JsonSecretsFile.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.EncryptedConfiguration\HkdfGuard.EncryptedConfiguration.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.Integration.ConfigurationResolver\HkdfGuard.Integration.ConfigurationResolver.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.Native\HkdfGuard.Native.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.Pipeline\HkdfGuard.Pipeline.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.SecureFile\HkdfGuard.SecureFile.csproj" />
   </ItemGroup>
