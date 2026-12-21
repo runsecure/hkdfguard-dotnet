@@ -42,6 +42,11 @@ namespace HkdfGuard.Integration.ConfigurationResolver;
 /// source and provider before the first lookup.
 /// </para>
 /// <para>
+/// A resolved value is encrypted under the ring's current key. When the ring retires that key, the
+/// next lookup drops the value and resolves the template again, as after <see cref="Invalidate"/>,
+/// so it reads the current values of the items it names.
+/// </para>
+/// <para>
 /// A source that throws fails the lookup, as in ProtectedCacheCollection, and the same advice holds:
 /// add local sources before remote ones. DecryptAsync and GetMaxDecryptedLengthAsync find the value
 /// and every value its template names with each source's async members, so a remote source doesn't
@@ -539,6 +544,15 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         public void Set(string key, Span<byte> plaintext) => Data[key] = Encrypt(key, plaintext);
 
         public bool Remove(string key) => Data.TryRemove(key, out _);
+
+        // A resolved value under a retired key is resolved again: dropping it makes the lookup a
+        // miss here, and the collection then resolves the template. Removed only if it is still
+        // the entry seen, so a value resolved meanwhile is kept.
+        protected override bool TryEvictRetired(string name, KeyTrackingValue entry)
+        {
+            Data.TryRemove(new KeyValuePair<string, KeyTrackingValue>(name, entry));
+            return true;
+        }
 
         public void Clear() => Data.Clear();
     }

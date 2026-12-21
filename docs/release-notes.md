@@ -97,6 +97,24 @@ non-zero unused bits) with `FormatException`, as the native library does.
   are 1-64 lowercase `[a-z0-9._-]`.
 - **`HkdfGuardNative.Capabilities`**, which reports what the installed library supports.
 
+### Fixes
+
+- **Remote secret caches no longer fail after key retirement.** A secret cached by
+  `RemoteSecretCache` (the Azure Key Vault, AWS Secrets Manager, Google Secret Manager and
+  HashiCorp Vault caches), or a value cached by `ResolvingProtectedCacheCollection`, was
+  encrypted under the ring's current ephemeral key and kept forever. Once the ring retired that
+  key (after about two days with the default rotation and retention), every lookup of it threw
+  `KeyNotFoundException` until the process restarted. In a `ProtectedCacheCollection`, that also
+  blocked every source after it. Now the remote caches fetch the secret again, and the resolving
+  collection resolves the template again.
+- **`ProtectedCache` values no longer expire with their key.** A value the application added
+  was encrypted under the current ephemeral key and failed the same way once that key retired.
+  Now the cache re-encrypts every value under the new key each time the ring rotates, while the
+  old key still decrypts. The ring tells it through a new `IKeyRing.AddRotationCallback`. It is a
+  default interface member that does nothing, so another `IKeyRing` implementation still
+  compiles, but gets no re-encryption until it implements it. The re-encryption is recorded as
+  the `hkdfguard.cache.re_encrypt` activity and operation.
+
 ### Telemetry and logging
 
 - The managed provider's activity source is `HkdfGuard.CryptoProvider.Managed`

@@ -104,6 +104,18 @@ Findings are grouped by the code they touch and by what is needed to fix them, s
 - The refetch must go through the existing single-flight path, so many concurrent readers of a retired entry cause one fetch.
 - Release note it as a fix, because deployments that restart daily may never have seen it.
 
+**Status (2026-12-20, uncommitted):** fixed, including `ProtectedCache`, which the review had left out of scope.
+
+| Item | State |
+|---|---|
+| Mechanism | `ProtectedCacheBase` has a new hook, `TryEvictRetired`. A lookup that finds an entry under a version the ring no longer holds calls it. If the cache evicts the entry, the lookup carries on as a miss, through `TryPopulate`. By default the entry is kept and the lookup throws `KeyNotFoundException`, as before. A concurrent lookup that already stored a live replacement is used instead of refetching. |
+| `RemoteSecretCache` | Evicts every entry under a retired version, not just the one looked up. One fetch stores all of a secret's keys and never replaces a cached one, so a sibling key left behind would keep its dead value. The refetch goes through the existing single-flight path. A secret deleted from the store since it was cached is then reported missing. |
+| `ResolvingProtectedCacheCollection` | Its resolved store evicts the entry, so the collection resolves the template again, picking up current item values. |
+| `ProtectedCacheCollection` | Fixed through its sources: a remote entry under a retired key no longer fails the lookup. |
+| Tests | `KeyRetirementTests` (8, in `HkdfGuard.Cache.Test`) and one resolver test, using a `RetiringRing` test helper. The real ring's retirement runs only on its schedule, at least an hour, so the helper retires versions at once. With the fix removed, all 8 retirement tests fail; the `ProtectedCache` test, which expects the old behaviour, passes. All cache, resolver, cloud-cache, Abstractions and DataEncryptionKey tests pass. |
+| Docs | README (remote caches, the keys of a secret, the resolver package row), the template how-to, and a "Fixes" entry in the release notes. |
+| `ProtectedCache` | Fixed, by re-encrypting on rotation (the maintainer's choice). It has the same failure but no source to fetch from, and the README's example uses it over an ephemeral ring. `IKeyRing` gains `AddRotationCallback`, a default interface member that does nothing, so other implementations still compile. `KeyRing` runs the callbacks synchronously from `Add` whenever an added version supersedes the current one. A rotation retires keys only after its `Add` returns, so every callback finishes while the old key still decrypts. The ring holds callbacks weakly, so it never keeps a cache alive. `ProtectedCache` registers in its constructor and calls a new `ProtectedCacheBase.ReEncryptUnderCurrentKey`, which replaces each entry only if it is unchanged, so a concurrent `AddOrUpdate` wins. A failure is logged and the entry keeps its old key. Tests: 5 more in `KeyRetirementTests`, and 3 ring tests in `EphemeralKeyRotationTests` (the callback runs before the same rotation retires the old key; only when a version supersedes; an exception is ignored). Every test project in the solution passes. |
+
 ### Group 3. Format and semantics decisions
 
 **Findings:** [L7](#l7-pipeline-file-names-collide), [L16](#l16-key-version-and-algorithm-are-not-authenticated), [L8](#l8-a-secret-containing--is-treated-as-a-template).

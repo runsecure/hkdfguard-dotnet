@@ -317,6 +317,61 @@ public class EphemeralKeyRotationTests
         Assert.Contains("version 1 ", retired.Message);
     }
 
+    // --- Rotation callbacks -------------------------------------------------------------------
+
+    [Fact]
+    public async Task RotationCallback_RunsWithTheNewVersion_WhileTheKeyTheRotationRetiresIsStillRegistered()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(1, new TrackingKey());
+        ring.ConfigureEphemeralKeyRetention(TimeSpan.Zero, [1]); // retired by the same rotation that supersedes it
+
+        var seen = new List<(int Version, bool OldKeyRegistered)>();
+        Action<int> onRotated = version => seen.Add((version, ring.TryGet(1, out _)));
+        ring.AddRotationCallback(onRotated);
+
+        Assert.True(await ring.RotateEphemeralKeyAsync(_ => ValueTask.FromResult<IDataEncryptionKey>(new TrackingKey()), null, CancellationToken.None));
+
+        Assert.Equal([(2, true)], seen);
+        Assert.False(ring.TryGet(1, out _)); // retired once the callback had run
+        GC.KeepAlive(onRotated);
+    }
+
+    [Fact]
+    public void RotationCallback_RunsOnlyWhenAnAddedVersionSupersedesTheCurrentOne()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        var seen = new List<int>();
+        Action<int> onRotated = seen.Add;
+        ring.AddRotationCallback(onRotated);
+
+        ring.Add(5, new TrackingKey()); // the first key supersedes nothing
+        ring.Add(3, new TrackingKey()); // below the current version
+        ring.Add(7, new TrackingKey());
+
+        Assert.Equal([7], seen);
+        GC.KeepAlive(onRotated);
+    }
+
+    [Fact]
+    public void RotationCallback_AnExceptionFromOne_DoesNotFailTheAdd_OrStopTheOthers()
+    {
+        using var ring = new KeyRing(new DefaultFormatProvider());
+        ring.Add(1, new TrackingKey());
+        var seen = new List<int>();
+        Action<int> throws = _ => throw new InvalidOperationException("application bug");
+        Action<int> records = seen.Add;
+        ring.AddRotationCallback(throws);
+        ring.AddRotationCallback(records);
+
+        ring.Add(2, new TrackingKey());
+
+        Assert.Equal(2, ring.CurrentVersion);
+        Assert.Equal([2], seen);
+        GC.KeepAlive(throws);
+        GC.KeepAlive(records);
+    }
+
     [Fact]
     public async Task Retire_NeverTouchesKeyFileVersions_OrTheCurrentKey()
     {

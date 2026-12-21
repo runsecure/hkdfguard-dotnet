@@ -51,8 +51,17 @@ public enum SecretNameMatching
 /// propagates to the caller unchanged, and nothing that fetch handed over is cached. Concurrent
 /// lookups of the same uncached secret - of any of its keys, synchronous or asynchronous - share one
 /// fetch. A cached value is
-/// kept for the life of the instance: a later fetch of the same secret adds keys that weren't
-/// cached yet, but never replaces one that was.
+/// kept until the ring retires the key it was encrypted under: a later fetch of the same secret
+/// adds keys that weren't cached yet, but never replaces one that was.
+/// </para>
+/// <para>
+/// <b>Key retirement.</b> Values are encrypted under the ring's current key, usually an ephemeral
+/// one, which the ring retires some time after rotating past it (by default 24 hours after a
+/// rotation, with rotation every 24 hours). The first lookup that finds a value under a retired key
+/// drops every cached value under a retired key and fetches that secret again, through the same
+/// shared fetch as a first lookup; the other dropped secrets are fetched again on their own next
+/// lookup. A secret deleted from the store since it was cached is then reported missing, and a
+/// fetch that fails throws, as for any fetch.
 /// </para>
 /// <para>
 /// DecryptAsync and GetMaxDecryptedLengthAsync fetch through <see cref="FetchAsync"/>, which a
@@ -325,6 +334,22 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         internal int RememberedMissCount => _misses.Count;
 
         internal KeyTrackingValue EncryptEntry(string entryName, Span<byte> plaintext) => Encrypt(entryName, plaintext);
+
+        // A value under a retired key can be fetched again. Every entry under a retired key is
+        // dropped, not just this one: one fetch stores all of a secret's keys and never replaces a
+        // cached one, so a sibling left behind would keep its dead value. Each entry is removed only
+        // if it is still the one seen, so a value a fetch stored meanwhile is kept.
+        protected override bool TryEvictRetired(string name, KeyTrackingValue entry)
+        {
+            Data.TryRemove(new KeyValuePair<string, KeyTrackingValue>(name, entry));
+            foreach (var cached in Data)
+            {
+                if (!IsKeyVersionRegistered(cached.Value.KeyVersion))
+                    Data.TryRemove(cached);
+            }
+
+            return true;
+        }
 
         internal void Add(string entryName, KeyTrackingValue value)
         {

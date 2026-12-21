@@ -19,6 +19,7 @@
   <ItemGroup>
     <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\FakeRemoteSecretCache.cs" Link="TestHelpers\FakeRemoteSecretCache.cs" />
     <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\TestRing.cs" Link="TestHelpers\TestRing.cs" />
+    <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\RetiringRing.cs" Link="TestHelpers\RetiringRing.cs" />
   </ItemGroup>
 
 </Project>

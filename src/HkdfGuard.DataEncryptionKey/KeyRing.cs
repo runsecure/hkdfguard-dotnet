@@ -58,6 +58,10 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     private Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>>? _createEphemeralKey;
     private ILogger? _rotationLogger;
 
+    // Callbacks run when an added version becomes current (AddRotationCallback), held weakly.
+    private readonly Lock _rotationCallbackLock = new();
+    private readonly List<WeakReference<Action<int>>> _rotationCallbacks = [];
+
     // One rotation at a time, whatever started it: the retention state below is the rotation's alone.
     private readonly SemaphoreSlim _rotationGate = new(1, 1);
 
@@ -473,6 +477,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
         // caller still owns the key and will dispose it; an exception from a listener after the key
         // was registered would have it dispose a key the ring holds - and may be encrypting with.
         var activity = StartActivityQuietly(ActivityNames.DataProtection.KeyRingAdd);
+        var superseded = false;
         try
         {
             _addGate.Wait();
@@ -485,6 +490,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
                 var becameCurrent = current == NoCurrentVersion || version > current;
                 if (becameCurrent)
                     Volatile.Write(ref _currentVersion, version);
+                superseded = becameCurrent && current != NoCurrentVersion;
 
                 if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
                     Quietly(() => HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyRingAdd,
@@ -499,11 +505,44 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
             {
                 _addGate.Release();
             }
+
+            // Outside the gate, so a callback can use the ring. A rotation retires keys only after
+            // its Add returns, so every callback has finished by then.
+            if (superseded)
+                NotifyRotated(version);
         }
         finally
         {
             StopActivityQuietly(activity);
         }
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException">onRotated is null</exception>
+    public void AddRotationCallback(Action<int> onRotated)
+    {
+        ArgumentNullException.ThrowIfNull(onRotated);
+        lock (_rotationCallbackLock)
+            _rotationCallbacks.Add(new WeakReference<Action<int>>(onRotated));
+    }
+
+    // Runs every live rotation callback, quietly, dropping those whose owner has been collected.
+    private void NotifyRotated(int version)
+    {
+        List<Action<int>> live = [];
+        lock (_rotationCallbackLock)
+        {
+            _rotationCallbacks.RemoveAll(callback =>
+            {
+                if (!callback.TryGetTarget(out var target))
+                    return true;
+                live.Add(target);
+                return false;
+            });
+        }
+
+        foreach (var callback in live)
+            Quietly(() => callback(version));
     }
 
     /// <summary>

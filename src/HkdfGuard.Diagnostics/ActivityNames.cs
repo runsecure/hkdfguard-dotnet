@@ -13,6 +13,7 @@ public static class ActivityNames
         public const string AddOrUpdate = "hkdfguard.cache.add_or_update";
         public const string Decrypt = "hkdfguard.cache.decrypt";
         public const string Populate = "hkdfguard.cache.populate";
+        public const string ReEncrypt = "hkdfguard.cache.re_encrypt";
     }
 
     public static class DataProtection

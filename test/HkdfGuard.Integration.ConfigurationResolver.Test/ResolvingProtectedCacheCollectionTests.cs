@@ -455,4 +455,31 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.Throws<ArgumentNullException>(() => collection.Decrypt(null!, new byte[1]));
         Assert.Throws<ArgumentNullException>(() => collection.TryGetMaxDecryptedLength(null!, out _));
     }
+
+    [Fact]
+    public async Task AResolvedValueUnderARetiredKey_IsResolvedAgain_FromTheCurrentValues()
+    {
+        await using var ring = new RetiringRing();
+        var source = new PlainSource
+        {
+            ["conn"] = "Host=${host};Password=${password}",
+            ["host"] = "db.internal",
+            ["password"] = "first",
+        };
+        var collection = new ResolvingProtectedCacheCollection(ring).AddTemplateSource(source);
+        Assert.Equal("Host=db.internal;Password=first", DecryptChars(collection, "conn"));
+
+        // Kept until invalidated, so a changed item is not picked up yet...
+        source["password"] = "second";
+        Assert.Equal("Host=db.internal;Password=first", DecryptChars(collection, "conn"));
+
+        // ...but once its key retires the resolved value can't be read, so it is resolved again.
+        ring.Rotate();
+        ring.RetireSuperseded();
+        Assert.Equal("Host=db.internal;Password=second", DecryptChars(collection, "conn"));
+
+        var result = new char[64];
+        Assert.Equal("Host=db.internal;Password=second",
+            new string(result, 0, await collection.DecryptAsync("conn", result.AsMemory())));
+    }
 }

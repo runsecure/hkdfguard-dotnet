@@ -8,7 +8,9 @@ namespace HkdfGuard.Cache;
 /// Default IProtectedCache. Backed by an IKeyRing (a KeyRing) - every Add/AddOrUpdate encrypts
 /// under the ring's current key and records its version, and every Decrypt reveals under the
 /// version the entry recorded (see ProtectedCacheBase), so the cache follows key rotation while
-/// values stored earlier stay readable. Add uses TryAdd as its atomicity gate so a duplicate name is rejected even under
+/// values stored earlier stay readable. When the ring rotates, every value is re-encrypted under the
+/// new key while the old one still decrypts (IKeyRing.AddRotationCallback), so values outlive the
+/// retirement of the key they were stored under. Add uses TryAdd as its atomicity gate so a duplicate name is rejected even under
 /// concurrent callers; AddOrUpdate's upsert and Decrypt's reads are otherwise lock-free, so
 /// this holds up under highly concurrent access in every direction. Nothing here ever holds
 /// plaintext beyond the duration of a single Add/AddOrUpdate/Decrypt call.
@@ -18,12 +20,40 @@ namespace HkdfGuard.Cache;
 /// supplied, receives a debug log per sensitive operation and an error log per failure alongside
 /// the existing Activity/CacheMetrics.Operations telemetry.
 /// </summary>
-/// <param name="keyRing">Supplies the current key for every Add/AddOrUpdate and the recorded
-/// version's key for every Decrypt. Owned by the caller: the cache never disposes keys.</param>
-/// <param name="logger">Optional; see the class remarks.</param>
-public sealed class ProtectedCache(IKeyRing keyRing, ILogger<ProtectedCache>? logger = null)
-    : ProtectedCacheBase(keyRing), IProtectedCache
+public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
 {
+    private readonly ILogger<ProtectedCache>? logger;
+
+    // Held here because the ring holds it only weakly: it lives exactly as long as this cache.
+    private readonly Action<int> _onRotated;
+
+    /// <param name="keyRing">Supplies the current key for every Add/AddOrUpdate and the recorded
+    /// version's key for every Decrypt, and calls back on rotation. Owned by the caller: the cache
+    /// never disposes keys.</param>
+    /// <param name="logger">Optional; see the class remarks. Also receives an error log for each
+    /// value that couldn't be re-encrypted after a rotation.</param>
+    public ProtectedCache(IKeyRing keyRing, ILogger<ProtectedCache>? logger = null)
+        : base(keyRing)
+    {
+        ArgumentNullException.ThrowIfNull(keyRing);
+        this.logger = logger;
+        _onRotated = _ => ReEncryptAfterRotation();
+        keyRing.AddRotationCallback(_onRotated);
+    }
+
+    // A value that fails keeps its old key, and throws KeyNotFoundException once that key retires.
+    private void ReEncryptAfterRotation()
+    {
+        using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.ReEncrypt);
+        var failures = ReEncryptUnderCurrentKey();
+        foreach (var failure in failures)
+        {
+            ComponentTelemetry.RecordException(activity, failure);
+            logger?.OperationFailed(ActivityNames.Cache.ReEncrypt, failure);
+        }
+
+        RecordOperation(ActivityNames.Cache.ReEncrypt, success: failures.Count == 0);
+    }
     /// <inheritdoc/>
     public void Add(string name, Span<byte> plaintext)
     {
