@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography.X509Certificates;
 using HkdfGuard.Abstractions;
 using Microsoft.Extensions.Logging;
 
@@ -49,6 +50,9 @@ public sealed partial class VaultClient : IDisposable
     private readonly IDataProtector _tokenProtector;
     private readonly ILogger? _logger;
     private readonly HttpClient _http;
+
+    // The client certificate the TLS options made, disposed with the client; a clone's is null.
+    private readonly X509Certificate2? _clientCertificate;
     private readonly bool _ownsHttp;
     private readonly string _baseAddress;
     private readonly Func<HttpResponseMessage?, Exception?, bool> _checkRetry;
@@ -91,7 +95,7 @@ public sealed partial class VaultClient : IDisposable
         var handler = options.HttpMessageHandler ?? VaultHttp.CreateHandler();
         try
         {
-            Configure(handler, options, supplied: options.HttpMessageHandler is not null, logger);
+            _clientCertificate = Configure(handler, options, supplied: options.HttpMessageHandler is not null, logger);
         }
         catch when (options.HttpMessageHandler is null)
         {
@@ -144,11 +148,19 @@ public sealed partial class VaultClient : IDisposable
     /// </summary>
     public VaultClient Clone() => new(this);
 
-    /// <summary>Releases the client's connections, and its HTTP handler unless the options supplied it. A clone's does nothing.</summary>
+    /// <summary>
+    /// Releases the client's connections, its HTTP handler unless the options supplied it, and the
+    /// client certificate it presents, if any. A clone's does nothing.
+    /// </summary>
     public void Dispose()
     {
-        if (_ownsHttp)
-            _http.Dispose();
+        if (!_ownsHttp)
+            return;
+
+        _http.Dispose();
+        // Its key's temporary key container (Windows) or keychain file (macOS) goes with it: nothing
+        // else deletes those, not even process exit.
+        _clientCertificate?.Dispose();
     }
 
     /// <summary>
@@ -367,11 +379,12 @@ public sealed partial class VaultClient : IDisposable
 
     // A unix address and TLS options configure the SocketsHttpHandler at the bottom of handler's chain
     // - a supplied one only where it has nothing set already (see VaultTlsOptions.ApplyTo).
-    private static void Configure(HttpMessageHandler handler, VaultClientOptions options, bool supplied, ILogger? logger)
+    // Returns the client certificate the TLS options made, for the client to dispose.
+    private static X509Certificate2? Configure(HttpMessageHandler handler, VaultClientOptions options, bool supplied, ILogger? logger)
     {
         var unix = options.Address.Scheme == "unix";
         if (!unix && options.Tls.IsEmpty)
-            return;
+            return null;
 
         var sockets = VaultHttp.SocketsHandler(handler, unix ? "a unix socket address" : "TLS options");
         VaultTlsOptions.RequireUnstarted(sockets);
@@ -397,7 +410,6 @@ public sealed partial class VaultClient : IDisposable
             };
         }
 
-        if (!options.Tls.IsEmpty)
-            options.Tls.ApplyTo(sockets, supplied, logger);
+        return options.Tls.IsEmpty ? null : options.Tls.ApplyTo(sockets, supplied, logger);
     }
 }

@@ -99,6 +99,20 @@ non-zero unused bits) with `FormatException`, as the native library does.
 
 ### Fixes
 
+- **A Vault client certificate's key no longer outlives the client.** On Windows its key is held in
+  a temporary key container, and on macOS in a temporary keychain file; each is deleted only when the
+  certificate is disposed, and the certificate was never disposed, so one was left on disk per
+  process. `VaultClient`, and the `HttpClient` from `VaultHttp.CreateHttpClient` (so the HashiCorp
+  Vault secret cache and pipeline writer), now dispose it with themselves, never a handler you
+  supplied. On macOS a PEM client key is no longer round-tripped through an unencrypted PKCS#12
+  export: macOS's TLS signs with it as it is.
+
+- **`CertificateOptionsLoader` says what a certificate's key leaves on disk.** It said a PKCS#12
+  key was "not persisted". On Windows it is held in a temporary key container, and on macOS any
+  private key in a temporary keychain file, until the certificate is disposed: dispose the
+  certificate it returns. A thumbprint over 256 characters is now refused before it is read, so an
+  option's value can't overflow the stack.
+
 - **Vault TLS files are read through `TrustedFile`.** `VaultTlsOptions`' CA certificate file and
   directory, client certificate and key, and trust and client key stores (`VAULT_CACERT`,
   `VAULT_CAPATH`, `VAULT_CLIENT_CERT`, `VAULT_CLIENT_KEY`) were read with no check on who could

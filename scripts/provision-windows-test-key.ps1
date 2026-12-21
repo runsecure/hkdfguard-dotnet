@@ -12,8 +12,18 @@
     %SystemDrive%\HkdfGuardKeys), and only an administrator can make a folder there. So the script
     creates <first root>\<test account>-tests - and the default root itself, writable by SYSTEM and
     Administrators only, if it does not exist - with an ACL granting SYSTEM, Administrators and the
-    test account full control and nobody else anything. It never changes KeyRootPaths, the
-    SecurityModel, or an existing root's ACL.
+    test account full control and nobody else anything. Each is created with that security
+    descriptor in place, never left for a moment with inherited permissions. It never changes
+    KeyRootPaths, the SecurityModel, or an existing root's ACL: it refuses a root it can't trust -
+    one owned by anyone but SYSTEM, Administrators or TrustedInstaller, one anybody else may write
+    (beyond the create-only access the admin guide gives HkdfGuardDeployers),
+    or one reached through a junction or symbolic link - since any user can make a folder at the
+    root of the system drive before an administrator does.
+
+    The test account has full control of its folder, so everything in it is that account's to
+    change. Run elevated, the script never follows a link there: it refuses the folder itself if it
+    is a junction or symbolic link, sets its ACL with icacls /L, and removes it (-Remove) entry by
+    entry, deleting a link as a link rather than what it points to.
 
     The library trusts the test account's own folders and key files only under the developer
     security model (SecurityModel = 1), or, under the production model (the default), when the
@@ -36,8 +46,9 @@
 
 .PARAMETER Remove
     Retires (deletes) the test KEK instead of provisioning it, and the legacy test KEK
-    com.hkdfguard.native.windows.test too if this machine still has it, and removes the test
-    account's key file folder. It leaves the key file root and group memberships alone. Each KEK is deleted only
+    com.hkdfguard.native.windows.test too if this machine still has it, removes the test
+    account's key file folder, and takes the test account out of HkdfGuardDeployers if it is a
+    direct member (asking first). It leaves the key file root and HkdfGuardUsers alone. Each KEK is deleted only
     after "hkdfguard status" reports its fingerprint, which "hkdfguard retire" must match; a key
     status reports as corrupt is retired with --corrupt. Asks before deleting each one (pass
     -Confirm:$false to skip the prompt, or -WhatIf to see what would be deleted).
@@ -218,6 +229,113 @@ function Get-KeyFileRoots {
     return $roots
 }
 
+# SYSTEM, Administrators and TrustedInstaller: the principals the library itself always trusts with
+# a key file root, and the only ones the script accepts as a root's owner or writer.
+$TrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+
+# Rights that let a principal change a folder or what is in it: add, replace, rename or delete an
+# entry, or change who may. GENERIC_WRITE and GENERIC_ALL, which an inherit-only ACE may hold raw,
+# are counted too.
+$WriteRights = [long][Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership' -bor 0x40000000 -bor 0x10000000
+
+# The attributes of the entry at $Path itself - a link, not what it points to - or $null if there is
+# no entry. (Test-Path follows a link, so it calls a junction to nowhere missing.)
+function Get-EntryAttributes([string] $Path) {
+    try { return [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
+}
+
+# Refuses $Path if it, or any folder between its drive root and it, is a reparse point (a junction,
+# a symbolic link, a mount point), even one to nowhere: an elevated run must act on the folder
+# named, not on wherever a link points.
+function Assert-NoReparsePoint([string] $Path) {
+    $current = $Path
+    while ($current -and $current -ne [IO.Path]::GetPathRoot($current)) {
+        $attributes = Get-EntryAttributes $current
+        if ($null -ne $attributes) {
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "'$current' is a junction, symbolic link or mount point. Refusing to act through it elevated; remove it, or point $PolicyKey\KeyRootPaths at a real folder."
+            }
+        }
+        $current = [IO.Path]::GetDirectoryName($current)
+    }
+}
+
+# Refuses a key file root the script didn't make unless it can be trusted as one it had: no link on
+# the way to it, owned by SYSTEM, Administrators or TrustedInstaller, and no one else allowed to
+# write it. Anyone may create a folder at the root of the system drive, so finding one there proves
+# nothing.
+function Assert-TrustedKeyRoot([string] $Root) {
+    Assert-NoReparsePoint $Root
+    $acl = Get-Acl -LiteralPath $Root
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($TrustedSids -notcontains $owner) {
+        throw "The key file root '$Root' is owned by $owner, not SYSTEM, Administrators or TrustedInstaller, so whoever made it controls every key file in it. Refusing to use it. Remove it (after checking what is in it) and rerun, or make it as the native library's admin guide describes."
+    }
+    # The admin guide's root lets HkdfGuardDeployers create files and folders in it (WD, AD) but not
+    # delete, rename or re-permission anything; that, and nothing more, is accepted from that group.
+    $deployers = $null
+    try { $deployers = ([Security.Principal.NTAccount]::new($DeployersGroup)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
+    $createOnly = [long][Security.AccessControl.FileSystemRights]'ReadAndExecute, WriteData, AppendData, Synchronize'
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        $rights = [long]$rule.FileSystemRights
+        if ($rule.AccessControlType -ne 'Allow' -or $TrustedSids -contains $sid -or -not ($rights -band $WriteRights)) { continue }
+        if ($sid -eq $deployers -and -not ($rights -band -bnot $createOnly)) { continue }
+        # CREATOR OWNER, inherit-only, gives each new entry's creator rights on that entry; since only
+        # the accounts accepted above can create entries here, that is one of them.
+        if ($sid -eq 'S-1-3-0' -and ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+        throw "The key file root '$Root' lets $sid write it ($($rule.FileSystemRights)), so that account could replace any key file in it. Refusing to use it. Give write access to SYSTEM and Administrators only (and create-only access to $DeployersGroup, as the admin guide does)."
+    }
+}
+
+# Creates the folder $Path, if it doesn't exist, with its security descriptor in place from the
+# start: owned by Administrators, no inherited permissions, and $Grants (SID = rights, inherited by
+# everything beneath). There is no moment when it has the parent's permissions.
+function New-ProtectedFolder([string] $Path, [hashtable] $Grants) {
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetAccessRuleProtection($true, $false)
+    $security.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    foreach ($sid in $Grants.Keys) {
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid), [Security.AccessControl.FileSystemRights]$Grants[$sid],
+            [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow))
+    }
+    if ('System.IO.FileSystemAclExtensions' -as [type]) {
+        # PowerShell 7 (.NET): creates it with the descriptor, or does nothing if it exists.
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($Path), $security)
+    }
+    else {
+        # Windows PowerShell (.NET Framework): the same.
+        $null = [IO.Directory]::CreateDirectory($Path, $security)
+    }
+}
+
+# Deletes $Path and everything beneath it without following a link: a junction or symbolic link is
+# deleted as the link, never descended into, so a link the test account planted in its folder can't
+# turn an elevated delete onto what it points to. (Remove-Item -Recurse in Windows PowerShell
+# follows directory junctions.)
+function Remove-TreeWithoutFollowingLinks([string] $Path) {
+    $attributes = [IO.File]::GetAttributes($Path)
+    $isDirectory = [bool]($attributes -band [IO.FileAttributes]::Directory)
+    if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($isDirectory) { [IO.Directory]::Delete($Path, $false) } else { [IO.File]::Delete($Path) }
+        return
+    }
+    # Read-only or hidden entries delete as any other, as Remove-Item -Force deleted them.
+    [IO.File]::SetAttributes($Path, [IO.FileAttributes]::Normal)
+    if ($isDirectory) {
+        foreach ($entry in @([IO.Directory]::EnumerateFileSystemEntries($Path))) {
+            Remove-TreeWithoutFollowingLinks $entry
+        }
+        [IO.Directory]::Delete($Path, $false)
+    }
+    else {
+        [IO.File]::Delete($Path)
+    }
+}
+
 # Runs icacls, failing on a non-zero exit.
 function Invoke-Icacls {
     $output = & icacls @args 2>&1
@@ -257,13 +375,20 @@ if ($Remove) {
     if ($ServiceName -ne $LegacyServiceName) {
         $null = Remove-TestKek $LegacyServiceName
     }
-    if ((Test-Path -LiteralPath $testFolder -PathType Container) -and
-        $PSCmdlet.ShouldProcess($testFolder, 'Remove the test key file folder and everything in it')) {
-        Remove-Item -LiteralPath $testFolder -Recurse -Force
-        Write-Host "Removed $testFolder."
+    if ($null -ne (Get-EntryAttributes $testFolder)) {
+        # The folder itself must be the real one under a trusted root; what is in it is the test
+        # account's, and is deleted without following any link.
+        Assert-TrustedKeyRoot $keyRoots[0]
+        Assert-NoReparsePoint $testFolder
+        if ($PSCmdlet.ShouldProcess($testFolder, 'Remove the test key file folder and everything in it')) {
+            Remove-TreeWithoutFollowingLinks $testFolder
+            Write-Host "Removed $testFolder."
+        }
     }
-    if (Test-DirectMember $DeployersGroup $testSid) {
-        Write-Host "$TestAccount is still a member of $DeployersGroup; remove it with: net localgroup $DeployersGroup `"$TestAccount`" /delete"
+    if ((Test-DirectMember $DeployersGroup $testSid) -and
+        $PSCmdlet.ShouldProcess($TestAccount, "Remove from the local group $DeployersGroup (added for the tests under the production security model)")) {
+        Remove-LocalGroupMember -Group $DeployersGroup -Member $testSid.Value
+        Write-Host "Removed $TestAccount from $DeployersGroup."
     }
     return
 }
@@ -276,21 +401,30 @@ if ($LASTEXITCODE -ne 0) {
 
 # The key file folder. A missing root is made as docs/admin-guide.md of the native library makes
 # one: no inherited permissions (a folder under C:\ would inherit Authenticated Users: Modify),
-# owned by Administrators, writable by SYSTEM and Administrators only, readable by Users.
+# owned by Administrators, writable by SYSTEM and Administrators only, readable by Users. Made or
+# found, it is then checked: if someone else made it first, between the test and the creation,
+# the creation does nothing and the check refuses it.
 $root = $keyRoots[0]
-if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+Assert-NoReparsePoint $root
+if ($null -eq (Get-EntryAttributes $root)) {
     Write-Host "Creating the key file root $root (SYSTEM and Administrators may write in it)..."
-    $null = New-Item -ItemType Directory -Path $root
-    Invoke-Icacls $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
-    Invoke-Icacls $root /setowner '*S-1-5-32-544'
+    New-ProtectedFolder $root @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl'; 'S-1-5-32-545' = 'ReadAndExecute' }
 }
-if (-not (Test-Path -LiteralPath $testFolder -PathType Container)) {
-    $null = New-Item -ItemType Directory -Path $testFolder
+Assert-TrustedKeyRoot $root
+
+# A member of HkdfGuardDeployers - the test account, under the production security model - can
+# create entries in the root, so it could have made its folder a junction to somewhere else before
+# this run. That is refused before anything is done to the folder, and icacls acts on the folder
+# named (/L), never through a link.
+Assert-NoReparsePoint $testFolder
+$testGrants = @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl'; $testSid.Value = 'FullControl' }
+if ($null -eq (Get-EntryAttributes $testFolder)) {
+    New-ProtectedFolder $testFolder $testGrants
 }
 # Every run, so a folder from an older run gets the current ACL: SYSTEM, Administrators and the
 # test account, full control, inherited by what the tests create in it; nobody else anything.
-Invoke-Icacls $testFolder /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($testSid.Value):(OI)(CI)F"
-Invoke-Icacls $testFolder /setowner '*S-1-5-32-544'
+Invoke-Icacls $testFolder /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($testSid.Value):(OI)(CI)F"
+Invoke-Icacls $testFolder /L /setowner '*S-1-5-32-544'
 Write-Host "The tests write key files in $testFolder."
 
 # Who the library trusts to own a key file and the folders above it, besides SYSTEM,

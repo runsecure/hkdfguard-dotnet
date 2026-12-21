@@ -22,9 +22,10 @@ namespace HkdfGuard.Options.Certificate;
 /// say - and the key itself is never in the process.</item>
 /// <item>A file (<see cref="CertificateOptions.File"/>) is read with its password, which is
 /// decrypted from the password source into pinned memory only while the key is read, and zeroed at
-/// once; it is never a string. A PKCS#12 key is imported non-exportable and not persisted. On
-/// Windows a PEM key, which .NET imports as an ephemeral key that SChannel can't use as a TLS
-/// server's, is moved into the same kind of key by an export, zeroed at once, and an import.</item>
+/// once; it is never a string. A PKCS#12 key is imported non-exportable, and not into the user's
+/// own key store. On Windows a PEM key, which .NET imports as an ephemeral key that SChannel can't
+/// use as a TLS server's, is moved into the same kind of key by an export, zeroed at once, and an
+/// import.</item>
 /// </list>
 /// Every file - a PKCS#12 file, a PEM certificate or key, a Linux certificate file - is read through
 /// TrustedFile with the loader's <see cref="KeyFileTrust"/>: refused unless only administrators and
@@ -32,11 +33,20 @@ namespace HkdfGuard.Options.Certificate;
 /// read into pinned memory zeroed once parsed. Whatever the source, a certificate that isn't valid
 /// now, that has no private key when one is required, or that doesn't have
 /// <see cref="CertificateOptions.Thumbprint"/>'s thumbprint when one is set, is refused.
+/// <para>
+/// <b>Dispose the certificate once it is no longer used.</b> On Windows, a file's private key is
+/// held in a temporary key container of the user's, and on macOS any private key is held in a
+/// temporary keychain file; each is deleted only when the certificate is disposed. .NET runs no
+/// finalizers at exit, so a certificate that isn't disposed leaves it on disk - as does a process
+/// that crashes. (On Linux the key is only in memory.)
+/// </para>
 /// </summary>
 public sealed class CertificateOptionsLoader
 {
     // Not Exportable, so the key can't be exported again; not PersistKeySet, so on Windows the key
-    // the import writes is deleted when the certificate is disposed.
+    // the import writes is deleted when the certificate is disposed (and only then). Not
+    // EphemeralKeySet: SChannel can't present an ephemeral key as a TLS server's, and macOS doesn't
+    // support it.
     private const X509KeyStorageFlags KeyStorage = X509KeyStorageFlags.DefaultKeySet;
 
     // Far more than any certificate chain or key file holds; a wrong path can't make a read run on.
@@ -80,7 +90,9 @@ public sealed class CertificateOptionsLoader
 
     /// <summary>
     /// Opens the certificate options describes, reading a file's password synchronously - blocking,
-    /// for a remote password source, until it answers.
+    /// for a remote password source, until it answers. The certificate is the caller's: dispose it
+    /// once no longer used, which deletes its key's temporary key container (Windows) or keychain
+    /// file (macOS).
     /// </summary>
     /// <param name="options">What to open</param>
     /// <param name="name">The options' name, for named options; it is only reported in a validation failure.</param>

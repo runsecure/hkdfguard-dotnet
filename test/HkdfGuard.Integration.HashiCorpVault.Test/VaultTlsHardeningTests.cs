@@ -209,6 +209,106 @@ public class VaultTlsHardeningTests
     }
 
     [Fact]
+    public async Task TheClientCertificate_IsDisposedWithTheClient_NotBefore_AndASuppliedHandlerOutlivesIt()
+    {
+        using var ca = CreateCa();
+        using var leaf = CreateLeaf(ca, "client", ClientAuth, out var key);
+        var tls = new VaultTlsOptions
+        {
+            ClientCertificatePem = Encoding.UTF8.GetBytes(leaf.ExportCertificatePem()),
+            ClientCertificateKeyPem = Encoding.UTF8.GetBytes(key.ExportPkcs8PrivateKeyPem()),
+        };
+        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        var client = new VaultClient(await ProtectorAsync(), new VaultClientOptions { HttpMessageHandler = handler, Tls = tls });
+        var presented = Assert.IsType<X509Certificate2>(handler.SslOptions.LocalCertificateSelectionCallback!(this, "vault.test", [], null, []));
+        Assert.True(presented.HasPrivateKey);
+
+        client.Clone().Dispose();
+        Assert.NotEqual(IntPtr.Zero, presented.Handle);
+
+        client.Dispose();
+        Assert.Equal(IntPtr.Zero, presented.Handle);
+        handler.SslOptions = handler.SslOptions; // not disposed: this would throw ObjectDisposedException
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CreateHttpClient_DisposesItsClientCertificateWithTheHttpClient_AndOnlyItsOwnHandler(bool supply)
+    {
+        using var ca = CreateCa();
+        using var leaf = CreateLeaf(ca, "client", ClientAuth, out var key);
+        var tls = new VaultTlsOptions
+        {
+            ClientCertificatePem = Encoding.UTF8.GetBytes(leaf.ExportCertificatePem()),
+            ClientCertificateKeyPem = Encoding.UTF8.GetBytes(key.ExportPkcs8PrivateKeyPem()),
+        };
+        using var supplied = new SocketsHttpHandler { AllowAutoRedirect = false };
+
+        var http = VaultHttp.CreateHttpClient(null, supply ? supplied : null, tls);
+        var owner = Assert.IsType<VaultHttp.CertificateOwner>(typeof(HttpMessageInvoker)
+            .GetField("_handler", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(http));
+        var sockets = VaultHttp.SocketsHandler(owner, "test");
+        var presented = Assert.IsType<X509Certificate2>(sockets.SslOptions.LocalCertificateSelectionCallback!(this, "vault.test", [], null, []));
+
+        http.Dispose();
+
+        Assert.Equal(IntPtr.Zero, presented.Handle);
+        if (supply)
+            sockets.SslOptions = sockets.SslOptions; // the caller's: still usable
+        else
+            Assert.Throws<ObjectDisposedException>(() => sockets.SslOptions = sockets.SslOptions);
+    }
+
+    [MacOsFact]
+    public async Task OnMacOs_TheClientKeysTemporaryKeychain_IsGoneOnceTheClientIsDisposed()
+    {
+        // .NET keeps a certificate's private key on macOS in a temporary keychain file, deleted only
+        // when the certificate is disposed: a client that never disposed it left one per process.
+        using var ca = CreateCa();
+        using var leaf = CreateLeaf(ca, "client", ClientAuth, out var key);
+        var tls = new VaultTlsOptions
+        {
+            ClientCertificatePem = Encoding.UTF8.GetBytes(leaf.ExportCertificatePem()),
+            ClientCertificateKeyPem = Encoding.UTF8.GetBytes(key.ExportPkcs8PrivateKeyPem()),
+        };
+        var protector = await ProtectorAsync();
+        var before = Keychains();
+
+        var client = new VaultClient(protector, new VaultClientOptions { Tls = tls });
+        Assert.NotEmpty(Keychains().Except(before));
+        client.Dispose();
+
+        Assert.Empty(Keychains().Except(before));
+
+        static string[] Keychains() => Directory.GetFiles(Path.GetTempPath(), "*.keychain");
+    }
+
+    [Fact]
+    public async Task APemClientCertificate_IsPresentedInARealHandshake()
+    {
+        // The PEM key as CreateFromPem gives it - re-imported through PKCS#12 on Windows only, whose
+        // SChannel can't sign with it - must still sign the handshake.
+        using var ca = CreateCa();
+        using var client = CreateLeaf(ca, "client", ClientAuth, out var key);
+        using var server = TlsServer.Start(ca, "localhost", requireClientCertificate: true);
+        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        // Disposed at the end, after the request: the handler presents it until then.
+        using var presented = new VaultTlsOptions
+        {
+            ServerCertificatePem = Encoding.UTF8.GetBytes(ca.ExportCertificatePem()),
+            ClientCertificatePem = Encoding.UTF8.GetBytes(client.ExportCertificatePem()),
+            ClientCertificateKeyPem = Encoding.UTF8.GetBytes(key.ExportPkcs8PrivateKeyPem()),
+        }.ApplyTo(handler, supplied: false);
+        using var http = new HttpClient(handler, disposeHandler: false);
+
+        using var response = await http.GetAsync($"https://localhost:{server.Port}/");
+
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(client.Subject, server.ClientSubject);
+    }
+
+    [Fact]
     public async Task TlsOptions_AppliedBeforeTheFirstRequest_TrustTheirCa()
     {
         using var ca = CreateCa();
@@ -321,15 +421,29 @@ public class VaultTlsHardeningTests
         private readonly X509Certificate2 _certificate;
         private readonly CancellationTokenSource _stop = new();
 
-        private TlsServer(X509Certificate2 certificate)
+        private TlsServer(X509Certificate2 certificate, bool requireClientCertificate = false)
         {
             _certificate = certificate;
+            _requireClientCertificate = requireClientCertificate;
             _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             _listener.Start();
             _ = Task.Run(ServeAsync);
         }
 
         public int Port => ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+
+        private readonly bool _requireClientCertificate;
+
+        /// <summary>The subject of the client certificate presented last, when one is required.</summary>
+        public string? ClientSubject { get; private set; }
+
+        public static TlsServer Start(X509Certificate2 ca, string dnsName, bool requireClientCertificate)
+        {
+            using var leaf = CreateLeaf(ca, dnsName, ServerAuth, out var key);
+            using (key)
+            using (var withKey = leaf.CopyWithPrivateKey(key))
+                return new TlsServer(X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx), null), requireClientCertificate);
+        }
 
         public static TlsServer Start(X509Certificate2 ca, string dnsName)
         {
@@ -369,8 +483,16 @@ public class VaultTlsHardeningTests
                     {
                         try
                         {
-                            await using var tls = new SslStream(connection.GetStream());
-                            await tls.AuthenticateAsServerAsync(_certificate);
+                            await using var tls = new SslStream(connection.GetStream(), false, (_, presented, _, _) =>
+                            {
+                                ClientSubject = presented?.Subject;
+                                return !_requireClientCertificate || presented is not null;
+                            });
+                            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                            {
+                                ServerCertificate = _certificate,
+                                ClientCertificateRequired = _requireClientCertificate,
+                            });
                             var buffer = new byte[4096];
                             var read = 0;
                             while (!Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal))
@@ -397,6 +519,15 @@ public class VaultTlsHardeningTests
             _listener.Stop();
             _certificate.Dispose();
             _stop.Dispose();
+        }
+    }
+
+    private sealed class MacOsFactAttribute : FactAttribute
+    {
+        public override string? Skip
+        {
+            get => base.Skip ?? (OperatingSystem.IsMacOS() ? null : "macOS only: its temporary keychain files.");
+            set => base.Skip = value;
         }
     }
 }

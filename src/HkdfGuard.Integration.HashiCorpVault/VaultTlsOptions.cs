@@ -148,13 +148,16 @@ public sealed class VaultTlsOptions
     /// <param name="handler">The handler to configure.</param>
     /// <param name="supplied">Whether the caller supplied handler, rather than the client creating it.</param>
     /// <param name="logger">Warned when certificate verification is turned off; optional.</param>
+    /// <returns>The client certificate handler now presents, or null: the caller's to dispose once
+    /// handler is no longer used. On Windows and macOS its private key is held in a temporary key
+    /// container or keychain file that only disposing it deletes - .NET runs no finalizers at exit.</returns>
     /// <exception cref="ArgumentException">A certificate, key or key store can't be read; a client
     /// certificate has no key or a key no certificate; a key store has no password, or one
     /// PasswordProtector didn't protect; a key store is combined with the PEM it replaces; or a
     /// supplied handler would have a callback replaced, is asked to skip verification, or has
     /// already sent a request</exception>
     /// <exception cref="ObjectDisposedException">handler is disposed</exception>
-    internal void ApplyTo(SocketsHttpHandler handler, bool supplied, Microsoft.Extensions.Logging.ILogger? logger = null)
+    internal X509Certificate2? ApplyTo(SocketsHttpHandler handler, bool supplied, Microsoft.Extensions.Logging.ILogger? logger = null)
     {
         RequireUnstarted(handler);
 
@@ -194,6 +197,8 @@ public sealed class VaultTlsOptions
             // method's CAs needn't be in the server's own list.
             handler.SslOptions.LocalCertificateSelectionCallback = (_, _, _, _, _) => client;
         }
+
+        return client;
     }
 
     /// <summary>
@@ -452,13 +457,16 @@ public sealed class VaultTlsOptions
         {
             key = ReadPem(ClientCertificateKeyFile, ClientCertificateKeyPem, out var keyLength);
             var pair = X509Certificate2.CreateFromPem(certificate.AsSpan(0, certificateLength), key.AsSpan(0, keyLength));
-            if (OperatingSystem.IsLinux())
-                return pair; // OpenSSL signs with the in-memory key as it is: nothing is written anywhere.
+            // OpenSSL signs with the in-memory key as it is. macOS's TLS signs with it too: .NET has
+            // already put the key in a temporary keychain file, deleted when the certificate is
+            // disposed - which is why the owner of the handler disposes it.
+            if (!OperatingSystem.IsWindows())
+                return pair;
 
-            // Windows' and macOS's TLS can't sign with the ephemeral key CreateFromPem gives the
-            // certificate: round-trip it through PKCS#12 so it is one they can use. On Windows that
-            // puts the key in a temporary key container of the user's, deleted when the certificate is
-            // disposed or finalized. The unprotected PKCS#12 bytes are zeroed as soon as it is loaded.
+            // SChannel can't sign with the ephemeral key CreateFromPem gives the certificate:
+            // round-trip it through PKCS#12 so it is one it can use. That puts the key in a temporary
+            // key container of the user's, deleted when the certificate is disposed - never at exit.
+            // The unprotected PKCS#12 bytes are zeroed as soon as it is loaded.
             using (pair)
             {
                 var pkcs12 = pair.Export(X509ContentType.Pkcs12);

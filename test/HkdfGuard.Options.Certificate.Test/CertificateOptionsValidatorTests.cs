@@ -107,6 +107,24 @@ public class CertificateOptionsValidatorTests
         Assert.StartsWith("Thumbprint must be", failure);
     }
 
+    [Fact]
+    public void AThumbprint_IsReadOnlyUpToItsLongestCopiedForm_SoAnyLengthIsSafe()
+    {
+        // SHA-256 with a colon between every byte and a direction mark at each end: 129 characters.
+        var colons = "\u200e" + string.Join(":", Enumerable.Repeat("AB", 32)) + "\u200e";
+        Assert.Equal(string.Concat(Enumerable.Repeat("AB", 32)), Thumbprints.Normalize(colons));
+        Assert.Equal(40, Thumbprints.Normalize(new string(' ', Thumbprints.MaxLength - 40) + new string('A', 40))!.Length);
+
+        // Far past what a stack could hold, if it were stackalloc'd: refused, not a crash.
+        Assert.Null(Thumbprints.Normalize(new string(' ', Thumbprints.MaxLength - 39) + new string('A', 40)));
+        Assert.Null(Thumbprints.Normalize(new string(' ', 64 * 1024 * 1024) + new string('A', 40)));
+        var failure = Assert.Single(Failures(new CertificateOptions
+        {
+            Thumbprint = new string(':', 1024 * 1024) + new string('A', 40), Windows = new CertificateStoreOptions { Subject = Subject },
+        }, OSPlatform.Windows));
+        Assert.StartsWith("Thumbprint must be", failure);
+    }
+
     [Theory]
     [InlineData(null, "Subject is required")]
     [InlineData(" ", "Subject is required")]

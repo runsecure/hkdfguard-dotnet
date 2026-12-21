@@ -6,7 +6,8 @@
 # The libhkdfguard1 package installs no policy, so on a fresh host every call fails with "no KEK is
 # provisioned" (-17). This script, run with sudo from the account that runs the tests:
 #
-#   1. checks the installed hkdfguard packages (0.9.4 or later, matching dpkg's checksums), and
+#   1. checks the installed hkdfguard packages (0.9.4 or later, matching their package manager's
+#      checksums: dpkg on Debian and Ubuntu, rpm on Fedora, RHEL and SUSE), and
 #      that the test account can open the TPM (tss group) and read the TPM key directory (its
 #      group, hkdfguard as packaged);
 #   2. writes /etc/hkdfguard/policy.toml: the TPM required, the developer security model (key
@@ -35,6 +36,11 @@
 #
 # Add HKDFGUARD_TEST_KEY_FILE_ROOTS=1 where the installed library enforces key file roots (status
 # -40), to also test that a key file outside them is refused.
+#
+# The policy is host-wide. Its developer security model applies to every application on this host
+# that uses the library, not only the tests: any of them will trust key files its own account wrote
+# in its own directories. Run this only on a machine kept for development and testing, never one
+# that also runs production workloads; --remove puts the host back to the packaged default.
 #
 # Every HkdfGuard port's copy of this script (.NET, Go, Java, Node, Python) writes its policy under
 # its own marker, and each accepts the others', so one host can run every port's native tests.
@@ -186,6 +192,23 @@ if command -v dpkg-query >/dev/null; then
     # files the packages installed. dpkg --verify prints nothing when every checksum matches.
     changed="$(dpkg --verify hkdfguard libhkdfguard1 2>&1 || true)"
     [[ -z ${changed} ]] || die "the installed hkdfguard packages don't match their checksums:"$'\n'"${changed}"
+elif command -v rpm >/dev/null; then
+    # The library package is hkdfguard-libs on Fedora and RHEL, libhkdfguard1 on SUSE.
+    lib_package=""
+    for candidate in hkdfguard-libs libhkdfguard1; do
+        if rpm -q --quiet "${candidate}"; then lib_package="${candidate}"; break; fi
+    done
+    [[ -n ${lib_package} ]] || die "neither hkdfguard-libs nor libhkdfguard1 is installed"
+    rpm -q --quiet hkdfguard || die "the hkdfguard package is not installed"
+    version="$(rpm -q --qf '%{VERSION}' "${lib_package}")"
+    [[ "$(printf '%s\n%s\n' "${MINIMUM_VERSION}" "${version}" | sort -V | head -n 1)" == "${MINIMUM_VERSION}" ]] \
+        || die "${lib_package} ${version} is installed; this script needs ${MINIMUM_VERSION} or later"
+    # rpm -V prints a line for each file that differs from what the package installed; the policy
+    # and other configuration files (%config) are expected to change, so they are left out.
+    changed="$(rpm -V --noconfig hkdfguard "${lib_package}" 2>&1 || true)"
+    [[ -z ${changed} ]] || die "the installed hkdfguard packages don't match their checksums:"$'\n'"${changed}"
+else
+    die "neither dpkg nor rpm is here, so the installed hkdfguard packages can't be checked"
 fi
 
 in_group() { id -nG -- "$1" | tr ' ' '\n' | grep -qx -- "$2"; }
@@ -258,7 +281,9 @@ EOF
         for svc in "${SERVICES[@]}"; do echo "\"${svc}\" = \"${GROUP}\""; done
     } > "${tmp}"
     if command -v python3 >/dev/null; then
-        python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "${tmp}" \
+        # -I: isolated, so a tomllib.py (or anything else) in the directory this runs from, or on
+        # PYTHONPATH, isn't imported - this runs as root.
+        python3 -I -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "${tmp}" \
             || { rm -f -- "${tmp}"; die "the policy this script built is not valid TOML"; }
     fi
     chown root:root "${tmp}"
@@ -279,6 +304,8 @@ fi
 
 write_policy
 note "wrote ${POLICY}"
+echo "warning: ${POLICY} sets the developer security model for every application on this host that uses" >&2
+echo "         the library, not only the tests. Keep this host for development; --remove restores the default." >&2
 
 # An existing authValue file keeps the group it was provisioned with; the library refuses it
 # unless that is the group policy names.

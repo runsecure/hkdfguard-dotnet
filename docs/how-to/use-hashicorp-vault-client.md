@@ -80,8 +80,12 @@ A few rules keep these settings from reaching further than you meant:
   every secret in it. Every other address uses the proxy it otherwise would. A handler you supply
   keeps its own proxy settings.
 - **Client private keys never become strings.** PEM keys are decoded into pinned memory and zeroed
-  once loaded. On Windows and macOS the key is held in a temporary key container while the client
-  lives, because their TLS stacks can't sign with an in-memory key.
+  once loaded. On Windows the key is held in a temporary key container, and on macOS .NET holds any
+  private key in a temporary keychain file, because their TLS stacks can't sign with a key held
+  only in memory. Each is deleted when the client certificate is disposed, which the client does
+  when you dispose it (and the secret cache and pipeline writer when you dispose them). **Dispose
+  the client:** .NET runs no finalizers at exit, so an undisposed one leaves the file on disk, as
+  a crash does.
 
 > **Security:** The address must be `https`. Plain `http` is allowed only on a loopback address (a
 > local Vault Agent or dev server), or when you set `AllowUnencryptedHttp`, because every request

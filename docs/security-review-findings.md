@@ -178,6 +178,25 @@ All Vault test projects pass: integration 545, cache 107, pipeline 43.
 - L4's pinned, zeroed export buffer is independent of the flags and can go in either way.
 - Cap the thumbprint length before `stackalloc`; a thumbprint has a fixed maximum length.
 
+**Status (2026-12-21, uncommitted in .NET):** reproduced on macOS and fixed; the Windows half is still to verify on Windows.
+
+What macOS showed (.NET 10, Apple silicon), measured in a scratch program by counting `*.keychain` files in the user's temp folder:
+
+- **Any certificate with a private key gets a temporary keychain file** on macOS, not only a PKCS#12 import: `CreateFromPem`, `CopyWithPrivateKey` and `CreateSelfSigned` each made one. Disposing the certificate deletes it; nothing else does, since .NET runs no finalizers at exit. An undisposed certificate left its file behind, and 38 such files from earlier test runs were in this machine's temp folder.
+- **`EphemeralKeySet` isn't an option on macOS**: it throws `PlatformNotSupportedException`. Nor would an ephemeral copy help, since the copy gets a keychain file of its own.
+- **macOS's TLS signs with a PEM key as `CreateFromPem` gives it**, as client and as server, for EC and RSA. The code's comment that it can't was out of date.
+
+So the fix is lifetime, not flags.
+
+| Item | State in .NET |
+|---|---|
+| L3 | Done. `VaultTlsOptions.ApplyTo` returns the client certificate it made. `VaultClient` disposes it in `Dispose` (a clone doesn't). `VaultHttp.CreateHttpClient` wraps the handler in `CertificateOwner`, which disposes it with the `HttpClient` and never disposes a supplied handler, so the Vault secret cache and pipeline writer, which dispose their `HttpClient`, free it too. On macOS a PEM key is no longer re-imported through an unencrypted PKCS#12 export; Windows keeps the re-import SChannel needs. Tests: the certificate is disposed with the client and not by a clone, a supplied handler outlives it, the keychain file is gone after `Dispose` (macOS), and a real mutual-TLS handshake presents a PEM client certificate. The disposal tests fail without the change. |
+| L4 | Documentation fixed: the loader's certificate is the caller's to dispose, and until then its key is in a temporary key container (Windows) or keychain file (macOS). No code in the repo loads one without disposing it. The pinned, zeroed export buffer was already in `Reimported`. `EphemeralKeySet` stays off: SChannel can't present an ephemeral key as a TLS server's, and macOS doesn't support it. |
+| Thumbprint `stackalloc` | Done. `Thumbprints.Normalize` refuses anything over 256 characters (a SHA-256 thumbprint with every separator and direction mark is under 130). Test: a 64 MiB value is refused, not a stack overflow; the test fails without the cap. |
+| Windows | **Open.** The `%APPDATA%\Microsoft\Crypto` before/after check needs a Windows host. The disposal fix applies there unchanged; what's unverified is only that the container appears and goes as expected. |
+
+Not fixed: the tests themselves still create certificates with private keys without disposing them, which is where the leftover keychain files came from.
+
 ### Group 6. Test-host provisioning
 
 **Findings:** [M4](#m4-windows-test-provisioning-script-re-acls-through-a-path-the-test-account-controls), [L10](#l10-existing-windows-key-root-is-trusted-as-found), [L9](#l9-root-imports-python-from-the-working-directory), and the Linux and Windows test-host minor notes.
@@ -189,6 +208,25 @@ All Vault test projects pass: integration 545, cache 107, pipeline 43.
 1. **L9.** Change to `python3 -I`. This is one flag and is reproduced, so it can land at any time, even ahead of the group.
 2. **L10, then M4.** Check the owner and ACL of the key root, then refuse reparse points on every component below it, pass `/L` to `icacls`, and delete without following links. Run on a Windows host with a junction planted, and confirm the script refuses.
 3. **Minor notes.** Remove the Deployers membership on `-Remove`. Document the host-wide `security_model = "developer"` setting, and add package verification for RPM hosts or state its absence.
+
+**Status (2026-12-21, uncommitted in .NET):** all changed. L9 is reproduced and verified. The Windows script has not been run: there is no Windows host or `pwsh` here.
+
+| Item | State in .NET |
+|---|---|
+| L9 | Done and verified. The TOML check runs `python3 -I`. With a `tomllib.py` planted in the working directory, plain `python3 -c` ran it; with `-I` the policy parsed and the planted file didn't run. |
+| L10 | Done, **not run**. An existing root is refused if it, or a folder above it, is a reparse point (a dangling one included); if its owner isn't SYSTEM, Administrators or TrustedInstaller; or if its DACL lets anyone else write. Two exceptions are accepted: the admin guide's create-only `HkdfGuardDeployers` grant (`RX,WD,AD`) and an inherit-only CREATOR OWNER. A missing root is created with its security descriptor already in place (`FileSystemAclExtensions.Create` in PowerShell 7, `Directory.CreateDirectory(path, DirectorySecurity)` in Windows PowerShell), then checked the same way, so a root someone made in between is refused. |
+| M4 | Done, **not run**. The test folder is refused if it's a reparse point. It's created with its ACL in place, and both `icacls` calls pass `/L`. `-Remove` checks the root and the folder, then deletes entry by entry: a junction or symbolic link is removed as a link and never descended into. This replaces `Remove-Item -Recurse`, which follows junctions in Windows PowerShell. Existence is tested without following links, since `Test-Path` reports a dangling junction as missing. |
+| Deployers on `-Remove` | Done, **not run**. If the test account is a direct member of `HkdfGuardDeployers`, it's removed after a `ShouldProcess` confirmation. |
+| Developer model | Documented in the Linux script's header, and a warning is printed after the policy is written: the policy covers the whole host, so use a development-only machine. `--remove` restores the default. |
+| RPM verification | Done, **not run on an RPM host**. On a host with `rpm`, the script finds the library package (`hkdfguard-libs` or `libhkdfguard1`), checks the version against 0.9.4 with `sort -V`, and runs `rpm -V --noconfig` on it and on `hkdfguard`. A host with neither dpkg nor rpm is now refused; before, it was silently not checked. |
+
+To verify on Windows, run elevated in both Windows PowerShell 5.1 and PowerShell 7:
+
+1. A fresh run creates the root and the test folder with the expected ACLs (`icacls`).
+2. A root pre-created by a standard user is refused.
+3. A root with `Authenticated Users: Modify` is refused.
+4. A junction planted as `<user>-tests` (dangling and live) is refused.
+5. On `-Remove`, a junction planted inside the test folder is deleted as a link and its target is untouched.
 
 ### Group 7. Trusted files and native loading
 

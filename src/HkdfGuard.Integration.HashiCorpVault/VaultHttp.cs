@@ -167,10 +167,10 @@ public static class VaultHttp
         Microsoft.Extensions.Logging.ILogger? logger = null)
     {
         var handler = supplied ?? CreateHandler();
+        System.Security.Cryptography.X509Certificates.X509Certificate2? clientCertificate;
         try
         {
-            if (tls is { IsEmpty: false })
-                tls.ApplyTo(SocketsHandler(handler, "TLS options"), supplied is not null, logger);
+            clientCertificate = tls is { IsEmpty: false } ? tls.ApplyTo(SocketsHandler(handler, "TLS options"), supplied is not null, logger) : null;
         }
         catch when (supplied is null)
         {
@@ -178,11 +178,31 @@ public static class VaultHttp
             throw;
         }
 
-        return new HttpClient(handler, disposeHandler: supplied is null)
+        // A client certificate is disposed with the HttpClient: on Windows and macOS its key is held
+        // in a temporary key container or keychain file that nothing else deletes.
+        HttpMessageHandler outer = clientCertificate is null ? handler : new CertificateOwner(handler, clientCertificate, ownsInner: supplied is null);
+        return new HttpClient(outer, disposeHandler: supplied is null || clientCertificate is not null)
         {
             BaseAddress = baseAddress,
             Timeout = System.Threading.Timeout.InfiniteTimeSpan,
         };
+    }
+
+    /// <summary>
+    /// Passes requests to its inner handler, and disposes the client certificate that handler
+    /// presents when it is disposed - and the inner handler too, unless the caller supplied it.
+    /// </summary>
+    internal sealed class CertificateOwner(HttpMessageHandler inner, System.Security.Cryptography.X509Certificates.X509Certificate2 certificate, bool ownsInner)
+        : DelegatingHandler(inner)
+    {
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                certificate.Dispose();
+            // DelegatingHandler's Dispose disposes the inner handler, which a supplied one must outlive.
+            if (ownsInner)
+                base.Dispose(disposing);
+        }
     }
 
     /// <summary>The SocketsHttpHandler at the bottom of handler's DelegatingHandler chain, which what needs.</summary>
