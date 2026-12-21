@@ -26,9 +26,18 @@ internal static class WindowsLockedMemory
             return;
         }
 
-        using var self = Process.GetCurrentProcess();
-        // The maximum first: the minimum can't exceed it.
-        self.MaxWorkingSet = (nint)((long)self.MaxWorkingSet + ExtraBytes);
-        self.MinWorkingSet = (nint)((long)self.MinWorkingSet + ExtraBytes);
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            // The maximum first: the minimum can't exceed it.
+            self.MaxWorkingSet = (nint)((long)self.MaxWorkingSet + ExtraBytes);
+            self.MinWorkingSet = (nint)((long)self.MinWorkingSet + ExtraBytes);
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // A throwing module initializer would fail every test in the assembly, including on
+            // machines without the native library. Without the room, a test that runs out fails
+            // with MemoryProtectionFailed, whose message says to raise the working set.
+        }
     }
 }

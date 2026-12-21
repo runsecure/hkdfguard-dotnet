@@ -307,7 +307,9 @@ else {
     Write-Host ''
     Write-Host "Under the production security model the library trusts the key files $TestAccount writes only if it is a direct member of $DeployersGroup; otherwise every key file test fails with FILE_UNTRUSTED (-39)."
     if ($PSCmdlet.ShouldProcess($TestAccount, "Add to the local group $DeployersGroup (it may then wrap under every KEK that grants the group)")) {
-        Add-LocalGroupMember -Group $DeployersGroup -Member $testSid
+        # The SID as a string: Windows PowerShell 5.1 can't convert a SecurityIdentifier to a
+        # LocalPrincipal, but converts a SID string.
+        Add-LocalGroupMember -Group $DeployersGroup -Member $testSid.Value
         Write-Host "Added $TestAccount to $DeployersGroup."
     }
     else {
