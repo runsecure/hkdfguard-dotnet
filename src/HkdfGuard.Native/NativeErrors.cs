@@ -25,6 +25,14 @@ internal static class NativeErrors
         "The file is not beneath a folder the native policy allows key files in; move it beneath one, or add its folder to the policy.";
 
     /// <summary>
+    /// What fixes MemoryProtectionFailed on Windows when SessionUseVbsEnclave is not set: the
+    /// library locks 28 KiB per session (4 KiB more once per process) with VirtualLock, which the
+    /// process's minimum working set limits, and leaves raising it to the host.
+    /// </summary>
+    internal const string WindowsWorkingSetAdvice =
+        " On Windows this usually means the process's minimum working set is too small for the sessions it holds: before the first session, raise Process.MaxWorkingSet and then Process.MinWorkingSet by 4 KiB plus 28 KiB per session (SessionMaxSessions plus the wrapped-key sessions held at once).";
+
+    /// <summary>
     /// A native policy setting as this platform's policy spells it: Linux's policy.toml
     /// (<paramref name="linux"/>), the macOS policy (<paramref name="macOs"/>), or the Windows
     /// HKLM\Software\Policies\HkdfGuard values (<paramref name="windows"/>, where they differ from macOS').
@@ -102,7 +110,7 @@ internal static class NativeErrors
                 return new CryptographicException($"{key}: this identity may not use the KEK of service '{key.ServiceName}'. {detail}");
             case NativeStatus.MemoryProtectionFailed:
                 return new CryptographicException(
-                    $"{key}: the native library could not protect the key's memory, as the policy's {PolicySetting("require_locked_memory / use_secretmem", "SessionRequireLockedMemory", "SessionRequireLockedMemory / SessionUseVbsEnclave")} demand. {detail}");
+                    $"{key}: the native library could not protect the key's memory, as the policy's {PolicySetting("require_locked_memory / use_secretmem", "SessionRequireLockedMemory", "SessionRequireLockedMemory / SessionUseVbsEnclave")} demand.{(OperatingSystem.IsWindows() ? WindowsWorkingSetAdvice : "")} {detail}");
 
             case NativeStatus.NotSupported:
                 return new PlatformNotSupportedException($"{key}: the installed native library lacks the functions this needs. {detail}");

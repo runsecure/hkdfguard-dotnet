@@ -118,15 +118,17 @@ internal static class NativeHost
     /// <summary>
     /// A key file in the layout hkdfguard wrote before 0.9.4 added dek_created_at: the same payload
     /// with those 8 bytes taken out. They sit at offset 77 on macOS (after the 32-byte fingerprint,
-    /// suite byte, 32-byte salt and 12-byte nonce), and at 48 + key_id_len elsewhere.
+    /// suite byte, 32-byte salt and 12-byte nonce), at 40 on Windows (after the version, provider
+    /// type, reserved, key id and 32-byte salt), and at 48 + key_id_len on Linux.
     /// </summary>
     public static async Task<string> NewPre094KeyFileAsync(string directory)
     {
         const int MacOsCreatedAtOffset = 32 + 1 + 32 + 12;
+        const int WindowsCreatedAtOffset = 1 + 1 + 2 + 4 + 32;
 
         var payload = NewPayload(Service);
-        var createdAt = OperatingSystem.IsMacOS()
-            ? MacOsCreatedAtOffset
+        var createdAt = OperatingSystem.IsMacOS() ? MacOsCreatedAtOffset
+            : OperatingSystem.IsWindows() ? WindowsCreatedAtOffset
             : 48 + BitConverter.ToUInt16(payload, 2); // key_id_len, little-endian on every supported platform
         var old = payload[..createdAt].Concat(payload[(createdAt + 8)..]).ToArray();
 

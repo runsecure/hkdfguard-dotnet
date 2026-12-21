@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using HkdfGuard.Native.Interop.Internal;
+using Microsoft.Win32;
 
 namespace HkdfGuard.Native.Interop.Test.TestHelpers;
 
@@ -8,9 +11,18 @@ namespace HkdfGuard.Native.Interop.Test.TestHelpers;
 /// Folders for key files and protected-secret files the native library reads or hkdfguard
 /// writes. Each platform's library refuses some locations a plain temporary folder can be in:
 /// <list type="bullet">
-/// <item>Windows refuses an 8.3 short name anywhere in a path, and can hand out %TEMP% in short form
-/// (for example C:\Users\RUNNER~1\... on GitHub-hosted runners), so there the folder's long path is
-/// used.</item>
+/// <item>Windows reads key files only beneath the policy's key file roots (KeyRootPaths under
+/// HKLM\Software\Policies\HkdfGuard; by default %SystemDrive%\HkdfGuardKeys; -40 otherwise), and
+/// refuses (-39) one that it, or a folder above it, lets an untrusted account change: trusted are
+/// SYSTEM, Administrators, TrustedInstaller and, by SecurityModel, a direct member of a deployer
+/// group (production) or the calling account (developer). Under the production model a key file
+/// must also carry a protected ACL, as hkdfguard wrap writes it, which
+/// <see cref="WriteKeyFileAsync"/> gives it. There the folders are inside &lt;first root&gt;\&lt;user&gt;-tests,
+/// which scripts/provision-windows-test-key.ps1 creates for the test account; a test that needs
+/// one is skipped, with <see cref="KeyFileDirectorySkipReason"/>, when it is missing. Windows also
+/// refuses an 8.3 short name anywhere in a path, and can hand out %TEMP% in short form (for
+/// example C:\Users\RUNNER~1\... on GitHub-hosted runners), so the temporary folder
+/// <see cref="CreateDirectoryOutsideKeyRoots"/> uses there is its long path.</item>
 /// <item>Linux reads key files only beneath the policy's key file roots (HKDFGUARD_ERR_FILE_OUTSIDE_ROOTS,
 /// -40; by default /etc/hkdfguard/keys and /var/lib/hkdfguard/keys), and refuses
 /// (HKDFGUARD_ERR_FILE_UNTRUSTED, -39) one with any group- or other-writable directory above it. There
@@ -41,7 +53,16 @@ internal static partial class TestDirectories
     /// <summary>The folder inside <see cref="MacOsKeyRootUnderHome"/> that holds the tests' key file folders.</summary>
     internal const string MacOsTestFolderName = "dotnet-tests";
 
+    /// <summary>The Windows library's default key file root, on the system drive.</summary>
+    internal const string WindowsDefaultKeyRootName = "HkdfGuardKeys";
+
+    /// <summary>The Windows machine policy key that holds KeyRootPaths.</summary>
+    internal const string WindowsPolicyKey = @"Software\Policies\HkdfGuard";
+
     private const UnixFileMode PrivateDirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    [SupportedOSPlatform("windows")]
+    private static readonly Lazy<(string? Root, string? SkipReason)> WindowsRoot = new(ResolveWindowsRoot);
 
     [SupportedOSPlatform("linux")]
     private static readonly Lazy<(string? Root, string? SkipReason)> LinuxRoot = new(ResolveLinuxRoot);
@@ -54,24 +75,32 @@ internal static partial class TestDirectories
 
     /// <summary>
     /// Why a test that needs <see cref="CreateKeyFileDirectory"/> can't run here, or null when it
-    /// can. Only ever non-null on Linux.
+    /// can. Only ever non-null on Linux and Windows.
     /// </summary>
-    public static string? KeyFileDirectorySkipReason => OperatingSystem.IsLinux() ? LinuxRoot.Value.SkipReason : null;
+    public static string? KeyFileDirectorySkipReason
+        => OperatingSystem.IsLinux() ? LinuxRoot.Value.SkipReason
+            : OperatingSystem.IsWindows() ? WindowsRoot.Value.SkipReason
+            : null;
 
     /// <summary>
     /// Why <see cref="CreateDirectoryOutsideKeyRoots"/> can't be used here, or null when it can.
-    /// Non-null everywhere but Linux and macOS.
+    /// Non-null on any other platform than Linux, macOS and Windows, and on Windows when the
+    /// temporary folder is itself beneath a key file root.
     /// </summary>
     public static string? OutsideKeyRootsSkipReason
         => OperatingSystem.IsLinux() ? LinuxOutsideRoot.Value.SkipReason
             : OperatingSystem.IsMacOS() ? null
-            : "The key file root tests run on Linux and macOS.";
+            : OperatingSystem.IsWindows() ? WindowsOutsideRootSkipReason()
+            : "The key file root tests run on Linux, macOS and Windows.";
 
     /// <summary>
-    /// Writes a key file the way hkdfguard wrap does: readable and writable by its owner only
-    /// (0600), whatever the process's umask, replacing any existing file's contents and mode. The
-    /// Linux library refuses (-39) a key file another account could rewrite, and an Ubuntu desktop
-    /// session's umask of 002 would otherwise leave a .NET-written file group-writable.
+    /// Writes a key file the way hkdfguard wrap does: readable and writable by its owner only,
+    /// replacing any existing file's contents and permissions. On Linux and macOS that is mode 0600,
+    /// whatever the process's umask: the Linux library refuses (-39) a key file another account
+    /// could rewrite, and an Ubuntu desktop session's umask of 002 would otherwise leave a
+    /// .NET-written file group-writable. On Windows it is a protected ACL granting this account
+    /// read, write and delete and nobody else anything: under the production security model the
+    /// library refuses (-39) a key file that inherits its folder's ACL.
     /// </summary>
     public static async Task WriteKeyFileAsync(string path, ReadOnlyMemory<byte> contents)
     {
@@ -83,8 +112,26 @@ internal static partial class TestDirectories
             await stream.WriteAsync(contents);
 
         // UnixCreateMode applies only when the file is created; an existing one keeps its mode.
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
+            ProtectWindowsKeyFile(path);
+        else
             File.SetUnixFileMode(path, OwnerOnlyFileMode);
+    }
+
+    /// <summary>
+    /// The ACL hkdfguard wrap gives a key file on Windows: protected, so nothing is inherited, and
+    /// granting this account read, write and delete only (in POSIX terms, 0600).
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static void ProtectWindowsKeyFile(string path)
+    {
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            WindowsIdentity.GetCurrent().User!,
+            FileSystemRights.Read | FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize,
+            AccessControlType.Allow));
+        new FileInfo(path).SetAccessControl(security);
     }
 
     private const UnixFileMode OwnerOnlyFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
@@ -96,29 +143,121 @@ internal static partial class TestDirectories
             return CreateLinuxPrivateDirectory(prefix);
         if (OperatingSystem.IsMacOS())
             return CreatePrivateDirectory(MacOsTestFolder.Value, prefix);
+        if (OperatingSystem.IsWindows())
+            return CreateWindowsTestDirectory(prefix);
 
-        var path = Directory.CreateTempSubdirectory(prefix).FullName;
-        if (!OperatingSystem.IsWindows())
-            return path;
-
-        var buffer = new char[32_767];
-        var length = GetLongPathNameW(path, buffer, buffer.Length);
-        return length > 0 && length < buffer.Length ? new string(buffer, 0, (int)length) : path;
+        return Directory.CreateTempSubdirectory(prefix).FullName;
     }
 
     /// <summary>
-    /// A new, empty, trusted folder that is not beneath any default key file root: a key file in it
-    /// is refused with FILE_OUTSIDE_ROOTS (-40) by a library that enforces roots. Linux and macOS
-    /// (there, the account's own temporary folder).
+    /// A new, empty, trusted folder that is not beneath any key file root: a key file in it is
+    /// refused with FILE_OUTSIDE_ROOTS (-40) by a library that enforces roots. On macOS and Windows,
+    /// a folder in the account's own temporary folder (on Windows, by its long path).
     /// </summary>
     [SupportedOSPlatform("linux")]
     [SupportedOSPlatform("macos")]
+    [SupportedOSPlatform("windows")]
     public static string CreateDirectoryOutsideKeyRoots(string prefix)
     {
         if (OperatingSystem.IsLinux())
             return CreateLinuxPrivateDirectory(prefix, LinuxOutsideRoot.Value, nameof(OutsideKeyRootsSkipReason));
 
-        return Directory.CreateTempSubdirectory(prefix).FullName;
+        var path = Directory.CreateTempSubdirectory(prefix).FullName;
+        return OperatingSystem.IsWindows() ? LongPath(path) : path;
+    }
+
+    /// <summary>
+    /// The key file roots the Windows library reads: HKLM\Software\Policies\HkdfGuard\KeyRootPaths,
+    /// each entry trimmed, '/' read as '\' and trailing separators dropped, as the library reads
+    /// them; or, when the value is absent, %SystemDrive%\HkdfGuardKeys, the drive taken from the
+    /// Windows folder. Null, with the reason, when the value is not a REG_MULTI_SZ of at least one
+    /// folder - the library then refuses every key file with POLICY_INVALID.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static (IReadOnlyList<string>? Roots, string? Problem) WindowsKeyFileRoots()
+    {
+        using var policy = Registry.LocalMachine.OpenSubKey(WindowsPolicyKey);
+        var value = policy?.GetValue("KeyRootPaths", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        if (value is null)
+        {
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var drive = windows.Length >= 3 && windows[1] == ':' ? windows[..3].ToUpperInvariant() : @"C:\";
+            return ([drive + WindowsDefaultKeyRootName], null);
+        }
+
+        if (value is not string[] entries)
+            return (null, $@"HKLM\{WindowsPolicyKey}\KeyRootPaths is not a REG_MULTI_SZ, so the library refuses every key file (POLICY_INVALID).");
+
+        var roots = entries
+            .Select(e => e.Trim().Replace('/', '\\').TrimEnd('\\'))
+            .Where(e => e.Length > 0)
+            .ToList();
+        return roots.Count > 0
+            ? (roots, null)
+            : (null, $@"HKLM\{WindowsPolicyKey}\KeyRootPaths lists no folder, so the library refuses every key file (POLICY_INVALID).");
+    }
+
+    /// <summary>
+    /// The folder the Windows tests' key file folders go in: &lt;first key file root&gt;\&lt;user&gt;-tests,
+    /// the one scripts/provision-windows-test-key.ps1 creates. Its trust is the library's to judge:
+    /// a folder it refuses fails the tests rather than skipping them.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static string WindowsTestFolder(IReadOnlyList<string> roots)
+        => Path.Combine(roots[0], Environment.UserName + "-tests");
+
+    [SupportedOSPlatform("windows")]
+    private static (string? Root, string? SkipReason) ResolveWindowsRoot()
+    {
+        const string Remedy = "run scripts/provision-windows-test-key.ps1 from an elevated PowerShell, as the account that runs the tests";
+
+        var (roots, problem) = WindowsKeyFileRoots();
+        if (roots is null)
+            return (null, $"{problem!.TrimEnd('.')}; {Remedy}.");
+
+        var folder = WindowsTestFolder(roots);
+        if (!Directory.Exists(folder))
+            return (null, $"'{folder}' does not exist: the Windows library reads key files only beneath its key file roots (KeyRootPaths; by default %SystemDrive%\\{WindowsDefaultKeyRootName}), and only an administrator can make a folder there; {Remedy}.");
+
+        return (folder, null);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string CreateWindowsTestDirectory(string prefix)
+    {
+        var (root, skipReason) = WindowsRoot.Value;
+        if (root is null)
+            throw new InvalidOperationException($"No folder for key files: {skipReason} Gate the test on {nameof(KeyFileDirectorySkipReason)}.");
+
+        var path = Path.Combine(root, prefix + Path.GetRandomFileName().Replace(".", string.Empty, StringComparison.Ordinal));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    /// <summary>Null when the account's temporary folder is outside every key file root.</summary>
+    [SupportedOSPlatform("windows")]
+    private static string? WindowsOutsideRootSkipReason()
+    {
+        var (roots, problem) = WindowsKeyFileRoots();
+        if (roots is null)
+            return problem;
+
+        var temp = LongPath(Path.TrimEndingDirectorySeparator(Path.GetTempPath()));
+        var root = roots.FirstOrDefault(r => temp.Equals(r, StringComparison.OrdinalIgnoreCase)
+                                             || temp.StartsWith(r + @"\", StringComparison.OrdinalIgnoreCase));
+        return root is null ? null : $"The temporary folder '{temp}' is beneath the key file root '{root}', so no folder outside every root is at hand.";
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> with every 8.3 short name expanded, which the Windows library
+    /// refuses rather than expands.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static string LongPath(string path)
+    {
+        var buffer = new char[32_767];
+        var length = GetLongPathNameW(path, buffer, buffer.Length);
+        return length > 0 && length < buffer.Length ? new string(buffer, 0, (int)length) : path;
     }
 
     /// <summary>
@@ -226,7 +365,7 @@ internal static partial class TestDirectories
         if (status.OwnerId != geteuid())
             return (null, $"'{root}' is owned by uid {status.OwnerId}, not this user (uid {geteuid()}); {Remedy}.");
         if (UntrustedDirectoryInChain(root) is { } problem)
-            return (null, $"{problem.TrimEnd('.')}; {Remedy}.");
+            return (null, $"{problem!.TrimEnd('.')}; {Remedy}.");
 
         return (root, null);
     }

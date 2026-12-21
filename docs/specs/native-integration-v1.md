@@ -969,7 +969,7 @@ with `KeyFileTrust`, wherever it is.
 | `PayloadExpired` (-120) | `CryptographicException`, naming `max_age_seconds`, or a DEK dated in the future | same | — |
 | `PayloadMalformed`, `PayloadUnsupported` (-10, -12), `KekFingerprintMismatch` (-16) | `CryptographicException` (native ephemeral keys only; a payload the ring generated: a bug, or the KEK rotated under it) | same | as today |
 | `KekNotFound` (-17), `KekAccessDenied` (-18) | `CryptographicException`, naming the service | same | same |
-| `MemoryProtectionFailed` (-118) | `CryptographicException`, naming `require_locked_memory` / `use_secretmem` | same | — |
+| `MemoryProtectionFailed` (-118) | `CryptographicException`, naming the platform's settings (`require_locked_memory` / `use_secretmem`; `SessionRequireLockedMemory`; `SessionRequireLockedMemory` / `SessionUseVbsEnclave`). On Windows it also says to raise the process's minimum working set, since the library locks 28 KiB per session with `VirtualLock` and never raises the working set itself; the test projects raise their own at load (`WindowsLockedMemory`) | same | — |
 | `NotSupported` | `PlatformNotSupportedException` | same | `PlatformNotSupportedException` |
 | `InvalidArgument`, `BufferTooSmall` | `CryptographicException` (pre-checks make these binding bugs) | same | same |
 | any other | `CryptographicException` | same | same |
@@ -1136,16 +1136,25 @@ didn't). That folder is inside a default root, so the test policy needs no `[key
 which a build without roots would refuse. `TestDirectories` writes every key file there, one
 subfolder per test run, and removes it afterwards. On macOS it uses private (0700) folders in
 `~/.hkdfguard/dotnet-tests`, inside the development-mode root (a Mac with a policy installed must
-list `~/.hkdfguard` in `KeyFileRoots`); on Windows, still the temporary folder. A test asserts
-that a key file outside every root (on macOS, the temporary folder) fails with
-`FileOutsideRoots`. It runs on Linux and macOS when `HKDFGUARD_TEST_KEY_FILE_ROOTS=1` is set, and
-is skipped with that reason otherwise; it never decides from the library's answer, which can't
-tell a build without roots from a broken one. CI sets it on every host whose library enforces
-roots.
+list `~/.hkdfguard` in `KeyFileRoots`). On Windows they go in `<first root>\<test user>-tests`,
+by default `C:\HkdfGuardKeys\<test user>-tests`, which `scripts/provision-windows-test-key.ps1`
+creates (with the root, if missing) with an ACL granting SYSTEM, Administrators and the test
+account full control and nobody else anything; a test that needs it is skipped while it is
+missing. The library trusts the test account's own folders and key files only under the
+developer security model (`SecurityModel` = 1) or, under the production model, when the account
+is a direct member of `HkdfGuardDeployers`, which the script offers to arrange; and under the
+production model a key file must carry a protected ACL, which `TestDirectories.WriteKeyFileAsync`
+gives it, as `hkdfguard wrap` does. A test asserts that a key file outside every root (on macOS
+and Windows, the temporary folder) fails with `FileOutsideRoots`. On Windows it always runs:
+every library the loader accepts enforces `KeyRootPaths`. On Linux and macOS it runs when
+`HKDFGUARD_TEST_KEY_FILE_ROOTS=1` is set, and is skipped with that reason otherwise; it never
+decides from the library's answer, which can't tell a build without roots from a broken one. CI
+sets it on every host whose library enforces roots.
 
 The same suite runs on all three platforms, since the ABI is the same. On each, on a host
-provisioned like the existing native tests (`HKDFGUARD_TEST_SERVICE`; key files written owner-only,
-0600 on Linux and macOS through `TestDirectories.WriteKeyFileAsync`):
+provisioned like the existing native tests (`HKDFGUARD_TEST_SERVICE`; key files written owner-only
+through `TestDirectories.WriteKeyFileAsync`: 0600 on Linux and macOS, a protected ACL granting
+only the test account on Windows):
 
 - the vectors' DEK, delivered with `hkdfguard wrap --dek-stdin` into a key file, decrypts every
   vector through `NativeCryptoProvider`, for both algorithms;

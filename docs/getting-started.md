@@ -265,6 +265,19 @@ replace a version's key file in place, values the old DEK wrote stop decrypting.
 > ephemeral key at a higher version (`.WithEphemeralKey(version: 2)`): its encryption budget is
 > counted exactly, in the one process that holds it. See the README's *Key concepts*.
 
+On Windows, the native library locks each open key's memory into RAM, 28 KiB per key file or
+in-memory key, plus 4 KiB once per process. Windows limits how much a process may lock by its
+minimum working set. The default fits about six keys, and the library leaves raising it to your
+application. If the process holds more than two or three keys at once, raise it once at startup,
+before building the key ring:
+
+```csharp
+using var self = System.Diagnostics.Process.GetCurrentProcess();
+nint more = 4096 + 28 * 1024 * 8;          // 8 sessions: the default SessionMaxSessions
+self.MaxWorkingSet = self.MaxWorkingSet + more;   // the maximum first: the minimum can't exceed it
+self.MinWorkingSet = self.MinWorkingSet + more;
+```
+
 How old a DEK may get before it stops encrypting is the native library's policy, not your code's:
 its `encrypt_max_age_seconds` and `max_age_seconds` limits, which are unset by default. Past the
 first, encrypting throws `EncryptionLimitReachedException` and values under that key file still
@@ -286,6 +299,7 @@ decrypt; deploy a new key file at a higher version.
 | `InvalidDataException` ... `status -35`, `-36` or `-38` | The file isn't a key file: wrong size, or not a valid wrapped key. `-35` is also what a key file written before 0.9.4 gives | Check the path; recreate it with `wrap` |
 | `AuthenticationTagMismatchException` naming the key version and an algorithm | The value was altered, or was written under another algorithm or DEK | Register the key file with the algorithm its pipeline used |
 | `ArgumentException` about the service name | The name breaks the rule in step 2 | Use letters, digits and dots only |
+| `CryptographicException` ... `status -118` | Windows: the process's minimum working set is too small to lock another key's memory | Raise the working set at startup (step 6) |
 | `EncryptionLimitReachedException` naming `encrypt_max_age_seconds` | The key file's DEK is older than the policy allows for encrypting | Wrap a new key file and register it at a higher version (step 6); old values keep decrypting |
 
 Every native error message includes the status code and its meaning.

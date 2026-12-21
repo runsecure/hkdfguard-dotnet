@@ -7,6 +7,19 @@
     a machine-wide KEK for it in the Platform Crypto Provider (TPM), or re-verifies it if it already
     exists. Safe to run repeatedly. It never wraps a DEK and never touches a key file.
 
+    It also makes the folder the tests write key files in. The library reads a key file only
+    beneath a key file root (HKLM\Software\Policies\HkdfGuard\KeyRootPaths; by default
+    %SystemDrive%\HkdfGuardKeys), and only an administrator can make a folder there. So the script
+    creates <first root>\<test account>-tests - and the default root itself, writable by SYSTEM and
+    Administrators only, if it does not exist - with an ACL granting SYSTEM, Administrators and the
+    test account full control and nobody else anything. It never changes KeyRootPaths, the
+    SecurityModel, or an existing root's ACL.
+
+    The library trusts the test account's own folders and key files only under the developer
+    security model (SecurityModel = 1), or, under the production model (the default), when the
+    account is a direct member of HkdfGuardDeployers. Under the production model the script offers
+    to add it there, after asking.
+
     Must run from an elevated PowerShell: creating a machine-wide KEK requires administrator rights.
 
     Before running the tool, the script checks that it is the signed HkdfGuard tool from the fixed
@@ -23,10 +36,15 @@
 
 .PARAMETER Remove
     Retires (deletes) the test KEK instead of provisioning it, and the legacy test KEK
-    com.hkdfguard.native.windows.test too if this machine still has it. Each KEK is deleted only
+    com.hkdfguard.native.windows.test too if this machine still has it, and removes the test
+    account's key file folder. It leaves the key file root and group memberships alone. Each KEK is deleted only
     after "hkdfguard status" reports its fingerprint, which "hkdfguard retire" must match; a key
     status reports as corrupt is retired with --corrupt. Asks before deleting each one (pass
     -Confirm:$false to skip the prompt, or -WhatIf to see what would be deleted).
+
+.PARAMETER TestAccount
+    The account that runs the tests, which gets the key file folder. Defaults to the account running
+    this script: from an elevated prompt that is still your own account.
 
 .PARAMETER KeepLegacyKey
     Leaves the legacy test KEK com.hkdfguard.native.windows.test in place. By default a provisioning
@@ -50,6 +68,9 @@ param(
     [string] $ServiceName = 'com.hkdfguard.integration.test.221',
 
     [switch] $Remove,
+
+    [ValidateNotNullOrEmpty()]
+    [string] $TestAccount = [Security.Principal.WindowsIdentity]::GetCurrent().Name,
 
     [switch] $KeepLegacyKey
 )
@@ -173,10 +194,76 @@ function Remove-TestKek([string] $Service) {
     return $true
 }
 
+$PolicyKey = 'HKLM:\Software\Policies\HkdfGuard'
+$DeployersGroup = 'HkdfGuardDeployers'
+$UsersGroup = 'HkdfGuardUsers'
+
+# The key file roots the library reads, by the rule TestDirectories.WindowsKeyFileRoots applies:
+# KeyRootPaths, each entry trimmed, '/' read as '\' and trailing separators dropped; or, when the
+# value is absent, %SystemDrive%\HkdfGuardKeys, the drive taken from the Windows folder.
+function Get-KeyFileRoots {
+    $key = Get-Item -LiteralPath $PolicyKey -ErrorAction SilentlyContinue
+    if ($null -eq $key -or $key.GetValueNames() -notcontains 'KeyRootPaths') {
+        $windows = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+        return $windows.Substring(0, 3).ToUpperInvariant() + 'HkdfGuardKeys'
+    }
+    if ($key.GetValueKind('KeyRootPaths') -ne [Microsoft.Win32.RegistryValueKind]::MultiString) {
+        throw "$PolicyKey\KeyRootPaths is not a REG_MULTI_SZ, so the library refuses every key file. Fix it first."
+    }
+    $roots = @($key.GetValue('KeyRootPaths', $null, 'DoNotExpandEnvironmentNames') |
+        ForEach-Object { $_.Trim().Replace('/', '\').TrimEnd('\') } | Where-Object { $_ })
+    if ($roots.Count -eq 0) {
+        throw "$PolicyKey\KeyRootPaths lists no folder, so the library refuses every key file. Fix it first."
+    }
+    return $roots
+}
+
+# Runs icacls, failing on a non-zero exit.
+function Invoke-Icacls {
+    $output = & icacls @args 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls $($args -join ' ') failed with exit code ${LASTEXITCODE}:`n$($output -join "`n")"
+    }
+}
+
+# Whether $Sid is a direct member of the local group $Group (false if the group doesn't exist).
+function Test-DirectMember([string] $Group, [Security.Principal.SecurityIdentifier] $Sid) {
+    try {
+        $members = @(Get-LocalGroupMember -Group $Group -ErrorAction Stop)
+    }
+    catch {
+        return $false
+    }
+    return [bool]($members | Where-Object { $_.SID -eq $Sid })
+}
+
+$testSid = ([Security.Principal.NTAccount] $TestAccount).Translate([Security.Principal.SecurityIdentifier])
+# Environment.UserName, which TestDirectories names the folder after: the name without its domain.
+$testUserName = ($TestAccount -split '\\')[-1]
+# @() keeps a single root a one-element array: PowerShell unrolls what a function returns, and
+# indexing a lone string would give its first character.
+$keyRoots = @(Get-KeyFileRoots)
+# The library accepts only local drive paths; anything else here would make the script create
+# folders relative to the current directory.
+foreach ($keyRoot in $keyRoots) {
+    if ($keyRoot -notmatch '^[A-Za-z]:\\.') {
+        throw "Key file root '$keyRoot' is not a full local path (like C:\HkdfGuardKeys). Fix $PolicyKey\KeyRootPaths first."
+    }
+}
+$testFolder = Join-Path $keyRoots[0] "$testUserName-tests"
+
 if ($Remove) {
     $null = Remove-TestKek $ServiceName
     if ($ServiceName -ne $LegacyServiceName) {
         $null = Remove-TestKek $LegacyServiceName
+    }
+    if ((Test-Path -LiteralPath $testFolder -PathType Container) -and
+        $PSCmdlet.ShouldProcess($testFolder, 'Remove the test key file folder and everything in it')) {
+        Remove-Item -LiteralPath $testFolder -Recurse -Force
+        Write-Host "Removed $testFolder."
+    }
+    if (Test-DirectMember $DeployersGroup $testSid) {
+        Write-Host "$TestAccount is still a member of $DeployersGroup; remove it with: net localgroup $DeployersGroup `"$TestAccount`" /delete"
     }
     return
 }
@@ -187,9 +274,56 @@ if ($LASTEXITCODE -ne 0) {
     throw "hkdfguard provision failed with exit code $LASTEXITCODE."
 }
 
+# The key file folder. A missing root is made as docs/admin-guide.md of the native library makes
+# one: no inherited permissions (a folder under C:\ would inherit Authenticated Users: Modify),
+# owned by Administrators, writable by SYSTEM and Administrators only, readable by Users.
+$root = $keyRoots[0]
+if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+    Write-Host "Creating the key file root $root (SYSTEM and Administrators may write in it)..."
+    $null = New-Item -ItemType Directory -Path $root
+    Invoke-Icacls $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+    Invoke-Icacls $root /setowner '*S-1-5-32-544'
+}
+if (-not (Test-Path -LiteralPath $testFolder -PathType Container)) {
+    $null = New-Item -ItemType Directory -Path $testFolder
+}
+# Every run, so a folder from an older run gets the current ACL: SYSTEM, Administrators and the
+# test account, full control, inherited by what the tests create in it; nobody else anything.
+Invoke-Icacls $testFolder /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($testSid.Value):(OI)(CI)F"
+Invoke-Icacls $testFolder /setowner '*S-1-5-32-544'
+Write-Host "The tests write key files in $testFolder."
+
+# Who the library trusts to own a key file and the folders above it, besides SYSTEM,
+# Administrators and TrustedInstaller: under the developer model the calling account, under the
+# production model only a direct member of a deployer group.
+$securityModel = (Get-ItemProperty -LiteralPath $PolicyKey -Name SecurityModel -ErrorAction SilentlyContinue).SecurityModel
+if ($securityModel -eq 1) {
+    Write-Host 'SecurityModel is 1 (developer): the library trusts the test account''s own key files.'
+}
+elseif (Test-DirectMember $DeployersGroup $testSid) {
+    Write-Host "$TestAccount is a direct member of ${DeployersGroup}: the library trusts its key files under the production security model."
+}
+else {
+    Write-Host ''
+    Write-Host "Under the production security model the library trusts the key files $TestAccount writes only if it is a direct member of $DeployersGroup; otherwise every key file test fails with FILE_UNTRUSTED (-39)."
+    if ($PSCmdlet.ShouldProcess($TestAccount, "Add to the local group $DeployersGroup (it may then wrap under every KEK that grants the group)")) {
+        Add-LocalGroupMember -Group $DeployersGroup -Member $testSid
+        Write-Host "Added $TestAccount to $DeployersGroup."
+    }
+    else {
+        Write-Warning "Not added. Add it yourself (net localgroup $DeployersGroup `"$TestAccount`" /add), or set $PolicyKey\SecurityModel to 1 on a development machine."
+    }
+}
+
+# Using the KEK from an unelevated test host needs a group the KEK grants.
+if (-not (Test-DirectMember $UsersGroup $testSid) -and -not (Test-DirectMember $DeployersGroup $testSid)) {
+    Write-Warning "$TestAccount is in neither $UsersGroup nor $DeployersGroup, so unelevated tests can't use the KEK: net localgroup $UsersGroup `"$TestAccount`" /add, then sign out and in."
+}
+
 Write-Host ''
 Write-Host "Service '$ServiceName' is provisioned. The native integration tests now run on this machine:"
 Write-Host '    dotnet test test/HkdfGuard.Native.Interop.Test'
+Write-Host '    dotnet test test/HkdfGuard.Native.Test'
 
 # Every port now shares one test KEK; retire the per-platform one an earlier version of this script
 # provisioned, unless asked to keep it. Nothing is said when it isn't there.

@@ -51,8 +51,21 @@ sudo install -d -o root -g hkdfguard-deployers -m 2775 /etc/hkdfguard/keys/com.c
 A key file anywhere else fails with `FileOutsideRoots` (-40), both when `wrap` writes it and when
 the application opens it. To keep key files elsewhere, list that folder in the policy's
 `[key_files] roots`. Listing roots replaces the defaults, so list those too if you still use them.
-Windows and macOS have no key file roots. Keep key files where the native library's documentation
-says, in a folder only administrators and deployers can write.
+macOS and Windows have key file roots too. On macOS they are the policy's `KeyFileRoots`, by
+default `/Library/Application Support/HkdfGuard/keys`. On Windows they are
+`HKLM\Software\Policies\HkdfGuard\KeyRootPaths`, by default `%SystemDrive%\HkdfGuardKeys`. Make
+that folder, as an administrator, writable by SYSTEM and Administrators only, with deployers
+allowed only to create entries in it:
+
+```powershell
+New-Item -ItemType Directory -Force C:\HkdfGuardKeys\com.company.orders | Out-Null
+icacls C:\HkdfGuardKeys /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" "HkdfGuardDeployers:(CI)(RX,WD,AD)"
+icacls C:\HkdfGuardKeys /setowner "*S-1-5-32-544" /T
+```
+
+A folder created under `C:\` inherits `Authenticated Users: Modify`, and the Windows library
+refuses (-39) a key file beneath any folder that lets an untrusted account create entries in it,
+so remove the inherited permissions as above.
 
 > **Security:** the folder, and every folder above it, must be writable only by root or a
 > deployer, never by the application's account. Whoever can replace a key file chooses the key

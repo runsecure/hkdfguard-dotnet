@@ -1,4 +1,6 @@
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
@@ -199,11 +201,20 @@ public sealed class NativeKeyFileIntegrationTests(NativeKeyFiles keyFiles) : ICl
     [NativeIntegrationFact(NeedsKeyFileDirectory = true)]
     public async Task AKeyFileOthersCouldRewrite_IsUntrusted()
     {
-        if (OperatingSystem.IsWindows())
-            return; // Windows trusts by ACL; its library's own tests cover that
-
         var path = await NativeHost.NewKeyFileAsync(Directory);
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+        if (OperatingSystem.IsWindows())
+        {
+            // Everyone may rewrite it: untrusted under either security model.
+            var file = new FileInfo(path);
+            var security = file.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.Write, AccessControlType.Allow));
+            file.SetAccessControl(security);
+        }
+        else
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+        }
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await OpenAsync(path, AeadAlgorithm.Aes256Gcm));
     }
@@ -233,7 +244,7 @@ public sealed class NativeKeyFileIntegrationTests(NativeKeyFiles keyFiles) : ICl
     [KeyFileRootsFact]
     public async Task AKeyFileOutsideTheKeyFileRoots_SaysWhereKeyFilesMayLive()
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() && !OperatingSystem.IsWindows())
             return; // the attribute skips; this satisfies the platform analyzer
 
         var directory = TestDirectories.CreateDirectoryOutsideKeyRoots("hkdfguard-native-outside-");
@@ -245,7 +256,7 @@ public sealed class NativeKeyFileIntegrationTests(NativeKeyFiles keyFiles) : ICl
             var ex = await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await OpenAsync(path, AeadAlgorithm.Aes256Gcm));
 
             Assert.Contains(NativeErrors.OutsideRootsAdvice, ex.Message);
-            Assert.Contains(OperatingSystem.IsMacOS() ? "KeyFileRoots" : "[key_files] roots", ex.Message);
+            Assert.Contains(OperatingSystem.IsMacOS() ? "KeyFileRoots" : OperatingSystem.IsWindows() ? "KeyRootPaths" : "[key_files] roots", ex.Message);
             Assert.Contains($"{(int)NativeStatus.FileOutsideRoots}", ex.Message);
         }
         finally

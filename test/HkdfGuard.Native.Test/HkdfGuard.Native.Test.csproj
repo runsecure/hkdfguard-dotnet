@@ -29,6 +29,7 @@
     <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\MacOsTestEnvironment.cs" Link="TestHelpers\Interop\MacOsTestEnvironment.cs" />
     <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\TestDirectories.cs" Link="TestHelpers\Interop\TestDirectories.cs" />
     <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\WindowsKekProbe.cs" Link="TestHelpers\Interop\WindowsKekProbe.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\WindowsLockedMemory.cs" Link="TestHelpers\Interop\WindowsLockedMemory.cs" />
   </ItemGroup>
 
   <!-- A folder FilePerSecretCache trusts, as the cache tests make one. -->

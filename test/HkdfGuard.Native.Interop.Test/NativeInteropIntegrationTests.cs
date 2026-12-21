@@ -127,7 +127,7 @@ public sealed class NativeInteropIntegrationTests : IDisposable
     [KeyFileRootsFact]
     public async Task AKeyFileOutsideTheKeyFileRoots_IsNotOpened()
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS() && !OperatingSystem.IsWindows())
             return; // the attribute skips; this satisfies the platform analyzer
 
         var directory = TestDirectories.CreateDirectoryOutsideKeyRoots("hkdfguard-outside-");

@@ -122,6 +122,14 @@ public class NativeErrorsTests
     }
 
     [Fact]
+    public void MemoryProtection_OnWindowsOnly_SaysToRaiseTheWorkingSet()
+    {
+        var message = NativeErrors.Map(NativeStatus.MemoryProtectionFailed, NativeErrors.Phase.Open, KeyFile, new FakeNativeAead()).Message;
+
+        Assert.Equal(OperatingSystem.IsWindows(), message.Contains(NativeErrors.WindowsWorkingSetAdvice.Trim(), StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void PolicyAgeLimits_NameTheirSettings()
     {
         var native = new FakeNativeAead();

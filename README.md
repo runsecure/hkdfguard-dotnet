@@ -1247,7 +1247,20 @@ dotnet test test/HkdfGuard.Native.Test --settings native.runsettings
 (elevated). It also retires the legacy per-platform test KEK `com.hkdfguard.native.windows.test`,
 after asking (`-KeepLegacyKey` keeps it), and `-Remove` retires the test KEKs instead - each only
 after `hkdfguard status` confirms its fingerprint (`-WhatIf` shows what would be deleted). The
-installed-library cases need `%ProgramFiles%\HkdfGuard\v1\HkdfGuard.dll`.
+installed-library cases need `%ProgramFiles%\HkdfGuard\v1\HkdfGuard.dll`. The library reads key
+files only beneath its key file roots (`KeyRootPaths`, by default `%SystemDrive%\HkdfGuardKeys`),
+so the script also creates `<first root>\<test user>-tests` (and the default root, writable by
+SYSTEM and Administrators only, if it is missing), and the tests write every key file there, one
+subfolder per run; the key-file tests are skipped until it exists. The library trusts the test
+account's own key files only under the developer security model (`SecurityModel` = 1) or, under
+the production model, when the account is a direct member of `HkdfGuardDeployers`: the script
+offers to add it, after asking. It never changes `KeyRootPaths` or `SecurityModel`, and `-Remove`
+also removes the test folder.
+
+```powershell
+./scripts/provision-windows-test-key.ps1   # elevated
+dotnet test test/HkdfGuard.Native.Test     # as the test account
+```
 
 **macOS.** The installed-library cases need `libhkdfguard.dylib` at
 `/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`) and `hkdfguard` beside it. The

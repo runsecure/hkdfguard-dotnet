@@ -86,10 +86,12 @@ public sealed class NativeIntegrationFactAttribute : FactAttribute
 }
 
 /// <summary>
-/// <see cref="NativeIntegrationFactAttribute"/> on Linux or macOS, with a key file folder, when
-/// HKDFGUARD_TEST_KEY_FILE_ROOTS=1 says the installed library enforces key file roots. Opt-in,
-/// because the library's answer can't tell a build without roots from a broken one: deciding from
-/// it would turn a regression into a skip.
+/// <see cref="NativeIntegrationFactAttribute"/>, with a key file folder, where the installed
+/// library enforces key file roots. On Windows it always does - every library the loader accepts
+/// (0.9.4 or later) enforces KeyRootPaths - so the test always runs there. On Linux and macOS
+/// HKDFGUARD_TEST_KEY_FILE_ROOTS=1 must say so: opt-in, because a 0.9.4 build without roots
+/// exists, and the library's answer can't tell one from a broken build: deciding from it would
+/// turn a regression into a skip.
 /// </summary>
 public sealed class KeyFileRootsFactAttribute : FactAttribute
 {
@@ -99,7 +101,7 @@ public sealed class KeyFileRootsFactAttribute : FactAttribute
     {
         get => base.Skip
                ?? new NativeIntegrationFactAttribute { NeedsKeyFileDirectory = true }.Skip
-               ?? (Environment.GetEnvironmentVariable(Variable) != "1"
+               ?? (!OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable(Variable) != "1"
                    ? $"Set {Variable}=1 where the installed Linux or macOS library enforces key file roots."
                    : TestDirectories.OutsideKeyRootsSkipReason);
         set => base.Skip = value;
