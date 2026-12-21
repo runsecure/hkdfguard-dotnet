@@ -5,7 +5,7 @@ using HkdfGuard.Pipeline.Test.TestHelpers;
 
 namespace HkdfGuard.Pipeline.Test;
 
-// A store of secret values by name, as UTF-8 bytes; names are ASCII letters, digits, hyphens and '/'.
+// A store of secret values by name, as UTF-8 bytes; names are ASCII letters, digits, '-', '_' and '/'.
 internal sealed class FakeWriter(IPipelineDataProtector protector, IList<string> secretNames, FakeStore store, string? defaultKey = null)
     : SecretPipelineWriter(protector, secretNames, FakeStore.IsValidName, defaultKey)
 {
@@ -37,7 +37,7 @@ internal sealed class FakeStore
 
     public Exception? FailWith { get; set; }
 
-    public static bool IsValidName(string name) => name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '/');
+    public static bool IsValidName(string name) => name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '/');
 
     public void Set(string name, string value) => Secrets[name] = Encoding.UTF8.GetBytes(value);
 }
@@ -248,6 +248,118 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     [Fact]
     public void NamesMappingToOneFileName_AreRefused()
         => Assert.Throws<ArgumentException>(() => new FakeWriter(Protector, ["a/b", "a#b"], _store));
+
+    [Theory]
+    [InlineData("a__b")] // 1: holds the separator itself, as "a/b" becomes
+    [InlineData("a/b__c")]
+    [InlineData("a#b__c")]
+    [InlineData("a_/b")] // 2: '_' beside a separator would run into its "__"
+    [InlineData("a/_b")]
+    [InlineData("a_#b")]
+    [InlineData("a#_b")]
+    [InlineData("/a")] // 3: empty parts
+    [InlineData("a/")]
+    [InlineData("a//b")]
+    [InlineData("a/#b")]
+    [InlineData("a#b/c")] // 4: a separator in the key, as "a/b#c" is
+    [InlineData("a#b#c")]
+    public void ANameWhoseFileNameAnotherNameCouldMake_IsRefused_SayingWhy(string secretName)
+    {
+        var refused = Assert.Throws<ArgumentException>(() => new FakeWriter(Protector, [secretName], _store));
+        Assert.Contains($"'{secretName}'", refused.Message);
+        Assert.Contains("could also be another secret's", refused.Message);
+    }
+
+    [Theory]
+    [InlineData("a_b", "a_b")]
+    [InlineData("_a/b", "_a__b")]
+    [InlineData("a/b_", "a__b_")]
+    [InlineData("a_b/c_d#e_f", "a_b__c_d__e_f")]
+    [InlineData("prod/app#password", "prod__app__password")]
+    public void ANameWhoseFileNameOnlyItCanMake_IsAccepted(string secretName, string fileName)
+    {
+        using var writer = new FakeWriter(Protector, [secretName], _store);
+        Assert.Equal(fileName, SecretPipelineWriter.GetFileName(secretName));
+    }
+
+    [Fact]
+    public async Task WritingWithoutReplacing_IntoAFolderAlreadyHoldingOneOfTheFiles_WritesNothing()
+    {
+        SetText("api-key", "mine");
+        SetText("db-login", "mine");
+        Directory.CreateDirectory(Folder);
+        await File.WriteAllTextAsync(Path.Join(Folder, "db-login"), "theirs");
+        using var writer = CreateWriter("api-key", "db-login");
+        await writer.PullSecretsAsync();
+
+        var refused = Assert.Throws<IOException>(() => writer.WriteProtectedSecretFiles(Folder, replaceExisting: false));
+
+        Assert.Contains("db-login", refused.Message);
+        Assert.Equal(["db-login"], Directory.GetFiles(Folder).Select(Path.GetFileName));
+        Assert.Equal("theirs", await File.ReadAllTextAsync(Path.Join(Folder, "db-login")));
+    }
+
+    [Fact]
+    public async Task WritingWithoutReplacing_RefusesAFileDifferingOnlyInCase()
+    {
+        SetText("api-key", "mine");
+        Directory.CreateDirectory(Folder);
+        await File.WriteAllTextAsync(Path.Join(Folder, "API-KEY"), "theirs");
+        using var writer = CreateWriter("api-key");
+        await writer.PullSecretsAsync();
+
+        Assert.Throws<IOException>(() => writer.WriteProtectedSecretFiles(Folder, replaceExisting: false));
+        Assert.Equal("theirs", await File.ReadAllTextAsync(Path.Join(Folder, "API-KEY")));
+    }
+
+    [Fact]
+    public async Task TwoRunsWithoutReplacing_CantReplaceEachOthersFile()
+    {
+        // The one pair the name rules leave: the secret at a/b and key b of the secret a.
+        SetText("a/b", "the secret at a/b");
+        SetText("a", """{"b":"key b of a"}""");
+        using (var first = CreateWriter("a/b"))
+        {
+            await first.PullSecretsAsync();
+            first.WriteProtectedSecretFiles(Folder, replaceExisting: false);
+        }
+
+        using var second = CreateWriter("a#b");
+        await second.PullSecretsAsync();
+
+        Assert.Throws<IOException>(() => second.WriteProtectedSecretFiles(Folder, replaceExisting: false));
+        Assert.Equal("the secret at a/b", Decrypt(await File.ReadAllTextAsync(Path.Join(Folder, "a__b")), "a__b"));
+    }
+
+    [Fact]
+    public async Task WritingWithoutReplacing_IntoAnEmptyFolder_WritesEveryFile()
+    {
+        SetText("api-key", "s3cret");
+        SetText("db-login", "hunter2");
+        using var writer = CreateWriter("api-key", "db-login");
+        await writer.PullSecretsAsync();
+
+        writer.WriteProtectedSecretFiles(Folder, replaceExisting: false);
+
+        Assert.Equal(["api-key", "db-login"], Directory.GetFiles(Folder).Select(Path.GetFileName).Order());
+        Assert.Equal("hunter2", Decrypt(await File.ReadAllTextAsync(Path.Join(Folder, "db-login")), "db-login"));
+    }
+
+    [Fact]
+    public void ARenameWithoutReplacing_FailsIfAFileAppearedInTheMeantime_AndRemovesItsTemporaryFile()
+    {
+        Directory.CreateDirectory(Folder);
+        var path = Path.Join(Folder, "api-key");
+
+        Assert.Throws<IOException>(() => SecretPipelineWriter.ReplaceFile(path, stream =>
+        {
+            stream.Write("mine"u8);
+            File.WriteAllText(path, "theirs");
+        }, replace: false));
+
+        Assert.Equal("theirs", File.ReadAllText(path));
+        Assert.Equal(["api-key"], Directory.GetFiles(Folder).Select(Path.GetFileName));
+    }
 
     [Fact]
     public void Constructor_ChecksTheDefaultKeyAndTheNameRule()

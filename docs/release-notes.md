@@ -115,6 +115,17 @@ non-zero unused bits) with `FormatException`, as the native library does.
   compiles, but gets no re-encryption until it implements it. The re-encryption is recorded as
   the `hkdfguard.cache.re_encrypt` activity and operation.
 
+- **Pipeline secret names can no longer make the same file name.** A pipeline file name is the
+  secret name with each `/` and `#` replaced by `__`, so `a/b`, `a#b` and `a__b` all wrote
+  `a__b`, and runs sharing a folder could replace each other's values. `SecretPipelineWriter` now
+  refuses a name that holds `__`, has `_` beside `/` or `#`, has an empty part (a leading or
+  trailing `/`, or `//`), or has `/` or `#` in its key. File names are unchanged for every other
+  name. The one pair left, `a/b` and `a#b`, is refused within one writer, and the new
+  `WriteProtectedSecretFiles(folder, replaceExisting: false)` writes nothing if any of its files is
+  already in the folder, so runs sharing it can't replace each other's. `ISecretPipelineWriter`
+  gains the parameter, defaulting to `true`, as before. See
+  [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets).
+
 - **An escaped item in a template now always reads as literal text.** In a template source,
   `$${name}` reads as `${name}`. A value whose only items were escaped was returned with the `$$`
   still in it, because it wasn't run through the resolver; now it is.

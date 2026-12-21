@@ -95,6 +95,41 @@ writer.WriteJsonSecrets("out/secrets.json");
 Every pipeline run makes a new DEK. The protector never takes one from outside, so no DEK is ever
 shared by two runs.
 
+### Name the secrets
+
+Each name is the store's name for a secret, with `#key` after it to read one key of a JSON
+secret. The file it's written as, and the name the host reads it by, is that name with each `/`
+and `#` replaced by `__`: `prod/orders#db-password` is `prod__orders__db-password`. Each value is
+encrypted bound to that file name.
+
+So that one file name can come from only one secret, the writer refuses a name that:
+
+| Rule | Refused | Why: it would be the same file as |
+|---|---|---|
+| 1. Holds `__` | `prod__orders` | `prod/orders` or `prod#orders` |
+| 2. Has `_` beside `/` or `#` | `prod_/orders`, `prod/_orders`, `prod_#key`, `prod#_key` | each other (`prod___orders`) |
+| 3. Has an empty part: starts or ends with `/`, or holds `//` | `/prod`, `prod/`, `prod//orders`, `prod/#key` | `__prod`, `prod__`, ... |
+| 4. Has `/` or `#` in its key | `prod#orders/key`, `prod#a#b` | `prod/orders#key`, `prod/a#b` |
+
+A `_` anywhere else is fine: `orders_db/api_key#value_1` is `orders_db__api_key__value_1`. The
+writer also refuses a name whose file name `FilePerSecretCache` can't read (`[A-Za-z0-9-_.]`, 1 to
+255 characters, not starting with `.`), and any two names in one list with the same file name,
+ignoring case.
+
+One pair still makes the same file: `a/b` (the secret at the path `a/b`) and `a#b` (the key `b`
+of the secret `a`) are both `a__b`. A single writer refuses the two together. If several runs or
+writers write into one folder, pass `replaceExisting: false`:
+
+```csharp
+writer.WriteProtectedSecretFiles("out/secrets", replaceExisting: false);
+```
+
+Then the writer writes nothing if any of its files is already in the folder, even in another
+case, so one run can't replace another's value. Empty the folder before writing the next release
+into it. The default, `true`, replaces each file in place, which suits a folder only one run
+writes. A tar archive from `WriteProtectedSecretFilesAsync` is unpacked by the remote `tar`, which
+replaces files too: unpack into a folder just emptied, or add GNU tar's `--keep-old-files`.
+
 > **Security:** the DEK leaves the protector only through `WriteDekAsync`, to the `hkdfguard`
 > tool, as in the next steps. Never write it to a secret store, a pipeline variable, an artifact, a
 > cache or a log.
@@ -269,6 +304,9 @@ application's memory.
   then fail to decrypt.
 - **Deliver key files and values together.** A run's values are readable only with that run's key
   file.
+- **Don't let runs share a folder unguarded.** If more than one run or writer writes into one
+  folder, write with `replaceExisting: false`, so a run can't replace another's file (see
+  [Name the secrets](#name-the-secrets)).
 
 ## If something goes wrong
 
