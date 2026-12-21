@@ -75,8 +75,17 @@ function Invoke-HkdfGuardBuild {
     Invoke-Dotnet @("build", $solution, "--configuration", $script:HkdfGuardConfiguration, "--no-restore",
         "-p:Version=$Version", "-nologo")
     if (-not $SkipTests) {
-        Invoke-Dotnet @("test", $solution, "--configuration", $script:HkdfGuardConfiguration, "--no-build", "-nologo")
+        Invoke-HkdfGuardTest -RepoRoot $RepoRoot
     }
+}
+
+# Runs the tests against the existing Release build. Separate from the build
+# so CI can upload the build output first: test code and its dependencies
+# then run only after what will be signed has been captured.
+function Invoke-HkdfGuardTest {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    $solution = Join-Path $RepoRoot "HkdfGuard.sln"
+    Invoke-Dotnet @("test", $solution, "--configuration", $script:HkdfGuardConfiguration, "--no-build", "-nologo")
 }
 
 # Every assembly built from this repository that ships: <Project>.dll in each
@@ -127,8 +136,18 @@ function Invoke-HkdfGuardPack {
 # Get-AuthenticodeSignature) - checking the files that actually ship, not the
 # copies in bin\. Also requires each package to contain its own assembly, so a
 # package that somehow lost it can't pass by having nothing to check.
+#
+# With SignedAssembliesRoot (a folder laid out like the repository, holding
+# src\<Project>\bin\Release\<tfm>\<Project>.dll as the signing step left it),
+# each package's own assembly must also be byte-identical to the one signed
+# there. Then a pack run elsewhere can't swap in a different HkdfGuard-signed
+# build, such as an older release's.
 function Assert-HkdfGuardPackagesSigned {
-    param([Parameter(Mandatory)][string[]]$Packages, [Parameter(Mandatory)] $Config)
+    param(
+        [Parameter(Mandatory)][string[]]$Packages,
+        [Parameter(Mandatory)] $Config,
+        [string]$SignedAssembliesRoot
+    )
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $root = Join-Path ([IO.Path]::GetTempPath()) ("hkdfguard-verify-" + [Guid]::NewGuid().ToString("N"))
     try {
@@ -138,8 +157,23 @@ function Assert-HkdfGuardPackagesSigned {
             $dir = Join-Path $root ([IO.Path]::GetFileName($package))
             [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $package).Path, $dir)
             $inPackage = @(Get-ChildItem $dir -Recurse -File -Include *.dll, *.exe | Select-Object -ExpandProperty FullName)
-            if (-not ($inPackage | Where-Object { [IO.Path]::GetFileName($_) -eq "$id.dll" })) {
+            $own = @($inPackage | Where-Object { [IO.Path]::GetFileName($_) -eq "$id.dll" })
+            if ($own.Count -eq 0) {
                 throw "$package does not contain $id.dll"
+            }
+            if ($SignedAssembliesRoot) {
+                foreach ($assembly in $own) {
+                    $tfm = Split-Path -Leaf (Split-Path -Parent $assembly)
+                    $signed = Join-Path $SignedAssembliesRoot "src\$id\bin\$($script:HkdfGuardConfiguration)\$tfm\$id.dll"
+                    if (-not (Test-Path -LiteralPath $signed)) {
+                        throw "$package has $id.dll for $tfm, but the signing step signed no such assembly ($signed)."
+                    }
+                    $packed = (Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash
+                    $expected = (Get-FileHash -LiteralPath $signed -Algorithm SHA256).Hash
+                    if ($packed -ne $expected) {
+                        throw "$package carries a $id.dll for $tfm (SHA-256 $packed) that is not the one the signing step signed ($expected)."
+                    }
+                }
             }
             $assemblies += $inPackage
         }

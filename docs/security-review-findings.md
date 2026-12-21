@@ -41,7 +41,147 @@ Open findings from a security review of this repository, written so they can be 
 | [L15](#l15-same-key-file-guards-compare-path-strings) | Low | Same-key-file guards compare path strings | Confirmed |
 | [L16](#l16-key-version-and-algorithm-are-not-authenticated) | Low (design) | Key version and algorithm are not authenticated | Confirmed |
 
-Suggested order: M1 (two lines), then M3, then check the settings under M2, then the rest.
+Suggested order: M1 (two lines), then M3, then check the settings under M2, then the rest. The [resolution plan](#resolution-plan) below groups every finding into units of work in that order.
+
+## Resolution plan
+
+Findings are grouped by the code they touch and by what is needed to fix them, such as a Windows host, a format version step or a repository setting. Each group is meant to land as one change, or one change plus a settings checklist. Groups are listed in the order to resolve them.
+
+| # | Group | Findings | Needs | Why this position |
+|---|---|---|---|---|
+| 1 | Release pipeline integrity | M1, M2, L11, L12; notes: action pins, signing tool override | Repository and environment settings; one `release.yml` change | A bad release cannot be undone: a nuget.org version can be unlisted but never replaced. M1 is in code written on this branch. Must land before the next `v*` tag. |
+| 2 | Remote cache key retirement | M3 | Code and a test | The only finding that breaks production with the default settings and no attacker. |
+| 3 | Format and semantics decisions | L7, L16, L8 | A decision first, then a version step | Each fix changes stored data or how values are read, so it gets harder once more data exists. Decide all three together so the format changes at most once. |
+| 4 | Vault transport | L2, L5, L6 and its related items | Code; a test server with an untrusted certificate for L5 | L2 is the most direct attack path among the low findings: one writable CA directory exposes the Vault token. |
+| 5 | Certificate and key storage | L3, L4; note: unbounded `stackalloc` | A Windows host (and a macOS one) to reproduce | Both have the same cause and the same fix, and both must be reproduced before changing anything. |
+| 6 | Test-host provisioning | M4, L10, L9; notes: Linux and Windows test hosts | A Windows host; script changes only | Affects test hosts only, nothing shipped. M4 and L10 are in the same lines of one script. |
+| 7 | Trusted files and native loading | L1, L15; notes: macOS revocation, macOS ACLs, Linux environment check | Code; a self-contained publish for L1 | Defence in depth. L15 reuses the handle `TrustedFile` already opens. |
+| 8 | What ships | L13, L14 | Build configuration | Changes what goes into the image and packages, with no runtime behaviour change. |
+| 9 | Fix when nearby | Remaining minor notes | Nothing special | No scenario with real impact. |
+
+### Group 1. Release pipeline integrity
+
+**Findings:** [M1](#m1-release-tag-check-binds-neither-the-tag-name-nor-the-commit), [M2](#m2-every-release-gate-lives-in-a-file-the-tag-pusher-controls), [L11](#l11-third-party-code-runs-before-and-during-signing), [L12](#l12-documented-provenance-check-is-too-loose), and from the minor notes the action pins and the `HKDFGUARD_SIGNTOOL` override.
+
+**Why together.** All of them touch `release.yml`, `HkdfGuardPackaging.ps1` or the README's release sections. M2 is what makes the workflow's own checks mean anything, so the settings work and the workflow edits should be reviewed as one change.
+
+**Order inside the group.**
+
+1. **M1.** Add the two checks after `verify-tag`. Before merging, test the reproduction in a scratch clone: a ref pointing at another release's tag object must fail. The same step was copied from `hkdfguard-native-mac`'s release workflow, so the same gap is probably there. Check it, and fix it in that repository too.
+2. **M2 settings.** Steps 1 and 2: tag ruleset and required reviewers on both environments. These are checked by hand in GitHub, so record who checked and when.
+3. **M2 documentation.** Steps 3 and 4: make the settings required in the README, and reword "any of these fails the workflow".
+4. **L11.** Upload the build output before the tests run, and run `dotnet pack` before `azure/login`.
+5. **L12.** Document `--signer-workflow` and `--source-ref`.
+6. **Action pins.** Check each SHA with `git ls-remote` and correct the version comments.
+7. **`HKDFGUARD_SIGNTOOL`.** Validate the override or remove it from the release path.
+8. **M2 step 5.** A separate signing profile for the managed packages is a larger change, decided with whoever owns the Azure Artifact Signing account. Track it separately and don't let it block the rest. *Decided: kept as one profile; see the status below.*
+
+**Done when:** the M1 test fails as expected, the M2 settings are recorded as checked, and a dry-run release on a test tag passes with the reordered jobs.
+
+**Status (2026-12-20, uncommitted):**
+
+| Item | State |
+|---|---|
+| M1 | Fixed in `release.yml` and in `hkdfguard-native-mac`'s `release.yml`. Tested in a scratch repository: a re-pointed ref is refused for its name, and an old tag for its commit. The mac repository's existing tags (`v0.9.0`, `v0.9.1`, `v0.9.2`, `v0.9.4`) all pass the name check. |
+| M2 steps 3 and 4 | Done: README setup steps 4, 7 and 8 and the workflow header make reviewers required. The "any of these fails" wording is reworded. Adds a note that a sole maintainer can approve their own runs. |
+| M2 steps 1 and 2 | Done: the maintainer confirmed that the `v*` tag ruleset and required reviewers on both environments are set up in GitHub. |
+| M2 step 5 | **Accepted risk, not changing.** One Artifact Signing profile signs both the native Windows library and these assemblies, to limit Azure spend. Consequence: this repository's release controls (the tag ruleset and environment reviewers) are also part of what protects the native Windows loader's signature check, so they must stay as strict as the native repository's. |
+| L11 | Fixed differently from the suggestion, because pack must follow signing to carry the signed assemblies. `build.yml` uploads before testing. The old sign job is split into **sign** (Azure, no `dotnet`), **pack** (`dotnet`, no environment, id-token or secrets) and **verify** (no `dotnet`; checks signatures and byte-identity with what **sign** signed, then attests). |
+| L12 | Fixed: README documents `--signer-workflow` and `--source-ref`. |
+| Action pins | No change needed: all seven SHAs match their tags upstream (`git ls-remote`). |
+| `HKDFGUARD_SIGNTOOL` | Fixed: signtool, chosen or found, must be validly signed by Microsoft, like the plugin. |
+| Dry-run release | **Open, maintainer to run.** The workflow YAML parses; the PowerShell was not run (no Windows host). |
+
+### Group 2. Remote cache key retirement
+
+**Findings:** [M3](#m3-remote-secret-caches-fail-permanently-after-key-retirement).
+
+**Why alone.** It is a correctness bug in `HkdfGuard.Cache` and `HkdfGuard.Abstractions`, with its own test. It shares no code with the other groups.
+
+**Notes.**
+
+- Cover all three scopes in the test: `RemoteSecretCache`, `ResolvingProtectedCacheCollection`, and a `ProtectedCacheCollection` where a stale entry sits ahead of other sources.
+- The refetch must go through the existing single-flight path, so many concurrent readers of a retired entry cause one fetch.
+- Release note it as a fix, because deployments that restart daily may never have seen it.
+
+### Group 3. Format and semantics decisions
+
+**Findings:** [L7](#l7-pipeline-file-names-collide), [L16](#l16-key-version-and-algorithm-are-not-authenticated), [L8](#l8-a-secret-containing--is-treated-as-a-template).
+
+**Why together.** None is a quick patch. Each needs a decision before code:
+
+- **L7.** Injective file names, or the original name bound in the AAD. Either way the pipeline's on-disk format changes.
+- **L16.** Document that a registered version is trusted for every purpose, or authenticate the version (and possibly the algorithm) in the AAD, which changes the value format.
+- **L8.** Explicit template marking, or an escape. Either way it changes how existing configuration is read.
+
+If L7 and L16 both lead to a format change, make one version step for both, with readers that accept the old format for a stated period. Decide L16 first: if the version goes into the AAD, the L7 AAD change should be designed alongside it. L8 does not change stored data, but it does change behaviour that users rely on, so it needs the same release-notes treatment.
+
+**Done when:** each decision is written into [docs/specs/](specs/) or the README, and any format change has tests for reading both the old and the new format.
+
+### Group 4. Vault transport
+
+**Findings:** [L2](#l2-vault-tls-files-bypass-trustedfile), [L5](#l5-tls-options-may-silently-not-apply-to-a-started-handler), [L6](#l6-vault_addr-echoed-whole-in-an-exception) and its three related items.
+
+**Why together.** All of these are in `HkdfGuard.Integration.HashiCorpVault`: `VaultTlsOptions` and `VaultClientOptions`, plus the client's error and loopback handling.
+
+**Order inside the group.**
+
+1. **L5.** Reproduce it first. If it reproduces, the fix may be to accept only handlers the library builds, which changes the public API that L2's fix also uses.
+2. **L2.** Read the CA files, the CA directory, trust stores and the key PEM through `TrustedFile`.
+3. **L6 and related items.** Leave `VAULT_ADDR` out of the message. Leave the error body out of `Exception.Message`, strip the query string from `RequestUri`, and decide loopback by resolved address.
+
+L3 also touches `VaultTlsOptions`, but it belongs with L4 in group 5 because it has the same cause and needs the same Windows reproduction.
+
+### Group 5. Certificate and key storage
+
+**Findings:** [L3](#l3-vault-client-private-key-persists-in-the-os-key-store), [L4](#l4-certificate-loader-leaves-key-containers-behind), and from the minor notes the unbounded `stackalloc` in `Thumbprints.cs`, which is in the same project as L4.
+
+**Why together.** L3 and L4 are the same defect: a PKCS#12 import with default storage flags that is never disposed. They share one reproduction (`%APPDATA%\Microsoft\Crypto` before and after on Windows; the login keychain on macOS) and one fix (`EphemeralKeySet` where the TLS stack accepts it, and lifetime tied to the owner).
+
+**Notes.**
+
+- Both are Plausible: reproduce before fixing. On macOS, `EphemeralKeySet` is not supported for every use, so check the TLS path with the flag before adopting it.
+- L4's pinned, zeroed export buffer is independent of the flags and can go in either way.
+- Cap the thumbprint length before `stackalloc`; a thumbprint has a fixed maximum length.
+
+### Group 6. Test-host provisioning
+
+**Findings:** [M4](#m4-windows-test-provisioning-script-re-acls-through-a-path-the-test-account-controls), [L10](#l10-existing-windows-key-root-is-trusted-as-found), [L9](#l9-root-imports-python-from-the-working-directory), and the Linux and Windows test-host minor notes.
+
+**Why together.** All of these are in `scripts/provision-*-test-key.*`. Nothing here ships in a package. M4 and L10 are both in [provision-windows-test-key.ps1](../scripts/provision-windows-test-key.ps1), and one change should establish trust in the key root (L10) before handling folders beneath it (M4).
+
+**Order inside the group.**
+
+1. **L9.** Change to `python3 -I`. This is one flag and is reproduced, so it can land at any time, even ahead of the group.
+2. **L10, then M4.** Check the owner and ACL of the key root, then refuse reparse points on every component below it, pass `/L` to `icacls`, and delete without following links. Run on a Windows host with a junction planted, and confirm the script refuses.
+3. **Minor notes.** Remove the Deployers membership on `-Remove`. Document the host-wide `security_model = "developer"` setting, and add package verification for RPM hosts or state its absence.
+
+### Group 7. Trusted files and native loading
+
+**Findings:** [L1](#l1-trusted-file-check-can-be-answered-by-a-planted-libc), [L15](#l15-same-key-file-guards-compare-path-strings), and the macOS revocation, macOS ACL and Linux environment-check minor notes.
+
+**Why together.** All of these concern how the library decides that a file or library is the one it means. They need the same reviewer and the same platform knowledge.
+
+**Notes.**
+
+- **L1.** Prefer sharing the Interop project's `NativeLibraryResolver` over writing a second one, so the two cannot drift.
+- **L15.** Key both guards on device and inode (or file ID on Windows) from the handle `TrustedFile` already opens, rather than on a resolved path, which can change between check and use.
+- **Minor notes.** The macOS revocation and ACL items are decisions rather than bugs: either document the limits or enforce them. The environment-check note needs only strict decoding.
+
+### Group 8. What ships
+
+**Findings:** [L13](#l13-docker-image-bakes-in-the-working-tree), [L14](#l14-test-only-access-in-shipped-assemblies).
+
+**Why together.** Both are about what ends up in a shipped artifact, and both are fixed in build configuration, not in code.
+
+**Notes.**
+
+- **L13.** Extend `.dockerignore` and pin the base image by digest. Check that no existing image already contains `.git` or `*.runsettings`; if one does, rotate any test credentials it held.
+- **L14.** Making `InternalsVisibleTo` conditional on configuration means the tests must build in a non-release configuration. Confirm CI still tests the code it ships. Strong naming is the larger alternative.
+
+### Group 9. Fix when nearby
+
+The remaining minor notes (native decrypt failure, partial plaintext, Google payload, budget order, format marker, JSON property match, response name) have no scenario with real impact. Fix each when its code is next changed. Pick up the response-name check if group 2's refetch work touches the AWS or Azure caches.
 
 ---
 
@@ -87,7 +227,7 @@ Suggested order: M1 (two lines), then M3, then check the settings under M2, then
 2. Add required reviewers to both the `release` and `nuget` environments, and restrict both to `v*` tags.
 3. Update the README setup steps to make both of those required.
 4. Reword [README.md:1311](../README.md#L1311) ("any of these fails the workflow"): that holds only for an unmodified workflow.
-5. Consider a separate signing profile for the managed packages, so this repository's release controls stop bounding the native loader's signature check.
+5. Consider a separate signing profile for the managed packages, so this repository's release controls stop bounding the native loader's signature check. *Decided: not adopted, to limit Azure spend; see [group 1's status](#group-1-release-pipeline-integrity).*
 
 ### M3. Remote secret caches fail permanently after key retirement
 

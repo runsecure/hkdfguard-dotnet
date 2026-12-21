@@ -3,8 +3,10 @@
 # built and tested - there is one definition of "the build", not two.
 #
 # Restores the locked dependency graph, builds Release with the given version
-# stamped in, runs the tests, and uploads every src project's bin\ and obj\
-# UNSIGNED as "unsigned-build". The next job packs from that output with
+# stamped in, uploads every src project's bin\ and obj\ UNSIGNED as
+# "unsigned-build", and only then runs the tests. Uploading first means test
+# code and its dependencies, which run in this same workspace, cannot change
+# what gets signed: the artifact is captured before any of them run. The next job packs from that output with
 # `dotnet pack --no-build`, so it must run on the same runner image (the
 # restore paths in obj\ are absolute). Holds no signing access at all;
 # signing happens only in release.yml's sign job.
@@ -45,17 +47,18 @@ jobs:
 
       # Directory.Build.props turns on locked-mode restore and deterministic
       # CI builds whenever GITHUB_ACTIONS is set.
-      - name: Restore, build and test (Release, unsigned)
+      - name: Restore and build (Release, unsigned)
         shell: powershell
         env:
           VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           . .\scripts\HkdfGuardPackaging.ps1
-          Invoke-HkdfGuardBuild -RepoRoot (Get-Location).Path -Version $env:VERSION
+          Invoke-HkdfGuardBuild -RepoRoot (Get-Location).Path -Version $env:VERSION -SkipTests
 
       # Unsigned here on purpose: signing happens once, in release.yml's sign
-      # job, so build jobs never hold signing access.
+      # job, so build jobs never hold signing access. Before the tests, so
+      # nothing the tests run can alter it.
       - name: Upload the unsigned build output
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -65,3 +68,12 @@ jobs:
             src/*/obj/
           if-no-files-found: error
           retention-days: 3
+
+      # A failure here still fails the job, so release.yml signs nothing: the
+      # sign job needs this job to succeed.
+      - name: Test
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\HkdfGuardPackaging.ps1
+          Invoke-HkdfGuardTest -RepoRoot (Get-Location).Path

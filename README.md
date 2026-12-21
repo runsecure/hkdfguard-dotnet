@@ -1307,9 +1307,14 @@ git push origin v0.9.4
 
 The tagged commit must be on `main`, and the tag must be annotated and **signed** by a key in
 `.github/release-signers` on `main` (git's `allowed_signers` format; the same release key as
-`hkdfguard-native-mac`). The workflow reads that file from `main`, not from the tagged commit, and
-refuses a tag that is unsigned, lightweight, or signed by any other key. Any of these fails the
-workflow before anything is built or signed. To sign with an SSH key, once:
+`hkdfguard-native-mac`). The signed tag object must also carry the tag's own name and point at the
+commit being built, so a new tag name can't reuse an old release's signed tag. The workflow reads
+`release-signers` from `main`, not from the tagged commit, and refuses a tag that is unsigned,
+lightweight, signed by any other key, or made for another name or commit. An unmodified workflow
+fails on any of these before anything is built or signed. These checks run from the tagged
+commit's own `release.yml`, though, so they stop mistakes, not a tag pusher who edits them out:
+the tag ruleset and the environments' required reviewers in [One-time setup](#one-time-setup) do
+that. To sign with an SSH key, once:
 
 ```bash
 git config gpg.format ssh
@@ -1324,16 +1329,20 @@ prepared, updating it alongside the tag. The **Release** workflow
 (`.github/workflows/release.yml`) then:
 
 1. **build** (the shared `build.yml`, the same one CI runs): restores the locked dependency
-   graph, builds Release, runs the tests, and uploads the unsigned output. It holds no signing
-   access.
-2. **sign** (Windows x64, in the `release` environment): signs each project's assembly, packs with
-   `--no-build` so the packages carry the signed assemblies, opens every package to verify each
-   assembly in it is validly signed by the publisher above (subject, Artifact Signing profile and
-   root) and timestamped, and attests build provenance of the packages
-   and assemblies. Any failure fails the release; there is no unsigned fallback.
-3. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
+   graph, builds Release, uploads the unsigned output, and only then runs the tests, so test code
+   can't change what gets signed. It holds no signing access.
+2. **sign** (Windows x64, in the `release` environment): signs each project's assembly. It runs no
+   `dotnet` and no package or test code while signed in to Azure.
+3. **pack**: packs with `--no-build`, so the packages carry the signed assemblies. Package build
+   logic runs here, so this job has no environment, no OIDC token and no secrets.
+4. **verify**: opens every package and checks that each assembly in it is validly signed by the
+   publisher above (subject, Artifact Signing profile and root) and timestamped, and that each
+   package's own assembly is byte-identical to what **sign** signed. Then it attests build
+   provenance of the packages and assemblies. It runs no `dotnet`. Any failure fails the release;
+   there is no unsigned fallback.
+5. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
    `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
-4. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
+6. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
    `.nupkg` and `.snupkg` files to nuget.org. It signs in with
    [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
    (OIDC), so no API key is stored. A version pushed to nuget.org can be unlisted but never
@@ -1356,7 +1365,8 @@ These are Azure and GitHub settings, not code:
 3. **Repository secrets:** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. There is no
    client secret; sign-in is OIDC only.
 4. **Environment.** Create a `release` environment (Settings > Environments) restricted to tags
-   matching `v*`, so only a release can reach the signing account.
+   matching `v*`, so only a release can reach the signing account. Add **required reviewers**.
+   This is required, not optional: see step 8.
 
 The signing account, profile and endpoint are in `build/signing/metadata.json`, which holds no
 secrets.
@@ -1369,16 +1379,25 @@ Pushing to nuget.org needs three more:
    create them.
 6. **Repository secret** `NUGET_USER`: the nuget.org profile name (not the email address) of the
    account that owns the policy.
-7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`. Add required
-   reviewers to it if each push to nuget.org should be approved by hand.
+7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`, with
+   **required reviewers** who approve each push to nuget.org by hand. This is required, not
+   optional: see step 8.
 
 And one that decides who can release at all:
 
 8. **Tag ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `v*` tags that restricts
    creating, updating and deleting them to the people who cut releases. A pushed tag runs the
-   tagged commit's own copy of `release.yml`, so the workflow's check that the commit is on `main`
-   catches a mistake but not someone who edits it out. The ruleset, and required reviewers on the
-   `release` and `nuget` environments, are what hold against that.
+   tagged commit's own copy of `release.yml`, so every check in it (on `main`, signed tag,
+   signatures) catches a mistake but not someone who edits it out. The Azure federated credential
+   and the nuget.org policy trust the environment and workflow file *names*, not the file's
+   contents. The ruleset, and required reviewers on the `release` and `nuget` environments, are
+   the only things that hold against that. Without all three, anyone who can push a tag can sign
+   and publish. The same signing profile also signs the native `HkdfGuard.dll`, so that would
+   also let them produce a native library the Windows loader accepts.
+
+   A sole maintainer can be the required reviewer on both environments and approve their own
+   runs: leave **Prevent self-review** off. Environment reviewers gate only the jobs that use
+   the environment, and have no effect on merging pull requests.
 
 ### Signing on a developer machine
 
@@ -1409,11 +1428,18 @@ Get-AuthenticodeSignature pkg\lib\net10.0\HkdfGuard.DataEncryptionKey.dll |
 
 `Status` must be `Valid`, the signer `CN=Torin Blair, ...`, and `TimeStamperCertificate` set.
 
-Check the package came from this repository's release workflow:
+Check the package came from this repository's release workflow, run for that version's tag:
 
 ```bash
-gh attestation verify HkdfGuard.DataEncryptionKey.1.0.0.nupkg --repo runsecure/hkdfguard-dotnet
+gh attestation verify HkdfGuard.DataEncryptionKey.1.0.0.nupkg \
+    --repo runsecure/hkdfguard-dotnet \
+    --signer-workflow runsecure/hkdfguard-dotnet/.github/workflows/release.yml \
+    --source-ref refs/tags/v1.0.0
 ```
+
+`--repo` alone would accept an attestation made by any workflow in the repository, run from any
+branch. `--signer-workflow` and `--source-ref` pin it to the release
+workflow run for that tag.
 
 Attestations need a public repository, or GitHub Enterprise Cloud for a private one.
 
