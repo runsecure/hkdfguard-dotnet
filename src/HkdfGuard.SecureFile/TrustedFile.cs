@@ -75,6 +75,70 @@ public static class TrustedFile
     }
 
     /// <summary>
+    /// Reads the file as <see cref="ReadAsync(string, KeyFileTrust, int, CancellationToken)"/>
+    /// does, synchronously: for a caller that can't await, such as a constructor.
+    /// </summary>
+    /// <param name="path">The file's path, absolute or relative to the working directory.</param>
+    /// <param name="trust">Who besides administrators is trusted; <see cref="KeyFileTrust.AdministratorsOnly"/> for no one.</param>
+    /// <param name="maxBytes">The longest file accepted.</param>
+    /// <returns>The file's contents, which may be empty.</returns>
+    /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
+    /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
+    /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
+    public static byte[] Read(string path, KeyFileTrust trust, int maxBytes)
+    {
+        ValidateArguments(path, trust, maxBytes);
+        using var stream = OpenTrusted(path, trust);
+        var buffer = new byte[maxBytes + 1];
+        try
+        {
+            return buffer[..ReadBounded(stream, buffer, path)];
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Reads the file as <see cref="ReadAsync{T}(string, KeyFileTrust, int, Func{ReadOnlySpan{byte}, T}, CancellationToken)"/>
+    /// does, synchronously: into pinned memory, zeroed once <paramref name="parse"/> returns or throws.
+    /// </summary>
+    /// <param name="path">The file's path, absolute or relative to the working directory.</param>
+    /// <param name="trust">Who besides administrators is trusted; <see cref="KeyFileTrust.AdministratorsOnly"/> for no one.</param>
+    /// <param name="maxBytes">The longest file accepted.</param>
+    /// <param name="parse">Turns the contents, which may be empty, into the result.</param>
+    /// <returns>What <paramref name="parse"/> returned.</returns>
+    /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
+    /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="parse"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
+    /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
+    public static T Read<T>(string path, KeyFileTrust trust, int maxBytes, Func<ReadOnlySpan<byte>, T> parse)
+    {
+        ValidateArguments(path, trust, maxBytes);
+        ArgumentNullException.ThrowIfNull(parse);
+        using var stream = OpenTrusted(path, trust);
+        // Pinned, so the GC never leaves a copy of what may be a private key behind.
+        var buffer = ArrayUtility.AllocatePinned<byte>(maxBytes + 1);
+        try
+        {
+            return parse(buffer.AsSpan(0, ReadBounded(stream, buffer, path)));
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(buffer);
+        }
+    }
+
+    /// <summary>
     /// Opens <paramref name="path"/> for reading once the platform's checks have passed, refusing
     /// it if another process has it open for writing; while it's open, no one can open it for writing.
     /// </summary>
@@ -151,6 +215,19 @@ public static class TrustedFile
         int read;
         while (total < buffer.Length
                && (read = await stream.ReadAsync(buffer[total..], cancellationToken).ConfigureAwait(false)) > 0)
+            total += read;
+
+        if (total == buffer.Length)
+            throw new InvalidDataException($"'{path}' is larger than {buffer.Length - 1} bytes, the most it may be.");
+        return total;
+    }
+
+    // ReadBoundedAsync, synchronously.
+    private static int ReadBounded(Stream stream, Span<byte> buffer, string path)
+    {
+        var total = 0;
+        int read;
+        while (total < buffer.Length && (read = stream.Read(buffer[total..])) > 0)
             total += read;
 
         if (total == buffer.Length)

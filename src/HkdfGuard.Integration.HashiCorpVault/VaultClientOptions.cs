@@ -184,7 +184,9 @@ public sealed class VaultClientOptions
         }
         catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
         {
-            throw new FormatException($"Configuration error: could not convert the {name} environment variable's value '{value}': {e.Message}", e);
+            // The value isn't quoted: VAULT_ADDR, for one, can hold credentials, and this message is
+            // logged. The parser's own message says what is wrong with it.
+            throw new FormatException($"Configuration error: could not convert the {name} environment variable's value: {e.Message}", e);
         }
     }
 

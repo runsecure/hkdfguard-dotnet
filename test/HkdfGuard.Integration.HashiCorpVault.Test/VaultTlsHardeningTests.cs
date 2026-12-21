@@ -168,6 +168,98 @@ public class VaultTlsHardeningTests
         Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions { HttpMessageHandler = opaque }));
     }
 
+    [Fact]
+    public async Task EveryTlsFile_IsReadThroughTrustedFile_RefusedUnlessItsWriterIsTrusted()
+    {
+        // The test's own files, which only an administrator - or a FileTrust naming their owner -
+        // is trusted to have written.
+        using var folder = new HkdfGuard.SecureFile.Test.TestHelpers.TrustedTempDirectory();
+        using var ca = CreateCa();
+        using var leaf = CreateLeaf(ca, "client", ClientAuth, out var key);
+        var caFile = folder.Write("ca.pem", ca.ExportCertificatePem());
+        var caDirectory = Path.Combine(folder.Path, "cas");
+        Directory.CreateDirectory(caDirectory);
+        File.WriteAllText(Path.Combine(caDirectory, "ca.pem"), ca.ExportCertificatePem());
+        var certificateFile = folder.Write("cert.pem", leaf.ExportCertificatePem());
+        var keyFile = folder.Write("key.pem", key.ExportPkcs8PrivateKeyPem());
+        var protector = (await TestRing.CreateAsync()).CreateProtector(VaultTlsOptions.PasswordPurpose);
+        var password = VaultTlsOptions.ProtectPassword(protector, "store-secret");
+        using (var withKey = leaf.CopyWithPrivateKey(key))
+            folder.Write("client.p12", withKey.Export(X509ContentType.Pkcs12, "store-secret")!);
+        folder.Write("trust.p12", new X509Certificate2Collection(X509CertificateLoader.LoadCertificate(ca.RawData)).Export(X509ContentType.Pkcs12, "store-secret")!);
+
+        Func<VaultTlsOptions>[] everyFile =
+        [
+            () => new VaultTlsOptions { ServerCertificateFile = caFile },
+            () => new VaultTlsOptions { ServerCertificateDirectory = caDirectory },
+            () => new VaultTlsOptions { ClientCertificateFile = certificateFile, ClientCertificateKeyPem = Encoding.UTF8.GetBytes(key.ExportPkcs8PrivateKeyPem()) },
+            () => new VaultTlsOptions { ClientCertificatePem = Encoding.UTF8.GetBytes(leaf.ExportCertificatePem()), ClientCertificateKeyFile = keyFile },
+            () => new VaultTlsOptions { TrustStoreFile = Path.Combine(folder.Path, "trust.p12"), TrustStorePassword = password, PasswordProtector = protector },
+            () => new VaultTlsOptions { ClientKeyStoreFile = Path.Combine(folder.Path, "client.p12"), ClientKeyStorePassword = password, PasswordProtector = protector },
+        ];
+        foreach (var tls in everyFile)
+        {
+            var refused = Assert.Throws<ArgumentException>(() => tls().ApplyTo(new SocketsHttpHandler(), supplied: false));
+            Assert.IsType<UnauthorizedAccessException>(refused.InnerException);
+
+            var trusted = tls();
+            trusted.FileTrust = folder.Trust;
+            trusted.ApplyTo(new SocketsHttpHandler(), supplied: false);
+        }
+    }
+
+    [Fact]
+    public async Task TlsOptions_AppliedBeforeTheFirstRequest_TrustTheirCa()
+    {
+        using var ca = CreateCa();
+        using var server = TlsServer.Start(ca, "localhost");
+        var handler = new SocketsHttpHandler();
+        new VaultTlsOptions { ServerCertificatePem = Encoding.UTF8.GetBytes(ca.ExportCertificatePem()) }.ApplyTo(handler, supplied: true);
+        using var http = new HttpClient(handler, disposeHandler: true);
+
+        using var response = await http.GetAsync($"https://localhost:{server.Port}/");
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task TlsOptions_ForAHandlerThatHasAlreadySentARequest_AreRefused_NotSilentlyIgnored()
+    {
+        // The runtime copies a handler's TLS settings at its first request, so these, set
+        // afterwards, would never be used: the connection below would be checked against the
+        // operating system's trust instead of the CA given.
+        using var ca = CreateCa();
+        using var server = TlsServer.Start(ca, "localhost");
+        var handler = new SocketsHttpHandler();
+        using var http = new HttpClient(handler, disposeHandler: true);
+        // Any request starts the handler, even one that can't connect.
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => http.GetAsync($"http://127.0.0.1:{TlsServer.ClosedPort()}/"));
+        var tls = new VaultTlsOptions { ServerCertificatePem = Encoding.UTF8.GetBytes(ca.ExportCertificatePem()) };
+
+        var refused = Assert.Throws<ArgumentException>(() => tls.ApplyTo(handler, supplied: true));
+        Assert.Contains("already sent a request", refused.Message);
+        Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
+
+        var protector = await ProtectorAsync();
+        Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions
+        {
+            Address = new Uri($"https://localhost:{server.Port}"), HttpMessageHandler = handler, Tls = tls,
+        }));
+        Assert.Throws<ArgumentException>(() => VaultHttp.CreateHttpClient(null, handler, tls));
+        Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions
+        {
+            Address = new Uri("unix:///run/vault.sock"), HttpMessageHandler = handler,
+        }));
+    }
+
+    [Fact]
+    public void TlsOptions_ForADisposedHandler_AreRefused()
+    {
+        var handler = new SocketsHttpHandler();
+        handler.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => new VaultTlsOptions { ServerName = "vault.test" }.ApplyTo(handler, supplied: true));
+    }
+
     private static X509Certificate2 CreateCa()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -219,5 +311,92 @@ public class VaultTlsHardeningTests
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
             => Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    // One HTTPS server on loopback answering every request with an empty 200, its certificate issued
+    // by ca for dnsName.
+    private sealed class TlsServer : IDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener;
+        private readonly X509Certificate2 _certificate;
+        private readonly CancellationTokenSource _stop = new();
+
+        private TlsServer(X509Certificate2 certificate)
+        {
+            _certificate = certificate;
+            _listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            _listener.Start();
+            _ = Task.Run(ServeAsync);
+        }
+
+        public int Port => ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+
+        public static TlsServer Start(X509Certificate2 ca, string dnsName)
+        {
+            using var leaf = CreateLeaf(ca, dnsName, ServerAuth, out var key);
+            using (key)
+            using (var withKey = leaf.CopyWithPrivateKey(key))
+                // Through PKCS#12, as SslStream needs a key it can use as a server on every platform.
+                return new TlsServer(X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx), null));
+        }
+
+        public static int ClosedPort()
+        {
+            var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+
+        private async Task ServeAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                System.Net.Sockets.TcpClient connection;
+                try
+                {
+                    connection = await _listener.AcceptTcpClientAsync(_stop.Token);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    using (connection)
+                    {
+                        try
+                        {
+                            await using var tls = new SslStream(connection.GetStream());
+                            await tls.AuthenticateAsServerAsync(_certificate);
+                            var buffer = new byte[4096];
+                            var read = 0;
+                            while (!Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal))
+                            {
+                                var n = await tls.ReadAsync(buffer.AsMemory(read));
+                                if (n == 0)
+                                    return;
+                                read += n;
+                            }
+                            await tls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+                        }
+                        catch (Exception)
+                        {
+                            // The client refused the certificate, or went away.
+                        }
+                    }
+                });
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            _certificate.Dispose();
+            _stop.Dispose();
+        }
     }
 }

@@ -70,7 +70,7 @@ public static class VaultHttp
         ArgumentNullException.ThrowIfNull(address);
         if (!address.IsAbsoluteUri)
             throw new ArgumentException($"Vault's address {Redacted(address)} isn't absolute, e.g. https://vault.example.com:8200.", nameof(address));
-        if (address.Scheme != Uri.UriSchemeHttps && !(address.Scheme == Uri.UriSchemeHttp && address.IsLoopback))
+        if (address.Scheme != Uri.UriSchemeHttps && !(address.Scheme == Uri.UriSchemeHttp && IsLoopback(address)))
             throw new ArgumentException(
                 $"Vault's address {Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), since every request carries a token.",
                 nameof(address));
@@ -86,11 +86,47 @@ public static class VaultHttp
     // scheme, whose path can be anything: "admin:password@host" reads as the scheme "admin".
     internal static string Redacted(Uri address)
     {
+        // (See WithoutQuery for the URIs exceptions keep.)
         if (!address.IsAbsoluteUri)
             return "(not shown: it can't be read as scheme://host)";
         if (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp && address.Scheme != "unix")
             return $"(not shown beyond its scheme, '{address.Scheme}')";
         return $"'{address.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)}'";
+    }
+
+    /// <summary>uri without its user info, query or fragment, any of which can hold a secret: for the URIs exceptions keep.</summary>
+    internal static Uri WithoutQuery(Uri uri)
+        => uri.IsAbsoluteUri && (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            ? new Uri(uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped))
+            : uri;
+
+    /// <summary>
+    /// Whether address is on this machine, so plain http may carry a token to it: a loopback IP
+    /// address (127.0.0.0/8, ::1), or a name Uri counts as loopback ("localhost"; Uri reads
+    /// "loopback" as it) that resolves only to loopback addresses. Uri.IsLoopback goes by the name
+    /// alone, and a resolver - a hosts file entry, or DNS where the name isn't in it - could send it
+    /// anywhere. Only those names, so that LoopbackDirectProxy, which goes by Uri.IsLoopback, keeps
+    /// every such request off a proxy.
+    /// </summary>
+    /// <param name="address">The address to check.</param>
+    /// <param name="resolve">Resolves a host name; Dns.GetHostAddresses, but for tests.</param>
+    internal static bool IsLoopback(Uri address, Func<string, IPAddress[]>? resolve = null)
+    {
+        if (!address.IsAbsoluteUri || !address.IsLoopback)
+            return false;
+        var host = address.IdnHost.Trim('[', ']');
+        if (IPAddress.TryParse(host, out var literal))
+            return IPAddress.IsLoopback(literal);
+
+        try
+        {
+            var resolved = (resolve ?? Dns.GetHostAddresses)(host);
+            return resolved.Length > 0 && resolved.All(IPAddress.IsLoopback);
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

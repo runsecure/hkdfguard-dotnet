@@ -17,19 +17,22 @@ public sealed class VaultResponseException : HttpRequestException
         Errors = errors;
         RawResponseBytes = rawResponseBytes;
         RequestMethod = requestMethod;
-        RequestUri = requestUri;
+        RequestUri = VaultHttp.WithoutQuery(requestUri);
     }
 
     /// <summary>The errors Vault listed in its response; empty if it listed none.</summary>
     public IReadOnlyList<string> Errors { get; }
 
-    /// <summary>The response body, when it held no errors to list.</summary>
+    /// <summary>
+    /// The response body, when it held no errors to list. Never quoted in the message, which gets
+    /// logged: a body that isn't Vault's (a proxy's page, say) may echo the request.
+    /// </summary>
     public byte[]? RawResponseBytes { get; }
 
     /// <summary>The method of the request Vault refused.</summary>
     public HttpMethod RequestMethod { get; }
 
-    /// <summary>The URI of the request Vault refused.</summary>
+    /// <summary>The URI of the request Vault refused, without its query or fragment, which can hold secrets.</summary>
     public Uri RequestUri { get; }
 
     // The errors body lists, as {"errors":[...]} or {"error":"..."}; failing those, the body itself.
@@ -42,19 +45,11 @@ public sealed class VaultResponseException : HttpRequestException
             return new VaultResponseException($"{(int)status} {reason}: {string.Join(", ", errors)}", status, errors, null, method, uri);
 
         var raw = body.IsEmpty ? null : body.ToArray();
-        var message = raw is null ? $"{(int)status} {reason}" : $"{(int)status} {reason}: {Quote(raw)}";
+        var message = raw is null
+            ? $"{(int)status} {reason}"
+            : $"{(int)status} {reason}: the response isn't Vault's error list ({raw.Length} bytes, in RawResponseBytes)";
         return new VaultResponseException(message, status, [], raw, method, uri);
     }
-
-    /// <summary>The most bytes of a body that isn't Vault's error list quoted in the message; RawResponseBytes holds it whole.</summary>
-    internal const int MaxQuotedBodyBytes = 1024;
-
-    // A body that isn't Vault's - a proxy's HTML page, say - can be large, and the message is what
-    // gets logged: quote its start only.
-    private static string Quote(byte[] raw)
-        => raw.Length <= MaxQuotedBodyBytes
-            ? Encoding.UTF8.GetString(raw)
-            : $"{Encoding.UTF8.GetString(raw, 0, MaxQuotedBodyBytes)}... ({raw.Length} bytes in all)";
 
     private static List<string>? ReadErrors(ReadOnlySpan<byte> body)
     {
@@ -139,20 +134,20 @@ public sealed class VaultRedirectException : HttpRequestException
         : base($"{(int)statusCode}: redirect error: {reason}", null, statusCode)
     {
         Reason = reason;
-        RedirectLocation = redirectLocation;
+        RedirectLocation = redirectLocation is null ? null : VaultHttp.WithoutQuery(redirectLocation);
         RequestMethod = requestMethod;
-        RequestUri = requestUri;
+        RequestUri = VaultHttp.WithoutQuery(requestUri);
     }
 
     /// <summary>Why the redirect wasn't followed.</summary>
     public string Reason { get; }
 
-    /// <summary>Where the redirect pointed, if that could be read.</summary>
+    /// <summary>Where the redirect pointed, if that could be read, without its query or fragment.</summary>
     public Uri? RedirectLocation { get; }
 
     /// <summary>The method of the redirected request.</summary>
     public HttpMethod RequestMethod { get; }
 
-    /// <summary>The URI of the redirected request.</summary>
+    /// <summary>The URI of the redirected request, without its query or fragment, which can hold secrets.</summary>
     public Uri RequestUri { get; }
 }

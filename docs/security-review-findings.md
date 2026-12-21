@@ -130,14 +130,14 @@ If L7 and L16 both lead to a format change, make one version step for both, with
 
 **Done when:** each decision is written into [docs/specs/](specs/) or the README, and any format change has tests for reading both the old and the new format.
 
-**Status (2026-12-21, uncommitted in .NET; the other ports not started):** all three decided. None changes the encrypted value format or any file name a name the writer still accepts makes, so the old-and-new-format reading tests aren't needed.
+**Status (2026-12-21, uncommitted):** all three decided and done in every port. None changes the encrypted value format or any file name a name the writer still accepts makes, so the old-and-new-format reading tests aren't needed.
 
 | Item | Decision | State in .NET |
 |---|---|---|
 | L7 | Keep `/` and `#` → `__`, and refuse a name that could share its file name with another: one that (1) holds `__`, (2) has `_` beside `/` or `#`, (3) has an empty part (leading or trailing `/`, `//`), or (4) has `/` or `#` in its key. A run of one `_` is then the name's own and two a separator. The pair left, `a/b` and `a#b`, is refused within a writer, and across runs by an opt-in guard: `WriteProtectedSecretFiles(folder, replaceExisting: false)` writes nothing if any of its files (in any case) is already there. A first decision, refusing every `/` and `#`, was implemented and reverted as too restrictive. | Done. `SecretPipelineWriter` checks the four rules and takes `replaceExisting` (also on `ISecretPipelineWriter`, default `true`); the rename itself refuses a file that appears after the check. 17 new tests, all failing without the change. Documented in the class docs, [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets) in the DEK delivery how-to, the README and the release notes. |
 | L16 | Document: every registered version is trusted for every purpose, and authenticating the version wouldn't change that. The control is registering only the key files the ring actually needs. | Done: README, after the key-file registration example. |
 | L8 | Fix the escape: a template-source value holding an escaped item (`$${name}`) is run through the resolver even with no other items, so it always reads as `${name}`. A plain source's value stays verbatim. | Done: `ResolvingProtectedCacheCollection`, with 2 tests (the escape-only case failed before the fix). Documented in the class docs, the template how-to and the release notes. |
-| Ports | L7's four name rules and `replaceExisting`, and L8, must match in Go, Java, Node and Python. File names don't change, so `hkdfguard-interop-tests`' fixtures (`prod/db`, `#Password`) still hold; it could add cases for the refused names. | **Open.** |
+| Ports | L7's four name rules and the replace guard, and L8, as [pipeline-names-and-template-escapes-v1](specs/pipeline-names-and-template-escapes-v1.md) specifies for every port. File names don't change, so `hkdfguard-interop-tests`' fixtures still hold. | Done, uncommitted, in Go, Java, Node and Python, each with the spec's tests failing without the change. Go already had the L8 fix; Java, Node and Python didn't. Node has no plain (values-only) sources, so the verbatim case has no equivalent there. Java and Python name their temporary file after the file, so a name near 255 characters fails to write (.NET doesn't): open, outside this spec. |
 
 All 24 test projects in the solution pass.
 
@@ -154,6 +154,17 @@ All 24 test projects in the solution pass.
 3. **L6 and related items.** Leave `VAULT_ADDR` out of the message. Leave the error body out of `Exception.Message`, strip the query string from `RequestUri`, and decide loopback by resolved address.
 
 L3 also touches `VaultTlsOptions`, but it belongs with L4 in group 5 because it has the same cause and needs the same Windows reproduction.
+
+**Status (2026-12-21, uncommitted in .NET):** all four done; the other ports not reviewed for these.
+
+| Item | Decision | State in .NET |
+|---|---|---|
+| L5 | Reproduced: on a handler that had sent a request, `ApplyTo`'s CA was silently ignored (the runtime copies its TLS settings at the first request; changes made through `SslOptions` bypass its started check). Refuse such a handler. | Done. `VaultTlsOptions.RequireUnstarted` assigns `SslOptions` to itself, so the runtime's own check runs, before anything is set; `VaultClient` (TLS and unix sockets) and `VaultHttp.CreateHttpClient` refuse with `ArgumentException`. Tests: a real loopback TLS server shows the CA applies before the first request, and that a used handler is refused, not ignored; a disposed handler gives `ObjectDisposedException`. |
+| L2 | Read every TLS file through `TrustedFile`, with a new `VaultTlsOptions.FileTrust` (`KeyFileTrust`, administrators only by default), as `CertificateOptionsLoader` does. Apply the key-file trust rules to the PEM key rather than require it encrypted. | Done. CA file, each CA directory file, client certificate and key, trust and client key stores; key and stores into pinned memory. New synchronous `TrustedFile.Read` overloads, since `ApplyTo` runs in a constructor. One test covers all six files: refused by default, read with the owner trusted; it fails without the change. Existing tests moved to `TrustedTempDirectory`. **Behaviour change:** user-owned TLS files are refused until `FileTrust` names their owner. |
+| L6 | Name the variable and the parser's reason, never the value. | Done, for every `FromEnvironment` variable. Test: a malformed `VAULT_ADDR` with credentials appears nowhere in the exception chain. |
+| L6, related | A body that isn't Vault's error list stays out of `Message` (still whole in `RawResponseBytes`). `RequestUri` and `RedirectLocation` drop query, fragment and user info. Loopback means a loopback IP, or `localhost` (which `Uri` also makes of `loopback`) resolving only to loopback addresses; kept to names `Uri.IsLoopback` accepts, so `LoopbackDirectProxy` still keeps every such request off a proxy. | Done, with tests; each fails without its change. A name is resolved again at connect time, so the docs recommend the IP address. |
+
+All Vault test projects pass: integration 545, cache 107, pipeline 43.
 
 ### Group 5. Certificate and key storage
 

@@ -99,6 +99,29 @@ non-zero unused bits) with `FormatException`, as the native library does.
 
 ### Fixes
 
+- **Vault TLS files are read through `TrustedFile`.** `VaultTlsOptions`' CA certificate file and
+  directory, client certificate and key, and trust and client key stores (`VAULT_CACERT`,
+  `VAULT_CAPATH`, `VAULT_CLIENT_CERT`, `VAULT_CLIENT_KEY`) were read with no check on who could
+  write them, so whoever could add a CA certificate could intercept the token. Each is now refused
+  unless only administrators, and the principals the new `VaultTlsOptions.FileTrust` names, could
+  have written it and the folders above it. **This refuses files a deployment or developer owns
+  until `FileTrust` names that account.** The client key and the key stores are read into pinned
+  memory. `TrustedFile` gains synchronous `Read` overloads for this.
+
+- **TLS options for a handler that has already sent a request are refused.** The runtime copies a
+  `SocketsHttpHandler`'s TLS settings at its first request, so a CA set on a used handler was
+  silently ignored, and the operating system's trust decided instead. `VaultClient` and
+  `VaultHttp.CreateHttpClient` now refuse such a handler with an `ArgumentException`.
+
+- **Vault errors keep secrets out of logs.** An unreadable environment variable (`VAULT_ADDR`,
+  say, which can hold credentials) is named but not quoted. A response body that isn't Vault's
+  error list is no longer quoted in `VaultResponseException.Message`; it's in `RawResponseBytes`.
+  `RequestUri` and `RedirectLocation` on Vault's exceptions hold no query or fragment.
+
+- **Plain http to `localhost` requires it to resolve to loopback.** An `http` Vault address, or
+  redirect, was allowed by the name `localhost` alone. It's now allowed for a loopback IP address,
+  or for `localhost` only when every address it resolves to is loopback.
+
 - **Remote secret caches no longer fail after key retirement.** A secret cached by
   `RemoteSecretCache` (the Azure Key Vault, AWS Secrets Manager, Google Secret Manager and
   HashiCorp Vault caches), or a value cached by `ResolvingProtectedCacheCollection`, was

@@ -353,7 +353,7 @@ public sealed partial class VaultClient : IDisposable
         }
 
         if (address.Scheme != Uri.UriSchemeHttps
-            && !(address.Scheme == Uri.UriSchemeHttp && (address.IsLoopback || options.AllowUnencryptedHttp)))
+            && !(address.Scheme == Uri.UriSchemeHttp && (options.AllowUnencryptedHttp || VaultHttp.IsLoopback(address))))
             throw new ArgumentException(
                 $"Vault's address {VaultHttp.Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), or with AllowUnencryptedHttp, since every request carries a token.",
                 nameof(options));
@@ -374,6 +374,7 @@ public sealed partial class VaultClient : IDisposable
             return;
 
         var sockets = VaultHttp.SocketsHandler(handler, unix ? "a unix socket address" : "TLS options");
+        VaultTlsOptions.RequireUnstarted(sockets);
         if (unix && supplied && sockets.ConnectCallback is not null)
             throw VaultTlsOptions.Occupied("a connect callback");
 

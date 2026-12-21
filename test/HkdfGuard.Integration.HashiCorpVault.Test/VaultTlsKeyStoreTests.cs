@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
+using HkdfGuard.SecureFile;
+using HkdfGuard.SecureFile.Test.TestHelpers;
 
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
 
@@ -14,9 +16,10 @@ public sealed class VaultTlsKeyStoreTests : IDisposable
 {
     private const string StorePassword = "store-secret";
 
-    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("hkdfguard-keystores");
+    // The key stores are read through TrustedFile, which trusts this folder's owner once told to.
+    private readonly TrustedTempDirectory _folder = new();
 
-    public void Dispose() => _directory.Delete(recursive: true);
+    public void Dispose() => _folder.Dispose();
 
     [Fact]
     public async Task KeyStores_StandInForThePem()
@@ -74,7 +77,7 @@ public sealed class VaultTlsKeyStoreTests : IDisposable
         AssertRefused(withPem);
         AssertRefused(new VaultTlsOptions
         {
-            ClientKeyStoreFile = Path.Combine(_directory.FullName, "missing.p12"), ClientKeyStorePassword = password, PasswordProtector = protector,
+            ClientKeyStoreFile = Path.Combine(_folder.Path, "missing.p12"), ClientKeyStorePassword = password, PasswordProtector = protector,
         });
         Apply(KeyStore(password));
 
@@ -136,10 +139,13 @@ public sealed class VaultTlsKeyStoreTests : IDisposable
         return (protector, VaultTlsOptions.ProtectPassword(protector, StorePassword));
     }
 
-    private static ArgumentException AssertRefused(VaultTlsOptions tls) => Assert.Throws<ArgumentException>(() => Apply(tls));
+    private ArgumentException AssertRefused(VaultTlsOptions tls) => Assert.Throws<ArgumentException>(() => Apply(tls));
 
-    private static SocketsHttpHandler Apply(VaultTlsOptions tls)
+    // With the folder's owner trusted, unless the test chose a trust itself.
+    private SocketsHttpHandler Apply(VaultTlsOptions tls)
     {
+        if (ReferenceEquals(tls.FileTrust, KeyFileTrust.AdministratorsOnly))
+            tls.FileTrust = _folder.Trust;
         var handler = new SocketsHttpHandler();
         tls.ApplyTo(handler, supplied: false);
         return handler;
@@ -148,7 +154,7 @@ public sealed class VaultTlsKeyStoreTests : IDisposable
     // A PKCS#12 file of certificates, protected by StorePassword.
     private string Store(string name, params X509Certificate2[] certificates)
     {
-        var file = Path.Combine(_directory.FullName, name);
+        var file = Path.Combine(_folder.Path, name);
         File.WriteAllBytes(file, new X509Certificate2Collection(certificates).Export(X509ContentType.Pkcs12, StorePassword)!);
         return file;
     }

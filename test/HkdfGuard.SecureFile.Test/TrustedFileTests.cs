@@ -90,6 +90,50 @@ public class TrustedFileTests
     }
 
     [Fact]
+    public void Read_WithTheUserTrusted_ReadsTheFileThroughEitherOverload()
+    {
+        using var folder = new TrustedTempDirectory();
+        var contents = RandomNumberGenerator.GetBytes(40);
+        var path = folder.Write("secret.enc", contents);
+
+        Assert.Equal(contents, TrustedFile.Read(path, folder.Trust, Limit));
+        Assert.Equal(contents, TrustedFile.Read(path, folder.Trust, Limit, span => span.ToArray()));
+    }
+
+    [Fact]
+    public void Read_AFileTheUserOwns_IsRefusedByDefault()
+    {
+        using var folder = new TrustedTempDirectory();
+        var path = folder.Write("secret.enc", RandomNumberGenerator.GetBytes(40));
+
+        Assert.Throws<UnauthorizedAccessException>(() => TrustedFile.Read(path, KeyFileTrust.AdministratorsOnly, Limit));
+        Assert.Throws<UnauthorizedAccessException>(() => TrustedFile.Read(path, KeyFileTrust.AdministratorsOnly, Limit, span => span.Length));
+    }
+
+    [Fact]
+    public void Read_OverTheLimit_IsRefused_WithoutParsing()
+    {
+        using var folder = new TrustedTempDirectory();
+        var path = folder.Write("secret.enc", new byte[Limit + 1]);
+        var parsed = false;
+
+        Assert.Throws<InvalidDataException>(() => TrustedFile.Read(path, folder.Trust, Limit));
+        Assert.Throws<InvalidDataException>(() => TrustedFile.Read(path, folder.Trust, Limit, _ => parsed = true));
+        Assert.False(parsed);
+        Assert.Equal(Limit, TrustedFile.Read(folder.Write("exact.enc", new byte[Limit]), folder.Trust, Limit).Length);
+    }
+
+    [Fact]
+    public void Read_InvalidArguments_AreRefusedBeforeAnythingIsOpened()
+    {
+        var trust = KeyFileTrust.AdministratorsOnly;
+        Assert.Throws<ArgumentException>(() => TrustedFile.Read("", trust, Limit));
+        Assert.Throws<ArgumentNullException>(() => TrustedFile.Read("secret.enc", null!, Limit));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrustedFile.Read("secret.enc", trust, 0));
+        Assert.Throws<ArgumentNullException>(() => TrustedFile.Read<int>("secret.enc", trust, Limit, null!));
+    }
+
+    [Fact]
     public async Task ReadAsync_InvalidArguments_AreRefusedBeforeAnythingIsOpened()
     {
         var trust = KeyFileTrust.AdministratorsOnly;

@@ -49,6 +49,18 @@ same `VaultTlsOptions` through their own `Tls` option.
 
 A few rules keep these settings from reaching further than you meant:
 
+- **Every TLS file must come from where only administrators could put it.** The CA certificate
+  file (`VAULT_CACERT`), each file in the CA directory (`VAULT_CAPATH`), the client certificate and
+  key (`VAULT_CLIENT_CERT`, `VAULT_CLIENT_KEY`) and both key stores are read through `TrustedFile`.
+  Each is refused unless only administrators, and the principals `VaultTlsOptions.FileTrust`
+  names, could have written or replaced it and every folder above it. Whoever can add a CA
+  certificate can have the client trust their own server and send it the token. Add the account
+  or group that deploys the files to `FileTrust`, never the account the application runs as,
+  except on a developer machine. The client key and the key stores are read into pinned memory.
+- **TLS settings need a handler that hasn't sent a request.** A `SocketsHttpHandler` takes its own
+  copy of its TLS settings at its first request and ignores any change after it, so a CA set then
+  would silently give way to the operating system's trust. The client refuses a supplied handler
+  that has already been used.
 - **A custom CA vouches only for TLS server certificates.** A certificate it issued whose extended
   key usage leaves out server authentication, such as a client certificate, is refused as Vault's.
 - **A handler you supply is never reconfigured behind your back.** If you pass
@@ -73,7 +85,14 @@ A few rules keep these settings from reaching further than you meant:
 
 > **Security:** The address must be `https`. Plain `http` is allowed only on a loopback address (a
 > local Vault Agent or dev server), or when you set `AllowUnencryptedHttp`, because every request
-> carries a token.
+> carries a token. Loopback means a loopback IP address (`127.0.0.1`, `[::1]`), or `localhost`
+> only if it resolves to loopback addresses alone, checked when the client is created and before a
+> redirect is followed. Prefer the IP address: a name is resolved again when the client connects.
+
+Errors keep secrets out of what gets logged. A response that isn't Vault's error list (a proxy's
+page, say) is never quoted in the exception's message; it is in `RawResponseBytes`. An exception's
+`RequestUri` and `RedirectLocation` hold no query or fragment, and an environment variable that
+can't be read is named but never quoted, since `VAULT_ADDR` can hold credentials.
 
 ## 2. Authenticate
 
@@ -263,4 +282,5 @@ HKDFGUARD_TEST_VAULT_ADDR=http://127.0.0.1:8200 HKDFGUARD_TEST_VAULT_TOKEN=dev-r
 
 For a dev server started with `-dev-tls`, use its `https` address and set
 `HKDFGUARD_TEST_VAULT_CACERT` to the CA certificate it prints. The tests trust it through
-`VaultTlsOptions.ServerCertificateFile`.
+`VaultTlsOptions.ServerCertificatePem`, since the dev server writes it to a folder of yours, which
+`ServerCertificateFile` would refuse (see `FileTrust`).
