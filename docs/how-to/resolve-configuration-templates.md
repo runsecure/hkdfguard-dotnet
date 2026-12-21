@@ -178,6 +178,9 @@ Some things to know:
   resolution already under way when you call either doesn't cache its result. A resolved value is
   also resolved again once the ring retires the key it is encrypted under, since it can't be
   decrypted after that, so it picks up any change to its items then.
+- **Write a literal `${` as `$${`.** In a template source, `$${name}` reads as the text
+  `${name}`, and nothing is looked up, whether or not the value also has items. A value from a
+  source added with `Add` is returned exactly as stored, `$$` included.
 - **Items are resolved one level deep.** An item whose value is itself a template inserts that
   template's text unresolved.
 - **A template that names a missing value throws** `ConfigurationKeyException` on lookup, rather

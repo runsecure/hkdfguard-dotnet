@@ -130,6 +130,17 @@ If L7 and L16 both lead to a format change, make one version step for both, with
 
 **Done when:** each decision is written into [docs/specs/](specs/) or the README, and any format change has tests for reading both the old and the new format.
 
+**Status (2026-12-21, uncommitted in .NET; the other ports not started):** L16 and L8 done. L7 is reopened: refusing `/` and `#` in pipeline names was tried and reverted, since it dropped path-style names, nested Vault paths and `secret#key` reads. Neither L16 nor L8 changes the encrypted value format.
+
+| Item | Decision | State in .NET |
+|---|---|---|
+| L7 | **Reopened.** The first decision (refuse `/` and `#`, file name = secret name) was implemented, then reverted as too restrictive. | Not started; the pipeline is as it was. |
+| L16 | Document: every registered version is trusted for every purpose, and authenticating the version wouldn't change that. The control is registering only the key files the ring actually needs. | Done: README, after the key-file registration example. |
+| L8 | Fix the escape: a template-source value holding an escaped item (`$${name}`) is run through the resolver even with no other items, so it always reads as `${name}`. A plain source's value stays verbatim. | Done: `ResolvingProtectedCacheCollection`, with 2 tests (the escape-only case failed before the fix). Documented in the class docs, the template how-to and the release notes. |
+| Ports | L8 must match in Go, Java, Node and Python, and so must whatever L7 becomes; `hkdfguard-interop-tests` pins the pipeline naming (its fixtures use `prod/db`, `#Password` and `__` names). | **Open.** |
+
+All 24 test projects in the solution pass.
+
 ### Group 4. Vault transport
 
 **Findings:** [L2](#l2-vault-tls-files-bypass-trustedfile), [L5](#l5-tls-options-may-silently-not-apply-to-a-started-handler), [L6](#l6-vault_addr-echoed-whole-in-an-exception) and its three related items.

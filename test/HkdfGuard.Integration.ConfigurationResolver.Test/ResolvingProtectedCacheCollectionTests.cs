@@ -482,4 +482,29 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.Equal("Host=db.internal;Password=second",
             new string(result, 0, await collection.DecryptAsync("conn", result.AsMemory())));
     }
+
+    [Fact]
+    public async Task AnEscapedItem_ReadsAsLiteralText_EvenWhenTheValueHasNoOtherItems()
+    {
+        var source = new PlainSource
+        {
+            ["only-escaped"] = "pa$${ss}word",
+            ["mixed"] = "${host}:$${literal}",
+            ["host"] = "db.internal",
+        };
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+
+        Assert.Equal("pa${ss}word", DecryptChars(collection, "only-escaped"));
+        Assert.Equal("db.internal:${literal}", DecryptChars(collection, "mixed"));
+        Assert.Equal(0, source.DecryptCount("ss")); // the escaped name is never looked up
+    }
+
+    [Fact]
+    public async Task APlainSourceValue_IsReturnedVerbatim_EscapesIncluded()
+    {
+        var source = new PlainSource { ["value"] = "pa$${ss}word" };
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).Add(source);
+
+        Assert.Equal("pa$${ss}word", DecryptChars(collection, "value"));
+    }
 }

@@ -115,6 +115,10 @@ non-zero unused bits) with `FormatException`, as the native library does.
   compiles, but gets no re-encryption until it implements it. The re-encryption is recorded as
   the `hkdfguard.cache.re_encrypt` activity and operation.
 
+- **An escaped item in a template now always reads as literal text.** In a template source,
+  `$${name}` reads as `${name}`. A value whose only items were escaped was returned with the `$$`
+  still in it, because it wasn't run through the resolver; now it is.
+
 ### Telemetry and logging
 
 - The managed provider's activity source is `HkdfGuard.CryptoProvider.Managed`

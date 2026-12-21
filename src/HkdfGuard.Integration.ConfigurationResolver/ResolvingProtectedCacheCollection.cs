@@ -28,6 +28,12 @@ namespace HkdfGuard.Integration.ConfigurationResolver;
 /// happens to hold <c>${...}</c> is returned verbatim, and nothing it names is looked up.
 /// </para>
 /// <para>
+/// In a template source, write a literal <c>${</c> with the token's escape sequence, as
+/// <c>$${name}</c> with the default token: it reads as <c>${name}</c> and nothing is looked up.
+/// That holds whether or not the value also has items. A plain source's value is returned verbatim,
+/// escape included.
+/// </para>
+/// <para>
 /// Items are resolved one level deep: an item whose value is itself a template inserts that
 /// template's text unresolved. A value that is a template but names a value no source or provider
 /// has throws ConfigurationKeyException on lookup, rather than reporting the name missing. One that
@@ -432,7 +438,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         {
             length = source.Decrypt(name, value);
             reader = new ConfigurationItemReader(Token);
-            if (reader.ReadKeys(value.AsSpan(0, length)).Count > 0)
+            if (reader.ReadKeys(value.AsSpan(0, length)).Count > 0 || HasEscapedItem(value.AsSpan(0, length)))
                 return value;
         }
         catch
@@ -446,6 +452,18 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         ArrayUtility.ZeroMemory(value);
         reader = null;
         return null;
+    }
+
+    // Whether value holds an escaped start sequence ("$${" with the default token). Such a value is
+    // resolved even with no items, so the escape is removed and it reads as the literal text, as it
+    // does in a value that also has items.
+    private bool HasEscapedItem(ReadOnlySpan<byte> value)
+    {
+        if (string.IsNullOrEmpty(Token.EscapeSequence))
+            return false;
+
+        var escapedStart = Encoding.UTF8.GetBytes(Token.EscapeSequence + Token.StartSequence);
+        return value.IndexOf(escapedStart) >= 0;
     }
 
     private Location Remember(string name, IProtectedReadOnlyCache source, long generation)

@@ -633,6 +633,15 @@ Registering additional key files at higher version numbers (e.g. during a rotati
 needed to advance `ring.CurrentVersion` - existing ciphertext tagged with older versions continues
 to decrypt correctly as long as those files stay registered.
 
+**Every registered version is trusted for every purpose.** A value's AAD is its purpose name only;
+the version in `enc::v<n>::` picks the key but isn't itself authenticated. So whoever holds the DEK
+of any version still in the ring can make values the ring accepts for any purpose. A pipeline DEK
+that leaked, left registered after its release, stays usable that way. Authenticating the version
+wouldn't change this, since that holder would simply make values under their own version. The
+control is what you register: give the ring only the key files for the configuration it actually
+reads, normally just the current release's, and drop an old version once nothing under it is
+read.
+
 The ring owns its keys: disposing it disposes every key. A managed key's DEK is zeroed, and a
 native ephemeral key's session is released. A key file's native session is the library's: it
 wipes it after `idle_seconds` without a call, or at process exit. Prefer
