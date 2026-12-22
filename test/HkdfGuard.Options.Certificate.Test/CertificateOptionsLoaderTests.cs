@@ -414,7 +414,7 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         }
     }
 
-    [Fact]
+    [HkdfGuard.SecureFile.Test.TestHelpers.NotRootFact]
     public async Task CertificateAndKeyFiles_AreRefused_WhereOthersThanTheTrustedCouldHaveWrittenThem()
     {
         // The default trusts administrators only; these files belong to the user running the tests.

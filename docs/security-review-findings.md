@@ -269,6 +269,18 @@ Full .NET run: all 24 test projects pass.
 - **L13.** Extend `.dockerignore` and pin the base image by digest. Check that no existing image already contains `.git` or `*.runsettings`; if one does, rotate any test credentials it held.
 - **L14.** Making `InternalsVisibleTo` conditional on configuration means the tests must build in a non-release configuration. Confirm CI still tests the code it ships. Strong naming is the larger alternative.
 
+**Status (2026-12-21, uncommitted in .NET):** done.
+
+| Item | State in .NET |
+|---|---|
+| L13 | Done and verified. `.dockerignore` is now an allow-list: the solution, `Directory.*.props`, `nuget.config`, `LICENSE`, `README.md`, `build/package/`, `src/`, `test/`, `benchmark/` and `tools/`. Excluded even inside those: `bin`, `obj`, `runtimes`, `*.runsettings`, `.env*`, `*.user`, `BenchmarkDotNet.Artifacts` and `TestResults`. The base image is pinned to the `sdk:10.0` multi-platform index digest, with a comment on how to move it. Built with a decoy `.env` and `.runsettings` planted: neither, nor `.git`, `docs` or `scripts`, is in the image. The locked restore and Release build succeed, and all 24 test projects pass inside it (Linux arm64, as root). No credential rotation is needed: no workflow builds or pushes this image, and the only local `hkdfguard-*` image belongs to the native-linux repository and holds no `.git`, `.runsettings` or `.env`. |
+| L14 | Decided: correct the documentation and trim the grants. Neither suggested fix fits. Conditional grants would mean CI no longer tests the exact Release build it uploads for signing. Strong naming isn't validated on .NET Core, so a friend assembly can claim the public key without the private key. The Azure Artifact Signing signature is Authenticode, which the runtime ignores (the assemblies' `PublicKeyToken` is null). And private reflection reaches every internal anyway. So the `HkdfGuard.Benchmarks` grant is removed; its one need, a ring holding a pipeline's DEK, now reaches the internal factory by reflection. "Never accepts a DEK" now reads "no public API accepts one", with that caveat, in the README, the delivery how-to, `PipelineDataProtector` and the spec. A new test, `ShippedInternalsAccessTests`, fails if any shipped project grants internals to anything but one of the repository's test assemblies. |
+
+Found while verifying L13, and fixed:
+
+- **The Linux native loader refused to load on arm64.** glibc 2.39's list mode on arm64 (`ld-linux-aarch64.so.1 --list`, Ubuntu 24.04) prints the listed object first with no name (`\t (0x...)`), even for a shared library, which amd64 doesn't do. `ParseListing` refused that line, so the loader refused the native library on every arm64 Linux host. It now skips exactly that form (`(0x` followed by hex digits and `)`), and any other unreadable line is still refused. Tests cover the arm64 listing and malformed variants. In the image, the loader's system tests on arm64 now pass.
+- **Three trust tests assumed a non-root user.** As root, the files a test writes are root's and so trusted. They're now `[NotRootFact]`, skipped with that reason when running as root.
+
 ### Group 9. Fix when nearby
 
 The remaining minor notes (native decrypt failure, partial plaintext, Google payload, budget order, format marker, JSON property match, response name) have no scenario with real impact. Fix each when its code is next changed. Pick up the response-name check if group 2's refetch work touches the AWS or Azure caches.

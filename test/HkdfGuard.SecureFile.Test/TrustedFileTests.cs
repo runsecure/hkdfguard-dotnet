@@ -163,7 +163,7 @@ public class TrustedFileTests
         Assert.True(chmod.ExitCode == 0, $"chmod {operation} '{entry}' failed: {error}");
     }
 
-    [Fact]
+    [HkdfGuard.SecureFile.Test.TestHelpers.NotRootFact]
     public void Read_AFileTheUserOwns_IsRefusedByDefault()
     {
         using var folder = new TrustedTempDirectory();

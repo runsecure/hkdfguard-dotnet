@@ -564,7 +564,9 @@ internal static class LinuxNativeLibraryLoader
     /// <summary>
     /// Every file path in the output of the dynamic linker's list mode, in order. Its lines are
     /// "\tname => /path (0xaddress)", "\t/path (0xaddress)" (the linker itself and preloaded
-    /// objects) and "\tname (0xaddress)" (the vDSO, which has no file). A name it couldn't find
+    /// objects), "\tname (0xaddress)" (the vDSO, which has no file) and, on arm64, a first
+    /// "\t (0xaddress)" with no name at all (the listed object itself, which glibc's aarch64 list
+    /// mode prints nameless; it is the library being checked, not something more to load). A name it couldn't find
     /// ("=> not found"), or any line in another form, refuses: what can't be read can't be checked.
     /// </summary>
     /// <param name="library">The library that was listed, for messages.</param>
@@ -577,6 +579,9 @@ internal static class LinuxNativeLibraryLoader
         {
             var line = rawLine.Trim();
             if (line.Length == 0)
+                continue;
+
+            if (IsNamelessEntry(line))
                 continue;
 
             if (line.EndsWith(NotFound, StringComparison.Ordinal))
@@ -603,6 +608,11 @@ internal static class LinuxNativeLibraryLoader
 
         return paths;
     }
+
+    // "(0x" + hex digits + ")" and nothing else: an entry with an empty name, which names no file.
+    private static bool IsNamelessEntry(string line)
+        => line.Length > 4 && line.StartsWith("(0x", StringComparison.Ordinal) && line.EndsWith(')')
+           && line.AsSpan(3, line.Length - 4).ContainsAnyExcept("0123456789abcdefABCDEF") is false;
 
     /// <summary>Requires every path the dynamic linker's list mode reported to pass the path checks.</summary>
     /// <param name="library">The library that was listed, for messages.</param>

@@ -92,8 +92,8 @@ await writer.PullSecretsAsync();
 writer.WriteJsonSecrets("out/secrets.json");
 ```
 
-Every pipeline run makes a new DEK. The protector never takes one from outside, so no DEK is ever
-shared by two runs.
+Every pipeline run makes a new DEK. No public API gives the protector one from outside, so no DEK
+is ever shared by two runs.
 
 ### Name the secrets
 

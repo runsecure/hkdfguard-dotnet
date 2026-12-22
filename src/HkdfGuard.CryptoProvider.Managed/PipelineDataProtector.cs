@@ -14,9 +14,11 @@ namespace HkdfGuard.CryptoProvider.Managed;
 /// identifier as AAD (via ProtectedConfigurationPurpose); output is formatted via the supplied
 /// IEncryptedFormatProvider and tagged with <c>keyVersion</c>.
 /// <para>
-/// <b>The DEK exists in memory only, and is persisted only on the host.</b> It is generated here
-/// and never accepted from outside: no constructor, method or option supplies one, so every run,
-/// and every protector, has its own. It leaves the process only through
+/// <b>The DEK exists in memory only, and is persisted only on the host.</b> It is generated here,
+/// and no public API accepts one: no public constructor, method or option supplies one, so every
+/// run, and every protector, has its own. (The internal constructor that takes a DEK is for this
+/// library's tests. Internals are no barrier against code already in the process, which can reach
+/// them by reflection; the guarantee is the public API's.) It leaves the process only through
 /// <see cref="WriteDekAsync"/> or <see cref="GetKeyAsBase64"/>, to the hkdfguard CLI that wraps it
 /// on the host (<c>hkdfguard wrap --dek-stdin</c>) or seals it for the host
 /// (<c>hkdfguard seal-dek --dek-stdin</c>). Never write it to a secret store, a pipeline variable,

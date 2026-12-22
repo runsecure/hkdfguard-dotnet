@@ -585,7 +585,24 @@ public class LinuxNativeLibraryLoaderTests
             LinuxNativeLibraryLoader.ParseListing("lib", output));
     }
 
+    [Fact]
+    public void ParseListing_OnArm64_SkipsTheNamelessFirstEntry()
+    {
+        // Ubuntu 24.04 arm64 (glibc 2.39), ld-linux-aarch64.so.1 --list of a shared library: the
+        // listed object itself comes first, with no name. It was refused as an unreadable line, so
+        // the loader refused the native library on every arm64 host.
+        const string output = "\t (0x0000ffff86b00000)\n"
+                              + "\tlinux-vdso.so.1 (0x0000ffff86b7c000)\n"
+                              + "\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffff86940000)\n"
+                              + "\t/lib/ld-linux-aarch64.so.1 (0x0000ffff86b40000)\n";
+
+        Assert.Equal(["/lib/aarch64-linux-gnu/libc.so.6", "/lib/ld-linux-aarch64.so.1"], LinuxNativeLibraryLoader.ParseListing("lib", output));
+    }
+
     [Theory]
+    [InlineData("\t (0x)\n", "doesn't understand")]
+    [InlineData("\t (0x12g4)\n", "doesn't understand")]
+    [InlineData("\t(0x1000) extra\n", "doesn't understand")]
     [InlineData("\tlibmissing.so.1 => not found\n", "can't find 'libmissing.so.1'")]
     [InlineData("\tstatically linked\n", "doesn't understand")]
     [InlineData("\tlibx.so => /lib/libx.so\n", "doesn't understand")]

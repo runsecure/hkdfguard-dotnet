@@ -7,9 +7,14 @@
 # reports itself skipped, with the reason; run those on a provisioned host (see the README's
 # Testing section). Everything else, including the native runtime's tests against a fake library,
 # runs here.
-FROM mcr.microsoft.com/dotnet/sdk:10.0
+#
+# The base image is pinned by digest (the multi-platform index for sdk:10.0), so a rebuild uses
+# exactly the SDK this was last checked with. To move to a newer one, take the digest from
+# "docker buildx imagetools inspect mcr.microsoft.com/dotnet/sdk:10.0" and replace it here.
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e
 
 WORKDIR /src
+# Only what .dockerignore allows: the solution, its sources and tests, and the build settings.
 COPY . .
 
 # Locked: the restore must match the committed packages.lock.json files exactly.

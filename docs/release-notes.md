@@ -140,6 +140,16 @@ non-zero unused bits) with `FormatException`, as the native library does.
   Apple's servers whether the signing certificate, or the notarization, has been revoked, and
   refuses the library if so. As on Windows, a host that can't reach them still loads it.
 
+- **The Linux native loader works on arm64.** On arm64, glibc's dependency listing starts with an
+  entry that has no name (the listed library itself). The loader refused it as a line it couldn't
+  read, so it refused the native library on every arm64 Linux host. That entry is now skipped;
+  every other line is read as before.
+
+- **`InternalsVisibleTo` grants only this repository's test assemblies.** The grant to
+  `HkdfGuard.Benchmarks` is gone. The documentation's "never accepts a DEK" now says what holds:
+  no public API accepts one. Internals, including the test-only constructor that takes a DEK, are
+  no barrier against code already running in the process.
+
 - **The Linux native loader refuses a dynamic-linker variable it can't read.** `LD_LIBRARY_PATH`,
   `LD_PRELOAD` and `LD_AUDIT`, as the process started with them, were decoded lossily, so a path
   that wasn't UTF-8 was checked as a different path, which usually didn't exist and so passed. Such

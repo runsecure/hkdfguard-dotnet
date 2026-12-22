@@ -824,8 +824,11 @@ public sealed class PipelineDataProtector : IPipelineDataProtector
 - It generates one DEK, pinned, for its lifetime, and uses it with `Algorithm` alone. For
   ChaCha20-Poly1305 it derives `K_chacha` (§7.3) into a second pinned buffer.
 - **The DEK exists in memory only, and is persisted only on the host.** The protector generates it
-  and never accepts one: there is no constructor, method or option that supplies a DEK, and none
-  may be added. It leaves the process only through `WriteDekAsync` or `GetKeyAsBase64`, to the
+  and no public API accepts one: there is no public constructor, method or option that supplies
+  a DEK, and none may be added. (An internal constructor taking one exists for the tests, reached
+  through `InternalsVisibleTo`; internals are no barrier against code already in the process,
+  which can reach them by reflection, so this is a guarantee of the API, not an isolation
+  boundary.) It leaves the process only through `WriteDekAsync` or `GetKeyAsBase64`, to the
   `hkdfguard` CLI that wraps it on the host or seals it for the host (§9.3). It MUST NOT be written
   to a secret store, a pipeline variable, an artifact, a cache or a log. The docs and the writers'
   XML examples say so.

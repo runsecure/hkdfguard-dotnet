@@ -168,7 +168,7 @@ public class VaultTlsHardeningTests
         Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions { HttpMessageHandler = opaque }));
     }
 
-    [Fact]
+    [HkdfGuard.SecureFile.Test.TestHelpers.NotRootFact]
     public async Task EveryTlsFile_IsReadThroughTrustedFile_RefusedUnlessItsWriterIsTrusted()
     {
         // The test's own files, which only an administrator - or a FileTrust naming their owner -

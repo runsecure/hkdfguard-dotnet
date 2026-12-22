@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using HkdfGuard.Abstractions;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
@@ -12,7 +13,18 @@ internal static class BenchmarkKeys
 {
     /// <summary>A managed provider over <paramref name="key"/>, or a fresh random DEK.</summary>
     public static InMemoryCryptoProvider CreateProvider(byte[]? key = null, AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
-        => key is null ? InMemoryCryptoProvider.Create(algorithm) : InMemoryCryptoProvider.FromDek(algorithm, (byte[])key.Clone());
+        => key is null ? InMemoryCryptoProvider.Create(algorithm) : FromDek(algorithm, (byte[])key.Clone());
+
+    // No public API takes a DEK, and the shipped assembly grants the benchmarks no internal access.
+    // A benchmark that reads what a PipelineDataProtector wrote needs a ring holding that DEK, so it
+    // reaches the internal factory by reflection - as any code in the process could, which is why
+    // the documentation says internals are no boundary against such code.
+    private static readonly MethodInfo FromDekMethod = typeof(InMemoryCryptoProvider).GetMethod(
+            "FromDek", BindingFlags.NonPublic | BindingFlags.Static, [typeof(AeadAlgorithm), typeof(byte[])])
+        ?? throw new InvalidOperationException("InMemoryCryptoProvider.FromDek(AeadAlgorithm, byte[]) is gone; update the benchmarks.");
+
+    private static InMemoryCryptoProvider FromDek(AeadAlgorithm algorithm, byte[] dek)
+        => (InMemoryCryptoProvider)FromDekMethod.Invoke(null, [algorithm, dek])!;
 
     public static Task<InMemoryCryptoProvider> CreateProviderAsync(byte[]? key = null, AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
         => Task.FromResult(CreateProvider(key, algorithm));

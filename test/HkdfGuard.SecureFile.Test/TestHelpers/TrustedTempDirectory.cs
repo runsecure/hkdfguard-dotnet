@@ -54,6 +54,9 @@ internal sealed class TrustedTempDirectory : IDisposable
             Directory.Delete(Path, recursive: true);
     }
 
+    /// <summary>Whether this process runs as root (Linux or macOS), as it does in the test Docker image.</summary>
+    public static bool RunningAsRoot => !OperatingSystem.IsWindows() && geteuid() == 0;
+
     [DllImport("libc")]
     private static extern uint geteuid();
 

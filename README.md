@@ -1063,9 +1063,11 @@ string formatted = protector.Encrypt("secret value", "ConnectionStrings:Admin");
 await protector.WriteDekAsync(tool.StandardInput.BaseStream);
 ```
 
-**The DEK exists in memory only, and is persisted only on the host.** The protector generates it
-and never accepts one: no constructor, method or option supplies a DEK, so every pipeline run, and
-every protector, has its own. It leaves the process only through `WriteDekAsync` or
+**The DEK exists in memory only, and is persisted only on the host.** The protector generates it,
+and no public API accepts one: no public constructor, method or option supplies a DEK, so every
+pipeline run, and every protector, has its own. (That is a property of the API, not a barrier
+against code already running in your process, which can reach any assembly's internals by
+reflection.) It leaves the process only through `WriteDekAsync` or
 `GetKeyAsBase64`, to the `hkdfguard` tool, and must never be written to a secret store, a pipeline
 variable, an artifact, a cache or a log. Both hand over the DEK itself; for ChaCha20-Poly1305 the
 host derives the cipher's key from it, as the protector did.
