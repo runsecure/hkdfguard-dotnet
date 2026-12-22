@@ -146,6 +146,11 @@ internal sealed class NativeBinding(INativeApi api)
     private static NativeStatus Complete(int status, int outLen, Span<byte> output, string function, out int written)
     {
         written = outLen;
+        // The header promises an untouched output on failure; it is cleared here regardless, so a
+        // library that broke that promise mid-decrypt can't leave plaintext in the caller's buffer.
+        if (status != (int)NativeStatus.Ok)
+            CryptographicOperations.ZeroMemory(output);
+
         if (status == (int)NativeStatus.Ok && (outLen < 0 || outLen > output.Length))
         {
             CryptographicOperations.ZeroMemory(output);

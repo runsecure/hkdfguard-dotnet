@@ -309,7 +309,14 @@ public class DefaultFormatProviderTests
     [InlineData("enc::v1", true)]
     [InlineData("enc::but not really", false)]
     [InlineData("ENC::v1::AAAA", false)]
-    [InlineData(" enc::v1::AAAA", false)]
+    // Leading whitespace or a byte-order mark still marks it: a protected value damaged in transit,
+    // to report rather than read as a plain value. Parse still refuses it.
+    [InlineData(" enc::v1::AAAA", true)]
+    [InlineData("\t\r\nenc::v1::AAAA", true)]
+    [InlineData("\uFEFFenc::v1::AAAA", true)]
+    [InlineData(" \uFEFF enc::v1::AAAA", true)]
+    [InlineData("  db.internal", false)]
+    [InlineData("x enc::v1::AAAA", false)]
     [InlineData("enc:", false)]
     [InlineData("db.internal", false)]
     [InlineData("", false)]

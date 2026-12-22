@@ -5,6 +5,7 @@ using System.Text.Json;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
 using HkdfGuard.SecureFile;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Cache.JsonSecretsFile;
 
@@ -232,7 +233,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
         try
         {
             var bytesWritten = DecryptValue(name, value, plaintextBytes);
-            return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+            return Utf8Plaintext.GetChars(plaintextBytes[..bytesWritten], result);
         }
         finally
         {

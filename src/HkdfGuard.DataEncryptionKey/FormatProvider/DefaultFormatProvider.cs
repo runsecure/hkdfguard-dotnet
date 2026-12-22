@@ -74,8 +74,14 @@ public class DefaultFormatProvider : IEncryptedFormatProvider
         }
     }
 
-    /// <summary>Whether value starts <c>enc::v</c>, as every formatted value does.</summary>
-    public bool HasFormatMarker(ReadOnlySpan<char> value) => value.StartsWith(Marker, StringComparison.Ordinal);
+    /// <summary>
+    /// Whether value starts <c>enc::v</c>, as every formatted value does - after any leading
+    /// whitespace or byte-order mark. Parse still refuses those; but a protected value that picked
+    /// one up in an editor or a pipeline is a damaged protected value, to be reported, not a plain
+    /// one to be read as missing (which lets a lookup fall through to another source).
+    /// </summary>
+    public bool HasFormatMarker(ReadOnlySpan<char> value)
+        => value.TrimStart().TrimStart('\uFEFF').TrimStart().StartsWith(Marker, StringComparison.Ordinal);
 
     public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted)
     {

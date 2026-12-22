@@ -251,7 +251,9 @@ public class VaultClientHardeningTests
     [Fact]
     public async Task ReadErrorsAsync_ReadsVaultsErrorList_AndGivesUpOnABodyOverTheBound()
     {
-        Assert.Equal(["denied"], await VaultHttp.ReadErrorsAsync(new MemoryStream("""{"errors":["denied"]}"""u8.ToArray()), default));
+        var errors = await VaultHttp.ReadErrorsAsync(new MemoryStream("""{"errors":["denied"]}"""u8.ToArray()), default);
+        Assert.NotNull(errors);
+        Assert.Equal(["denied"], errors);
 
         var endless = new CountingStream(endless: true);
         Assert.Null(await VaultHttp.ReadErrorsAsync(endless, default));

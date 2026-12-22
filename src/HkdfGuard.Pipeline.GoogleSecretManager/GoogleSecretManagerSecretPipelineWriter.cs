@@ -49,6 +49,8 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 /// from the ByteString gRPC deserialized it into, which is then zeroed, refused or not; the
 /// writer's client also zeroes the pooled buffer gRPC received the message into (see
 /// ReceiveBufferScrubber). What can't be zeroed is below gRPC: the HTTP/2 stack's own buffers.
+/// Both arrays are gRPC's and protobuf's ordinary managed arrays, not pinned: a garbage collection
+/// between deserializing and zeroing can move one and leave its old copy in freed memory.
 /// </para>
 /// </summary>
 public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWriter

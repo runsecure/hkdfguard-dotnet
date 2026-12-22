@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using Azure;
 using Azure.Core;
 using Azure.Core.Pipeline;
@@ -81,10 +82,37 @@ public sealed class AzureKeyVaultSecretPipelineWriterTests : SecretPipelineWrite
         Assert.Empty(writer.ProtectedSecrets);
     }
 
+    [Theory]
+    [InlineData("secrets/Other/0123")]
+    [InlineData("secrets/Item-2/0123")]
+    [InlineData("keys/Item/0123")]
+    [InlineData(null)]
+    public async Task AResponseForAnotherSecret_IsRefused_AndNothingIsHandedOver(string? idPath)
+    {
+        var id = idPath is null ? "" : $$""","id":"{{FakeKeyVault.VaultUri.AbsoluteUri}}{{idPath}}" """.TrimEnd();
+        _vault.RawBody = $$"""{"value":"s3cret"{{id}}}""";
+        using var writer = Create(Protector, ["Item"]);
+
+        var e = await Assert.ThrowsAsync<CryptographicException>(() => writer.PullSecretsAsync());
+        Assert.DoesNotContain("s3cret", e.Message);
+        Assert.Empty(writer.ProtectedSecrets);
+    }
+
+    [Fact]
+    public async Task AResponseForTheSameSecretInAnotherCase_IsAccepted_AsKeyVaultIgnoresCase()
+    {
+        _vault.RawBody = $$"""{"value":"s3cret","id":"{{FakeKeyVault.VaultUri.AbsoluteUri}}secrets/ITEM/0123"}""";
+        using var writer = Create(Protector, ["Item"]);
+
+        await writer.PullSecretsAsync();
+
+        Assert.Equal("s3cret", Decrypt(writer.ProtectedSecrets["Item"], "Item"));
+    }
+
     [Fact]
     public async Task AResponseWithoutAStringValue_HoldsNothing()
     {
-        _vault.RawBody = """{"value":5,"id":"x"}""";
+        _vault.RawBody = $$"""{"value":5,"id":"{{FakeKeyVault.VaultUri.AbsoluteUri}}secrets/Item/0123"}""";
         using var writer = Create(Protector, ["Item"]);
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() => writer.PullSecretsAsync());

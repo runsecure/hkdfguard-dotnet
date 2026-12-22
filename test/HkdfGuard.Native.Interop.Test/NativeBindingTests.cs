@@ -92,6 +92,23 @@ public class NativeBindingTests
     }
 
     [Fact]
+    public void AFailedDecrypt_LeavesNothingInTheOutput_EvenIfTheLibraryWroteThere()
+    {
+        // A library breaking its contract: plaintext written, then a failure returned.
+        var api = new FakeNativeApi { Status = (int)NativeStatus.CiphertextAuthFailed, OnCall = output => "PLAINTEXT"u8.CopyTo(output) };
+        var output = new byte[64];
+
+        var status = new NativeBinding(api).Decrypt(Service, KeyFile, AeadAlgorithm.Aes256Gcm, default, new byte[40], output, out _);
+        Assert.NotEqual(NativeStatus.Ok, status);
+        Assert.All(output, b => Assert.Equal(0, b));
+
+        output = new byte[64];
+        status = new NativeBinding(api).DecryptWrapped(Service, new byte[100], AeadAlgorithm.Aes256Gcm, default, new byte[40], output, out _);
+        Assert.NotEqual(NativeStatus.Ok, status);
+        Assert.All(output, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
     public void AStringLongerThanTheStackBuffer_ReachesTheLibraryWhole()
     {
         var api = new FakeNativeApi { Written = 0 };

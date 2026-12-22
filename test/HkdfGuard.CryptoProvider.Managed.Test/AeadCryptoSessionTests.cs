@@ -33,6 +33,23 @@ public class AeadCryptoSessionTests
 
     [Theory]
     [MemberData(nameof(Algorithms))]
+    public void Encrypt_IntoATooSmallBuffer_IsRefused_WithoutSpendingTheBudget(AeadAlgorithm algorithm)
+    {
+        var budget = new EncryptionBudget();
+        using var cipher = NewSession(algorithm, budget: budget);
+        var plaintext = "hello world"u8.ToArray();
+
+        // One byte short of nonce + ciphertext + tag.
+        Assert.Throws<ArgumentException>(() => cipher.Encrypt(plaintext, new byte[plaintext.Length + 27]));
+        Assert.Equal(0, budget.Count);
+        Assert.All(plaintext, b => Assert.Equal(0, b)); // zeroed on this path too, as on every other
+
+        cipher.Encrypt("hello world"u8.ToArray(), new byte[plaintext.Length + 28]);
+        Assert.Equal(1, budget.Count);
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
     public void EncryptDecrypt_RoundTrips_WithAad(AeadAlgorithm algorithm)
     {
         using var cipher = NewSession(algorithm);

@@ -69,6 +69,22 @@ public class DataProtectorTests
     }
 
     [Fact]
+    public async Task Decrypt_IntoATooSmallBuffer_WritesNothingIntoIt()
+    {
+        await using var ring = await CreateRingWithOneKeyAsync();
+        var protector = ring.CreateProtector("purpose");
+        var encrypted = protector.Encrypt("SECRET-VALUE-0123456789");
+
+        var tooSmall = new char[8];
+        Assert.Throws<ArgumentException>(() => protector.Decrypt(encrypted, tooSmall));
+        Assert.All(tooSmall, c => Assert.Equal('\0', c));
+
+        var enough = new char[23];
+        Assert.Equal(23, protector.Decrypt(encrypted, enough));
+        Assert.Equal("SECRET-VALUE-0123456789", new string(enough));
+    }
+
+    [Fact]
     public void Encrypt_OnEmptyRing_ThrowsInvalidOperationException()
     {
         var ring = new KeyRing(new DefaultFormatProvider());

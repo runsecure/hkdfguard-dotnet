@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Abstractions;
 
@@ -295,7 +296,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         try
         {
             var decryptedLength = DecryptEntry(name, entry, plaintextBytes);
-            return Encoding.UTF8.GetChars(plaintextBytes[..decryptedLength], result);
+            return Utf8Plaintext.GetChars(plaintextBytes[..decryptedLength], result);
         }
         finally
         {

@@ -344,6 +344,9 @@ public class ProtectedConfigurationRootTests
     [InlineData("edited")]
     [InlineData("no payload")]
     [InlineData("too long")]
+    [InlineData("leading space")]
+    [InlineData("leading newline")]
+    [InlineData("byte-order mark")]
     public async Task AValueMarkedProtectedThatDoesntParse_Throws_RatherThanReadingAsMissing(string damage)
     {
         // Read as missing, a lookup would fall through to another source - a default, an older
@@ -355,6 +358,10 @@ public class ProtectedConfigurationRootTests
             "truncated" => good[..^3],
             "edited" => good[..^4] + "!!!!",
             "no payload" => "enc::v1",
+            // Picked up in an editor or a pipeline: still a protected value, so still reported.
+            "leading space" => " " + good,
+            "leading newline" => "\n" + good,
+            "byte-order mark" => "\uFEFF" + good,
             _ => good + new string('A', 8192),
         };
         var configurationRoot = new ConfigurationBuilder()

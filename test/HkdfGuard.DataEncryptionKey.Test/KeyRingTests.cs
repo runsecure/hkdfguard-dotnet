@@ -326,6 +326,9 @@ public class KeyRingTests
 
         Assert.True(ring.HasFormatMarker("enc::v1::cut sho"));
         Assert.False(ring.HasFormatMarker("db.internal"));
+        Assert.True(ring.HasFormatMarker("  enc::v1::abc"));
+        Assert.True(ring.HasFormatMarker("\uFEFFenc::v1::abc"));
+        Assert.False(ring.HasFormatMarker("  db.internal"));
     }
 
     [Fact]

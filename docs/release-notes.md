@@ -155,6 +155,29 @@ non-zero unused bits) with `FormatException`, as the native library does.
   that wasn't UTF-8 was checked as a different path, which usually didn't exist and so passed. Such
   a value is now refused with a `SecurityException`.
 
+- **A buffer too small for a decrypted value is left untouched.** Decrypting into a caller's
+  `Span<char>` that was too small wrote as much plaintext as fit, then threw. The protectors and
+  caches now measure first, and throw `ArgumentException` without writing anything.
+
+- **A failed native call leaves nothing in its output.** Whatever the native library wrote into
+  the output buffer is zeroed when a call fails, such as a decrypt whose authentication fails,
+  instead of relying on the library to have left it clean.
+
+- **An encrypt into a too-small buffer no longer spends the key's budget.** The managed
+  `AeadCryptoSession` checks the result size before counting the encryption.
+
+- **An encrypted configuration value may start with whitespace or a byte-order mark.**
+  `HasFormatMarker` matched only an exact prefix, so such a value read as plain text.
+
+- **Remote cache secret bodies refuse a secret property in another case.** `SecretJsonBody`
+  matched `SecretString`, `SecretBinary` and path steps by exact case, and skipped a property that
+  differed only in case, which an SDK might still have read. Such a property is now refused with
+  `InvalidDataException`; other properties are left alone, as before.
+
+- **AWS and Azure responses must be for the secret asked for.** The caches and pipeline writers
+  check the response's secret name (Secrets Manager's `Name`, exactly; Key Vault's `id`, ignoring
+  case as Key Vault does) and throw `CryptographicException` otherwise, keeping nothing from it.
+
 - **TLS options for a handler that has already sent a request are refused.** The runtime copies a
   `SocketsHttpHandler`'s TLS settings at its first request, so a CA set on a used handler was
   silently ignored, and the operating system's trust decided instead. `VaultClient` and

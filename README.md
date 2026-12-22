@@ -822,7 +822,9 @@ pipeline policy or handler, the value is passed to the cache as bytes (`SecretJs
 SDK parses a copy of the response with the value blanked; Vault's unbuffered response is read the
 same way, with no SDK above it; Google's protobuf payload is encrypted from the bytes it was deserialized into,
 and both those bytes and gRPC's pooled receive buffer are zeroed. Every buffer that held a value is
-zeroed once it is encrypted. What no library above the HTTP stack can reach are that stack's own
+zeroed once it is encrypted. Google's two are the exception to "pinned": they are gRPC's and
+protobuf's own managed arrays, so a garbage collection between deserializing and zeroing can move
+one and leave a copy that is never zeroed. What no library above the HTTP stack can reach are that stack's own
 buffers (TLS decryption, socket reads). For the same reason, the Key Vault cache refuses client
 options that log response content.
 

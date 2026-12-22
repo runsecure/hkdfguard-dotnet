@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Azure;
 using Azure.Core;
 using Azure.Security.KeyVault.Secrets;
@@ -87,14 +88,18 @@ public sealed class AzureKeyVaultSecretCache : RemoteSecretCache
         // blanked, so it isn't read here.
         using (SecretCapturePolicy.Scope(value))
         {
+            KeyVaultSecret secret;
             try
             {
-                _client.GetSecret(name);
+                secret = _client.GetSecret(name).Value;
             }
             catch (RequestFailedException e) when (e.Status == 404)
             {
                 // Missing: nothing handed over.
+                return;
             }
+
+            CheckName(secret, name);
         }
     }
 
@@ -104,14 +109,26 @@ public sealed class AzureKeyVaultSecretCache : RemoteSecretCache
         // As Fetch, on SecretClient's asynchronous pipeline; the scope flows into it.
         using (SecretCapturePolicy.Scope(value))
         {
+            KeyVaultSecret secret;
             try
             {
-                await _client.GetSecretAsync(name, cancellationToken: cancellationToken).ConfigureAwait(false);
+                secret = (await _client.GetSecretAsync(name, cancellationToken: cancellationToken).ConfigureAwait(false)).Value;
             }
             catch (RequestFailedException e) when (e.Status == 404)
             {
                 // Missing: nothing handed over.
+                return;
             }
+
+            CheckName(secret, name);
         }
+    }
+
+    // The value is already in the sink; throwing here discards it, since a fetch's values are kept
+    // only once it returns. Key Vault's names ignore case, so the answer may differ in case only.
+    private static void CheckName(KeyVaultSecret secret, string name)
+    {
+        if (!string.Equals(secret.Name, name, StringComparison.OrdinalIgnoreCase))
+            throw new CryptographicException($"Key Vault answered a request for secret '{name}' with '{secret.Name}'.");
     }
 }

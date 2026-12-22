@@ -353,6 +353,19 @@ public class ProtectedCacheTests
     }
 
     [Fact]
+    public async Task Decrypt_Chars_WithTooSmallResultBuffer_WritesNothingIntoIt()
+    {
+        // Encoding.UTF8.GetChars fills what fits before it throws: the start of the secret was
+        // left in the caller's buffer.
+        var cache = await CreateCacheAsync();
+        cache.Add("item", "top secret chars".ToCharArray());
+
+        var tooSmall = new char[8];
+        Assert.Throws<ArgumentException>(() => cache.Decrypt("item", tooSmall));
+        Assert.All(tooSmall, c => Assert.Equal('\0', c));
+    }
+
+    [Fact]
     public async Task Add_Bytes_WithNullName_RecordsExceptionAndThrows()
     {
         var cache = await CreateCacheAsync();

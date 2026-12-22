@@ -163,6 +163,8 @@ public static class SecretJsonBody
             if (!objectPath.IsEmpty)
             {
                 var isParent = reader.ValueTextEquals(objectPath[0]);
+                if (!isParent)
+                    RefuseOtherCase(ref reader, objectPath[0], null);
                 reader.Read();
                 if (isParent && reader.TokenType == JsonTokenType.StartObject)
                     ReadObject(ref reader, objectPath[1..], target);
@@ -180,6 +182,8 @@ public static class SecretJsonBody
     {
         var isText = reader.ValueTextEquals(target.TextProperty);
         var isBase64 = !isText && target.Base64Property is not null && reader.ValueTextEquals(target.Base64Property);
+        if (!isText && !isBase64)
+            RefuseOtherCase(ref reader, target.TextProperty!, target.Base64Property);
         reader.Read();
 
         if (!(isText || isBase64) || reader.TokenType != JsonTokenType.String)
@@ -198,6 +202,24 @@ public static class SecretJsonBody
         }
 
         target.Secrets.Add(((int)reader.TokenStartIndex, (int)reader.BytesConsumed));
+    }
+
+    // A property name that is one of the expected ones in another case ("secretString" for
+    // "SecretString") is refused: matched exactly, it would be passed over, and an SDK that matches
+    // names ignoring case would read the secret from it into a string. No store sends one, so it
+    // means the body isn't what this was written for.
+    private static void RefuseOtherCase(ref Utf8JsonReader reader, string expected, string? alsoExpected)
+    {
+        // Property names are short and not secret. Only a name of the right length is decoded.
+        var length = reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length;
+        if (length > 4 * Math.Max(expected.Length, alsoExpected?.Length ?? 0))
+            return;
+
+        var name = reader.GetString();
+        if (string.Equals(name, expected, StringComparison.OrdinalIgnoreCase)
+            || (alsoExpected is not null && string.Equals(name, alsoExpected, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException(
+                $"The response body has a property '{name}', which differs from '{(string.Equals(name, expected, StringComparison.OrdinalIgnoreCase) ? expected : alsoExpected)}' only in case; refusing it rather than leave a secret in it unprotected.");
     }
 
     private static void HandOver(ref Utf8JsonReader reader, bool isBase64, SecretValueSink value)

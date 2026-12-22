@@ -210,6 +210,42 @@ public class SecretJsonBodyTests
         Assert.Equal(0, cache.Decrypt("item", new byte[16]));
     }
 
+    [Theory]
+    [InlineData("""{"secretString":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"SECRETSTRING":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"secretBinary":"AAH+/w=="}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"Value":"s3cret"}""", "value", null)]
+    [InlineData("""{"SecretString":null,"secretString":"s3cret"}""", "SecretString", "SecretBinary")]
+    public async Task ASecretPropertyInAnotherCase_IsRefused_RatherThanLeftForTheSdk(string body, string text, string? base64)
+    {
+        // Matched exactly, it was passed over - nothing captured, nothing blanked - and an SDK that
+        // ignores case would read the secret from it into a string.
+        var cache = await CreateCacheAsync();
+        cache.OnFetch = (_, sink) => SecretJsonBody.Capture(new MemoryStream(Encoding.UTF8.GetBytes(body)), sink, text, base64);
+
+        var ex = Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
+        Assert.Contains("only in case", ex.Message);
+    }
+
+    [Fact]
+    public async Task APathStepInAnotherCase_IsRefused()
+    {
+        var cache = await CreateCacheAsync();
+        cache.OnFetch = (_, sink) => SecretJsonBody.Capture(
+            new MemoryStream("""{"Data":{"value":"s3cret"}}"""u8.ToArray()), sink, ["data"], "value");
+
+        Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
+    }
+
+    [Fact]
+    public async Task OtherPropertiesInAnyCase_AreLeftAlone()
+    {
+        var (redacted, cached) = await CaptureAsync("""{"Name":"n","ARN":"a","VersionId":"v","SecretString":"s3cret"}""", "SecretString", "SecretBinary");
+
+        Assert.Equal("s3cret"u8.ToArray(), cached);
+        Assert.Equal("""{"Name":"n","ARN":"a","VersionId":"v","SecretString":""}""", redacted);
+    }
+
     [Fact]
     public async Task ValuesUnderDuplicateParents_AreRefused()
     {

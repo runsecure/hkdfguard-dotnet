@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Amazon.Runtime;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
@@ -88,14 +89,22 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
         // The value reaches the sink through the client's SecretCaptureHandler; the response holds
         // it blanked, so it isn't read here.
         var request = new CapturingGetSecretValueRequest(value) { SecretId = name };
+        GetSecretValueResponse response;
         try
         {
-            (await _client.GetSecretValueAsync(request, cancellationToken).ConfigureAwait(false)).SecretBinary?.Dispose();
+            response = await _client.GetSecretValueAsync(request, cancellationToken).ConfigureAwait(false);
         }
         catch (ResourceNotFoundException)
         {
             // Missing: nothing handed over.
+            return;
         }
+
+        response.SecretBinary?.Dispose();
+        // The value is already in the sink; throwing here discards it, since a fetch's values are
+        // kept only once it returns. Names are exact in Secrets Manager, and this cache asks by name.
+        if (!string.Equals(response.Name, name, StringComparison.Ordinal))
+            throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with '{response.Name}'.");
     }
 
     /// <summary>The cache's own client, for tests to observe.</summary>

@@ -44,6 +44,9 @@ namespace HkdfGuard.Cache.GoogleSecretManager;
 /// cache's client also zeroes the pooled buffer gRPC received the message into (see
 /// ReceiveBufferScrubber), which gRPC would otherwise return to the shared ArrayPool uncleared. What
 /// can't be zeroed is below gRPC: the HTTP/2 stack's own buffers (TLS decryption, socket reads).
+/// Unlike the other caches' pinned buffers, both of those arrays are gRPC's and protobuf's ordinary
+/// managed arrays: a garbage collection in the moment between deserializing and zeroing can move
+/// one and leave its old copy in freed memory. Nothing above gRPC's deserializer can prevent that.
 /// DecryptAsync and GetMaxDecryptedLengthAsync fetch with AccessSecretVersionAsync, so a miss doesn't
 /// block a thread.
 /// </para>

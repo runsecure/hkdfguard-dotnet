@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Azure;
 using Azure.Core;
@@ -100,7 +101,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
         using (PipelineSecretCapturePolicy.Scope(body =>
                {
                    read.Clear();
-                   ProtectValues(body, requests, read);
+                   ProtectValues(body, name, requests, read);
                }))
         {
             try
@@ -118,10 +119,12 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
             values.Add(fileName, value);
     }
 
-    // Encrypts the top-level value of a Get Secret body, and each requested key it holds.
-    private void ProtectValues(ReadOnlySpan<byte> body, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
+    // Encrypts the top-level value of a Get Secret body, and each requested key it holds, once the
+    // body's id shows it answers the request for name.
+    private void ProtectValues(ReadOnlySpan<byte> body, string name, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
     {
         var reader = new Utf8JsonReader(body);
+        string? id = null;
         try
         {
             if (!StartsObject(ref reader))
@@ -129,6 +132,14 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
 
             while (NextProperty(ref reader))
             {
+                if (reader.ValueTextEquals("id"))
+                {
+                    reader.Read();
+                    id = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    reader.Skip();
+                    continue;
+                }
+
                 var isValue = reader.ValueTextEquals("value");
                 reader.Read();
                 if (!isValue || reader.TokenType != JsonTokenType.String)
@@ -148,11 +159,39 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
                     ArrayUtility.ZeroMemory(text);
                 }
             }
+
+            // The values are encrypted already; dropping them keeps them from being handed over
+            // under name.
+            var answered = SecretNameOf(id);
+            if (!string.Equals(answered, name, StringComparison.OrdinalIgnoreCase))
+            {
+                values.Clear();
+                throw new CryptographicException($"Key Vault answered a request for secret '{name}' with '{answered ?? id}'.");
+            }
         }
         catch (JsonException e)
         {
             // Not chained: the reader's message quotes the byte it rejected, which may be in the secret.
             throw new InvalidDataException($"The response body isn't valid JSON (at byte {e.BytePositionInLine} of line {e.LineNumber}).");
+        }
+    }
+
+    // The secret's name in a Get Secret id, as SecretClient reads it; null if there's no id or it isn't
+    // a secret's. Key Vault's names ignore case, so the answer may differ from the request in case only.
+    private static string? SecretNameOf(string? id)
+    {
+        // KeyVaultSecretIdentifier takes any collection's id: a key's or a certificate's included.
+        if (id is null || !Uri.TryCreate(id, UriKind.Absolute, out var uri)
+            || uri.Segments.Length < 3 || !string.Equals(uri.Segments[1], "secrets/", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        try
+        {
+            return new KeyVaultSecretIdentifier(uri).Name;
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 }

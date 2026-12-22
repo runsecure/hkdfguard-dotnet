@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.DataEncryptionKey.Protector;
 
@@ -100,7 +101,7 @@ internal sealed class DataProtector(
                 try
                 {
                     var bytesWritten = key.Decrypt(value, _aad, plaintextBytes);
-                    return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                    return Utf8Plaintext.GetChars(plaintextBytes[..bytesWritten], result);
                 }
                 finally
                 {

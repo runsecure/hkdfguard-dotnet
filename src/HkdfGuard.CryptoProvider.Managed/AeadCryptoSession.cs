@@ -183,6 +183,11 @@ internal abstract class AeadCryptoSession<TCipher> : AeadCryptoSession
                 HkdfGuardTelemetry.CryptoProviderManaged.LogSensitiveOperation(activity, ActivityNames.CryptoProviderManaged.Encrypt,
                     (AttributeNames.PlaintextLength, plaintext.Length), (AttributeNames.AadLength, aad.Length));
 
+            // Before the budget: a call refused for its buffer encrypts nothing, so it must not
+            // count against the key's limit.
+            if (result.Length < NonceSize + plaintext.Length + TagSize)
+                throw new ArgumentException("Result buffer too small.", nameof(result));
+
             if (_budget.Consume())
             {
                 activity?.AddEvent(new ActivityEvent(EventNames.EncryptionBudgetWarning, tags: new ActivityTagsCollection

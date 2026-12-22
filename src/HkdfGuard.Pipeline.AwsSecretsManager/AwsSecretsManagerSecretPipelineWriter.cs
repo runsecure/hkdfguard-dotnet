@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Amazon.Runtime;
 using Amazon.SecretsManager;
@@ -100,7 +101,7 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
         var request = new PipelineGetSecretValueRequest(body =>
         {
             read.Clear();
-            ProtectValues(body, requests, read);
+            ProtectValues(body, name, requests, read);
         })
         {
             SecretId = name,
@@ -120,10 +121,12 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
             values.Add(fileName, value);
     }
 
-    // Encrypts the top-level SecretString of a GetSecretValue body, and each requested key it holds.
-    private void ProtectValues(ReadOnlySpan<byte> body, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
+    // Encrypts the top-level SecretString of a GetSecretValue body, and each requested key it holds,
+    // once the body's Name shows it answers the request for name.
+    private void ProtectValues(ReadOnlySpan<byte> body, string name, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
     {
         var reader = new Utf8JsonReader(body);
+        string? answered = null;
         try
         {
             if (!StartsObject(ref reader))
@@ -131,6 +134,14 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
 
             while (NextProperty(ref reader))
             {
+                if (reader.ValueTextEquals("Name"))
+                {
+                    reader.Read();
+                    answered = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    reader.Skip();
+                    continue;
+                }
+
                 var isText = reader.ValueTextEquals("SecretString");
                 var isBinary = !isText && reader.ValueTextEquals("SecretBinary");
                 reader.Read();
@@ -144,6 +155,14 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
                     throw new InvalidDataException("A SecretBinary can't be protected: the pipeline protector encrypts text.");
 
                 ProtectSecretString(ref reader, requests, values);
+            }
+
+            // Secrets Manager's names are case-sensitive, so the answer must match exactly. The values
+            // are encrypted already; dropping them keeps them from being handed over under name.
+            if (!string.Equals(answered, name, StringComparison.Ordinal))
+            {
+                values.Clear();
+                throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with '{answered}'.");
             }
         }
         catch (JsonException e)

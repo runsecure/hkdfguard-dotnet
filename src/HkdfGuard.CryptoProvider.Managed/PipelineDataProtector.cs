@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.CryptoProvider.Managed;
 
@@ -246,7 +247,7 @@ public sealed class PipelineDataProtector : IPipelineDataProtector
                 {
                     if (!AeadValueCodec.TryOpen(session, value, aad, plaintextBytes, out var bytesWritten))
                         throw new ObjectDisposedException(GetType().FullName);
-                    return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                    return Utf8Plaintext.GetChars(plaintextBytes[..bytesWritten], result);
                 }
                 finally
                 {

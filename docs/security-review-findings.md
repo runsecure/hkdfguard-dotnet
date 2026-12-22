@@ -285,6 +285,20 @@ Found while verifying L13, and fixed:
 
 The remaining minor notes (native decrypt failure, partial plaintext, Google payload, budget order, format marker, JSON property match, response name) have no scenario with real impact. Fix each when its code is next changed. Pick up the response-name check if group 2's refetch work touches the AWS or Azure caches.
 
+**Status (2026-12-21, uncommitted in .NET):** done. Each test below fails without its fix.
+
+| Item | State in .NET |
+|---|---|
+| Native decrypt failure | Done. `NativeBinding.Complete` zeroes the output buffer on any status but success, whatever the library left there. Tested with a fake library that writes plaintext and then reports an authentication failure. |
+| Partial plaintext | Done. Confirmed first: `Encoding.UTF8.GetChars` into a too-small span left "SECRET-V" in it before throwing. A shared `Utf8Plaintext.GetChars` counts the characters first and throws `ArgumentException` without writing. It replaces the direct call in `ProtectedCacheBase`, `DataProtector`, `PipelineDataProtector`, `JsonSecretsFileReadOnlyCache` and `FilePerSecretCache`. Tests cover the cache and the protector. |
+| Google payload | Documented, not changed. The SDK's `ByteString` and gRPC's receive buffer are managed arrays that the GC may move and copy before they're zeroed; the library has no hook to pin them. Said in the cache's and pipeline writer's class docs and in the README's "A secret never becomes a `string`" section. |
+| Budget order | Done. `AeadCryptoSession.TryEncrypt` checks the result size before consuming the budget. Tested by exhausting a small budget after refused calls. |
+| Format marker | Done. `HasFormatMarker` ignores leading whitespace and a byte-order mark; its only caller is `ProtectedConfigurationRoot`. Tests cover a leading space, a newline and a BOM. |
+| JSON property match | Done. `SecretJsonBody` refuses a path step, `SecretString` or `SecretBinary` that matches only in another case, with `InvalidDataException`. Other properties are still skipped in any case. |
+| Response name | Done, in the caches and the pipeline writers. AWS compares the response `Name` exactly (names are case-sensitive and are never ARNs here); Azure reads the name from the `id` and compares ignoring case, refusing an id outside `secrets/`. A mismatch throws `CryptographicException` and nothing from the response is kept: the caches' sink values are discarded and the writers' encrypted values are cleared. |
+
+Full .NET run: all 26 test projects pass.
+
 ---
 
 ## Medium

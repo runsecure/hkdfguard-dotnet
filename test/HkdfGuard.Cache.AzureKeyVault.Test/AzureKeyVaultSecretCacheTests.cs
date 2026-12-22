@@ -261,6 +261,33 @@ public class AzureKeyVaultSecretCacheTests
         Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
     }
 
+    [Theory]
+    [InlineData("other")]
+    [InlineData("item-2")]
+    public async Task AResponseForAnotherSecret_IsRefused_AndNothingIsCached(string answered)
+    {
+        var (cache, vault) = await CreateAsync();
+        vault.RawBody = $$"""{"value":"not-items-value","id":"{{FakeKeyVault.VaultUri.AbsoluteUri}}secrets/{{answered}}/0123456789abcdef0123456789abcdef"}""";
+
+        var ex = Assert.Throws<System.Security.Cryptography.CryptographicException>(() => cache.Decrypt("item", new byte[32]));
+        Assert.Contains("'item'", ex.Message);
+
+        // Nothing from the refused answer was kept: the next lookup asks again.
+        vault.RawBody = null;
+        vault.Set("item", "right");
+        Assert.Equal("right", DecryptString(cache, "item"));
+        Assert.Equal(2, vault.Gets.Count);
+    }
+
+    [Fact]
+    public async Task AResponseForTheSameSecretInAnotherCase_IsAccepted_AsKeyVaultIgnoresCase()
+    {
+        var (cache, vault) = await CreateAsync();
+        vault.RawBody = $$"""{"value":"s3cret","id":"{{FakeKeyVault.VaultUri.AbsoluteUri}}secrets/ITEM/0123456789abcdef0123456789abcdef"}""";
+
+        Assert.Equal("s3cret", DecryptString(cache, "item"));
+    }
+
     [Fact]
     public async Task ACredentialFailure_Propagates()
     {
