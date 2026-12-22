@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security;
+using HkdfGuard.Internal;
 using HkdfGuard.Native.Interop.Internal;
 using HkdfGuard.Native.Interop.Test.TestHelpers;
 
@@ -57,6 +58,61 @@ public class MacOsNativeLibraryLoaderTests
 
     private static void Verify(Dictionary<string, UnixFileStatus> filesystem, string path, uint[] owners)
         => MacOsNativeLibraryLoader.VerifyLocation(path, p => filesystem[p], owners);
+
+    // --- Extended ACLs --------------------------------------------------------------------------
+
+    private static Dictionary<string, UnixFileStatus> WithGrant(Dictionary<string, UnixFileStatus> filesystem, string path, AclWriteGrant grant)
+    {
+        filesystem[path] = filesystem[path] with { AclWriteGrants = [grant] };
+        return filesystem;
+    }
+
+    [Fact]
+    public void VerifyLocation_RefusesAnAclLettingAnotherUserWriteTheInstallFolder()
+    {
+        var fs = WithGrant(SystemInstall(), "/Library/Application Support/HkdfGuard/v1", new AclWriteGrant(false, OtherUser));
+
+        var ex = Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners));
+        Assert.Contains("access control list entry that lets uid 502", ex.Message);
+    }
+
+    [Fact]
+    public void VerifyLocation_RefusesAnAclLettingAGroupWriteTheFile_EvenTheAdminGroup()
+    {
+        var fs = WithGrant(SystemInstall(), MacOsNativeLibraryLoader.SystemPath, new AclWriteGrant(true, Admin));
+
+        var ex = Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners));
+        Assert.Contains("group 80", ex.Message);
+    }
+
+    [Fact]
+    public void VerifyLocation_RefusesAnAclEntryWhosePrincipalCantBeResolved()
+    {
+        var fs = WithGrant(UserInstall(), $"{Home}/.hkdfguard", AclWriteGrant.Unknown);
+
+        Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.UserPath(Home), UserOwners));
+    }
+
+    [Fact]
+    public void VerifyLocation_AcceptsAclGrantsTheModeBitsWouldAllow()
+    {
+        // The install's owner may be granted what it owns already; the admin group may write the
+        // shared system directories above an install, as group-write there is accepted too.
+        var system = WithGrant(SystemInstall(), "/Library/Application Support", new AclWriteGrant(true, Admin));
+        Verify(system, MacOsNativeLibraryLoader.SystemPath, SystemOwners);
+
+        var user = WithGrant(UserInstall(), $"{Home}/.hkdfguard/v1", new AclWriteGrant(false, User));
+        Verify(user, MacOsNativeLibraryLoader.UserPath(Home), UserOwners);
+    }
+
+    [InstalledMacOsLibraryFact]
+    public void VerifyLocation_TheInstalledLibrary_WithItsRealAcls_IsAccepted()
+    {
+        var (path, isSystem) = MacOsTestEnvironment.InstalledLibrary!.Value;
+        uint[] owners = isSystem ? [0] : [0, MacOsNative.GetEffectiveUserId()];
+
+        MacOsNativeLibraryLoader.VerifyLocation(path, MacOsNative.GetStatus, owners);
+    }
 
     // --- Platform -------------------------------------------------------------------------------
 
@@ -550,6 +606,7 @@ public class MacOsNativeLibraryLoaderTests
             "var verified = Snapshot(path, MacOsNative.GetIdentity);",
             "VerifyLocation(path,",
             "VerifySignature(path, MacOsNative.CheckCodeSignature);",
+            "VerifyNotRevoked(path, MacOsNative.CheckCodeSignatureRevocation);",
             "RefuseShadowedDependencies(head,",
             "loaded: false);",
             "NativeLibrary.Load(path);",
@@ -808,6 +865,43 @@ public class MacOsNativeLibraryLoaderTests
 
         Assert.Contains("MFW3T8R8J3", ex.Message);
         Assert.Contains(osStatus.ToString(), ex.Message);
+    }
+
+    [Theory]
+    [InlineData(-67820)]       // errSecCertificateRevoked
+    [InlineData(-66992)]       // errSecCSRevokedNotarization
+    [InlineData(-2147409652)]  // CSSMERR_TP_CERT_REVOKED
+    public void VerifyNotRevoked_RefusesADefiniteRevocation(int osStatus)
+    {
+        string? checkedRequirement = null;
+        var ex = Assert.Throws<SecurityException>(() => MacOsNativeLibraryLoader.VerifyNotRevoked("/x.dylib", (_, requirement) =>
+        {
+            checkedRequirement = requirement;
+            return osStatus;
+        }));
+
+        Assert.Equal(MacOsNativeLibraryLoader.CodeRequirement, checkedRequirement);
+        Assert.Contains("revoked", ex.Message);
+        Assert.Contains(osStatus.ToString(), ex.Message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-67635)] // errSecIncompleteCertRevocationCheck
+    [InlineData(-67636)] // errSecNetworkFailure: the revocation servers unreachable
+    [InlineData(-67050)] // anything else; the first pass already decided validity
+    public void VerifyNotRevoked_LetsTheLoadContinue_WhenRevocationCannotBeEstablished(int osStatus)
+        => MacOsNativeLibraryLoader.VerifyNotRevoked("/x.dylib", (_, _) => osStatus);
+
+    [InstalledMacOsLibraryFact]
+    public void TheInstalledLibrary_PassesTheRevocationPass()
+    {
+        // The real Security framework call with kSecCSEnforceRevocationChecks. Online this is 0;
+        // offline it may be a network or incomplete-check status, which the policy lets through.
+        var status = MacOsNative.CheckCodeSignatureRevocation(MacOsTestEnvironment.InstalledLibrary!.Value.Path, MacOsNativeLibraryLoader.CodeRequirement);
+
+        Assert.False(MacOsRevocationPolicy.Refuses(status), $"OSStatus {status}");
+        MacOsNativeLibraryLoader.VerifyNotRevoked(MacOsTestEnvironment.InstalledLibrary!.Value.Path, MacOsNative.CheckCodeSignatureRevocation);
     }
 
     // --- What dyld loads ------------------------------------------------------------------------

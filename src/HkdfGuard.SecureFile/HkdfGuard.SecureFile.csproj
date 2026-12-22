@@ -13,6 +13,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The system-library rule its DllImport resolver follows, shared with the other assembly that has one. -->
+    <Compile Include="..\Shared\SystemLibraries.cs" Link="Internal\SystemLibraries.cs" />
+    <!-- The macOS extended-ACL reader its Unix trust checks use, shared likewise. -->
+    <Compile Include="..\Shared\MacOsAcl.cs" Link="Internal\MacOsAcl.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
   </ItemGroup>
 

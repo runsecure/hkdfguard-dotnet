@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.SecureFile;
 
@@ -34,6 +35,9 @@ internal static unsafe partial class UnixNative
     private const ushort DirectoryType = 0x4000; // S_IFDIR
     private const ushort SymbolicLink = 0xA000;  // S_IFLNK
     private const ushort PermissionMask = 0x0FFF;
+
+    // Before any import here is resolved: libc.so.6 and libSystem are loaded only from the system.
+    static UnixNative() => SystemLibraryResolver.EnsureRegistered();
 
     private const int ENOENT = 2;
     private const int EACCES = 13;
@@ -92,6 +96,9 @@ internal static unsafe partial class UnixNative
         }
 
         status = Decode(*(ushort*)(buffer + 4), *(uint*)(buffer + 16), *(uint*)(buffer + 20));
+        // A symbolic link's own ACL decides nothing: only its owner is checked, then its target.
+        if (status.Type != UnixFileType.SymbolicLink && OperatingSystem.IsMacOS())
+            status = status with { AclWriteGrants = MacOsAcl.WriteGrants(path) };
         return 0;
     }
 
@@ -107,10 +114,11 @@ internal static unsafe partial class UnixNative
         return new UnixFileStatus(uid, gid, (UnixFileMode)(mode & PermissionMask), type);
     }
 
-    // Without AssemblyDirectory the runtime calls dlopen with the bare name, which matches the
-    // libc.so.6 the process already has; its default would first try one beside this assembly by
-    // absolute path, which a copy planted in the application folder could answer. (lstat below is
-    // already an absolute path.)
+    // SystemLibraryResolver loads libc.so.6 by its bare name, which the dynamic linker matches to the
+    // copy the process already has. DefaultDllImportSearchPaths alone isn't enough: the runtime
+    // tries the application's native search directories - a self-contained application's folder -
+    // before it looks at the attribute, so a copy planted there was loaded (finding L1). The
+    // attribute stays as a second line, should a resolver ever decline.
     [LibraryImport(LinuxLibC, EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static partial int statx(int dirfd, string path, int flags, uint mask, byte* buffer);

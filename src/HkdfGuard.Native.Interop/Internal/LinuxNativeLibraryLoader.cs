@@ -272,7 +272,16 @@ internal static class LinuxNativeLibraryLoader
     /// Every value each dynamic-linker variable has had: in the environment the process started
     /// with (<paramref name="initialEnvironment"/>, /proc/self/environ's NUL-separated block, if it
     /// could be read) and in the current one.
+    /// <para>
+    /// Each entry is decoded on its own, strictly. The dynamic linker read the bytes; a lossy
+    /// decoding of a value that isn't UTF-8 would name some other path - often one that doesn't
+    /// exist, which the checks allow - so such a value of one of these variables is refused rather
+    /// than checked. Any other variable's bytes are never decoded.
+    /// </para>
     /// </summary>
+    /// <exception cref="SecurityException">A dynamic-linker variable's initial value isn't valid UTF-8.</exception>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     internal static IReadOnlyDictionary<string, IReadOnlyList<string>> ReadEnvironment(Func<string, string?> current, byte[]? initialEnvironment)
     {
         string[] names = [LibraryPathVariable, PreloadVariable, AuditVariable];
@@ -280,11 +289,32 @@ internal static class LinuxNativeLibraryLoader
 
         if (initialEnvironment is not null)
         {
-            foreach (var entry in Encoding.UTF8.GetString(initialEnvironment).Split('\0'))
+            ReadOnlySpan<byte> rest = initialEnvironment;
+            while (!rest.IsEmpty)
             {
-                var equals = entry.IndexOf('=');
-                if (equals > 0 && values.TryGetValue(entry[..equals], out var list))
-                    list.Add(entry[(equals + 1)..]);
+                var end = rest.IndexOf((byte)0);
+                var entry = end < 0 ? rest : rest[..end];
+                rest = end < 0 ? [] : rest[(end + 1)..];
+
+                var equals = entry.IndexOf((byte)'=');
+                if (equals <= 0)
+                    continue;
+                // The names are ASCII, so a name that isn't is none of them.
+                if (!Ascii.IsValid(entry[..equals]))
+                    continue;
+                var name = Encoding.ASCII.GetString(entry[..equals]);
+                if (!values.TryGetValue(name, out var list))
+                    continue;
+
+                try
+                {
+                    list.Add(StrictUtf8.GetString(entry[(equals + 1)..]));
+                }
+                catch (DecoderFallbackException e)
+                {
+                    throw new SecurityException(
+                        $"{name} was set, when this process started, to a value that isn't valid UTF-8, so the locations the dynamic linker could load the HkdfGuard native library's dependencies from can't be checked. Start the process without it, or with a UTF-8 path.", e);
+                }
             }
         }
 

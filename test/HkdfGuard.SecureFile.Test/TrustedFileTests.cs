@@ -101,6 +101,69 @@ public class TrustedFileTests
     }
 
     [Fact]
+    public void Read_AFileWhoseAclLetsEveryoneWrite_IsRefused_OnMacOs()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return; // Linux's POSIX ACLs show in the group bits, which are checked already.
+
+        using var folder = new TrustedTempDirectory();
+        var path = folder.Write("secret.json", "{}");
+        Assert.Equal("{}", System.Text.Encoding.UTF8.GetString(TrustedFile.Read(path, folder.Trust, 1024)));
+
+        // The mode bits stay 0644; only the ACL changes.
+        ChmodAcl("+a", "everyone allow write", path);
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => TrustedFile.Read(path, folder.Trust, 1024));
+        Assert.Contains("access control list", ex.Message);
+    }
+
+    [Fact]
+    public void Read_InAFolderWhoseAclLetsEveryoneAddFiles_IsRefused_OnMacOs()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        using var folder = new TrustedTempDirectory();
+        var path = folder.Write("secret.json", "{}");
+        ChmodAcl("+a", "everyone allow add_file,delete_child", folder.Path);
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => TrustedFile.Read(path, folder.Trust, 1024));
+        Assert.Contains(folder.Path, ex.Message);
+    }
+
+    [Fact]
+    public void Read_AnAclThatOnlyDeniesOrOnlyGrantsReading_IsAccepted_OnMacOs()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        using var folder = new TrustedTempDirectory();
+        var path = folder.Write("secret.json", "{}");
+        // As a home folder has: "group:everyone deny delete".
+        ChmodAcl("+a", "everyone deny delete", folder.Path);
+        try
+        {
+            ChmodAcl("+a", "everyone allow read", path);
+
+            Assert.Equal("{}", System.Text.Encoding.UTF8.GetString(TrustedFile.Read(path, folder.Trust, 1024)));
+        }
+        finally
+        {
+            // Or the folder couldn't be deleted.
+            ChmodAcl("-N", null, folder.Path);
+        }
+    }
+
+    private static void ChmodAcl(string operation, string? entry, string path)
+    {
+        string[] arguments = entry is null ? [operation, path] : [operation, entry, path];
+        using var chmod = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/bin/chmod", arguments) { RedirectStandardError = true })!;
+        var error = chmod.StandardError.ReadToEnd();
+        chmod.WaitForExit();
+        Assert.True(chmod.ExitCode == 0, $"chmod {operation} '{entry}' failed: {error}");
+    }
+
+    [Fact]
     public void Read_AFileTheUserOwns_IsRefusedByDefault()
     {
         using var folder = new TrustedTempDirectory();

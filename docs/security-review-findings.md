@@ -240,6 +240,24 @@ To verify on Windows, run elevated in both Windows PowerShell 5.1 and PowerShell
 - **L15.** Key both guards on device and inode (or file ID on Windows) from the handle `TrustedFile` already opens, rather than on a resolved path, which can change between check and use.
 - **Minor notes.** The macOS revocation and ACL items are decisions rather than bugs: either document the limits or enforce them. The environment-check note needs only strict decoding.
 
+**Status (2026-12-21, uncommitted in .NET):** done.
+
+Decisions:
+
+- **L15** is documented and closed rather than changed. Only the native library touches key files (spec D13), so no managed handle exists to read a file ID from. The native library already refuses symbolic links (and on Windows junctions, SUBST drives and short names). What a path comparison can't see is a hard link, a copy, or a case variant on macOS.
+- **macOS revocation** is enforced, soft-failing offline as Windows does.
+- **macOS ACLs** are enforced.
+
+| Item | State in .NET |
+|---|---|
+| L1 | Done and verified on Linux (Docker, arm64, .NET 10, self-contained). With a `libc.so.6` copied into the application folder, `/proc/self/maps` showed the planted copy serving `TrustedFile`'s `statx`. After the fix, only the system copy is mapped. The Interop resolver's rule moved to `src/Shared/SystemLibraries.cs`, compiled into both assemblies. `HkdfGuard.SecureFile` has its own `SystemLibraryResolver`, which `UnixNative` and `WindowsNative` install from their static constructors before any import is resolved. This also covers `kernel32.dll` on Windows, which the same probe order affected. Tests: every class with a bare-name import installs the resolver (fails without the static constructor), plus the routing rule. |
+| L15 | Documented in `NativeCryptoProviderFactory` and `KeyRingBuilder`. The guards catch configuration mistakes by comparing the path as given. There is no cryptographic break, since each algorithm's key is derived from the DEK separately. |
+| Linux environment check | Done. Each `/proc/self/environ` entry is decoded on its own and strictly. A non-UTF-8 value of `LD_LIBRARY_PATH`, `LD_PRELOAD` or `LD_AUDIT` is refused with a `SecurityException`; lossy decoding checked a different path, which usually didn't exist and so passed. Other variables' bytes are never decoded. Tests fail with the old decoding. |
+| macOS revocation | Done. After the signature check, a second `SecStaticCodeCheckValidity` with `kSecCSEnforceRevocationChecks` runs. `MacOsRevocationPolicy` refuses only `errSecCertificateRevoked`, `errSecCSRevokedNotarization` and `CSSMERR_TP_CERT_REVOKED` (values taken from the SDK headers); anything else, such as an unreachable server, lets the load continue. The installed, signed library passes the real call (status 0). A revoked signature couldn't be produced here, so the refusal is tested only through the policy. |
+| macOS ACLs | Done. `src/Shared/MacOsAcl.cs` reads a path's own extended ACL (`acl_get_link_np`) and returns each allow entry granting a write-type right, with its principal resolved through `mbr_uuid_to_id`. Inherit-only and deny entries are skipped. `TrustedFile` refuses a grant to anyone but root, a trusted user or a trusted group. The loader refuses anyone but the install's owners, plus the admin groups on the shared system directories (as it already allows for group-write). Real `chmod +a` tests on this Mac: an allow-write entry on the file or the folder is refused (the tests fail without the ACL read), while a deny entry or a read-only grant is accepted. The installed library's real path passes. |
+
+Full .NET run: all 24 test projects pass.
+
 ### Group 8. What ships
 
 **Findings:** [L13](#l13-docker-image-bakes-in-the-working-tree), [L14](#l14-test-only-access-in-shipped-assemblies).

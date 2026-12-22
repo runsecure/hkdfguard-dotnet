@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Native.Interop.Internal;
 
@@ -85,40 +86,13 @@ internal static class NativeLibraryResolver
 
     /// <summary>
     /// Where a system library this assembly imports is loaded from, exactly and with no search; null
-    /// for a name that isn't one, which gets the runtime's default resolution. Left to that default,
-    /// every import is first tried in each of the host's native search directories - for a
-    /// self-contained or single-file application, the application folder - before
-    /// DefaultDllImportSearchPaths is looked at, so a wintrust.dll or libc.so.6 planted there would
-    /// answer the signature and ownership checks.
-    /// <list type="bullet">
-    /// <item>Windows: a bare DLL name is loaded from the system directory by absolute path.</item>
-    /// <item>Linux: libc.so.6 by that bare name, which the dynamic linker matches to the copy the
-    /// process already has loaded before it searches anywhere.</item>
-    /// <item>macOS: the absolute path the import names, as it is.</item>
-    /// </list>
+    /// for a name that isn't one. The rule is <see cref="SystemLibraries.PathOf"/>, shared with
+    /// HkdfGuard.SecureFile's resolver.
     /// </summary>
-    /// <param name="libraryName">The import's library name.</param>
-    /// <param name="isPlatform">Whether this is the given platform.</param>
-    /// <param name="systemDirectory">The Windows system directory (GetSystemDirectory, not an environment variable).</param>
     internal static string? SystemLibraryPath(string libraryName, Func<OSPlatform, bool> isPlatform, string systemDirectory)
-    {
-        if (isPlatform(OSPlatform.Windows))
-            return libraryName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && libraryName.AsSpan().IndexOfAny('\\', '/', ':') < 0
-                ? $"{systemDirectory.TrimEnd('\\')}\\{libraryName}"
-                : null;
+        => SystemLibraries.PathOf(libraryName, isPlatform, systemDirectory);
 
-        if (isPlatform(OSPlatform.Linux))
-            return libraryName == "libc.so.6" ? libraryName : null;
-
-        return isPlatform(OSPlatform.OSX) && libraryName.StartsWith('/') ? libraryName : null;
-    }
-
-    // The single-argument load is the platform's own (LoadLibraryEx, dlopen) with the name as given:
-    // no native search directories, no assembly directory, no name variations.
-    private static IntPtr LoadSystemLibrary(string libraryName)
-        => SystemLibraryPath(libraryName, RuntimeInformation.IsOSPlatform, Environment.SystemDirectory) is { } path
-            ? NativeLibrary.Load(path)
-            : IntPtr.Zero;
+    private static IntPtr LoadSystemLibrary(string libraryName) => SystemLibraries.Load(libraryName);
 
     private static PlatformNotSupportedException WrongPlatform(string libraryName)
         => new($"The HkdfGuard KMS library '{libraryName}' is another platform's; it is never loaded here, nor searched for.");

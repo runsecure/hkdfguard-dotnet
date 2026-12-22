@@ -122,6 +122,29 @@ non-zero unused bits) with `FormatException`, as the native library does.
   until `FileTrust` names that account.** The client key and the key stores are read into pinned
   memory. `TrustedFile` gains synchronous `Read` overloads for this.
 
+- **`TrustedFile`'s checks always use the system's own libc and kernel32.** In a self-contained
+  application, a `libc.so.6` (Linux) or `kernel32.dll` (Windows) placed in the application's folder
+  was loaded ahead of the system's, despite `DefaultDllImportSearchPaths`, and answered the calls
+  that decide whether a file can be trusted. `HkdfGuard.SecureFile` now has the same resolver rule
+  as `HkdfGuard.Native.Interop`: system libraries are loaded from where the system keeps them, with
+  no search.
+
+- **On macOS, an extended ACL counts as permissions.** `TrustedFile` and the native loader checked
+  only owners and mode bits, so `chmod +a "everyone allow write"` on a trusted file or a folder
+  above it went unseen. An ACL entry that lets anyone else change a file or folder (write, append,
+  add or delete entries, write attributes or the ACL, change the owner) now refuses it, as the
+  same grant in the mode bits would. Entries that deny, that only grant reading, or that only pass
+  to new children are ignored, so a home folder's `everyone deny delete` is fine.
+
+- **The macOS native loader checks revocation.** After the code-signature check, a second pass asks
+  Apple's servers whether the signing certificate, or the notarization, has been revoked, and
+  refuses the library if so. As on Windows, a host that can't reach them still loads it.
+
+- **The Linux native loader refuses a dynamic-linker variable it can't read.** `LD_LIBRARY_PATH`,
+  `LD_PRELOAD` and `LD_AUDIT`, as the process started with them, were decoded lossily, so a path
+  that wasn't UTF-8 was checked as a different path, which usually didn't exist and so passed. Such
+  a value is now refused with a `SecurityException`.
+
 - **TLS options for a handler that has already sent a request are refused.** The runtime copies a
   `SocketsHttpHandler`'s TLS settings at its first request, so a CA set on a used handler was
   silently ignored, and the operating system's trust decided instead. `VaultClient` and

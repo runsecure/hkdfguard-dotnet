@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Native.Interop.Internal;
 
@@ -40,15 +41,19 @@ internal static unsafe partial class MacOsNative
     private const uint KCFStringEncodingUtf8 = 0x08000100;
     private const uint KSecCSCheckAllArchitectures = 1 << 0;
     private const uint KSecCSStrictValidate = 1 << 4;
+    private const uint KSecCSEnforceRevocationChecks = 1u << 30;
 
-    /// <summary>lstat: describes the path itself, never what a symbolic link points to.</summary>
-    /// <exception cref="IOException">lstat failed</exception>
+    /// <summary>
+    /// lstat: describes the path itself, never what a symbolic link points to; with, for anything
+    /// but a symbolic link, who its extended ACL lets change it.
+    /// </summary>
+    /// <exception cref="IOException">lstat, or reading the ACL, failed</exception>
     public static UnixFileStatus GetStatus(string path)
     {
         var errno = TryGetStatus(path, out var status);
         if (errno != 0)
             throw new IOException($"lstat('{path}') failed with errno {errno}.");
-        return status;
+        return status.Type == UnixFileType.SymbolicLink ? status : status with { AclWriteGrants = MacOsAcl.WriteGrants(path) };
     }
 
     /// <summary>
@@ -155,6 +160,18 @@ internal static unsafe partial class MacOsNative
     /// </summary>
     /// <returns>0 (errSecSuccess) if valid and satisfied, otherwise the failing OSStatus.</returns>
     public static int CheckCodeSignature(string path, string requirementText)
+        => CheckCodeSignature(path, requirementText, KSecCSCheckAllArchitectures | KSecCSStrictValidate);
+
+    /// <summary>
+    /// <see cref="CheckCodeSignature(string, string)"/> with kSecCSEnforceRevocationChecks: the
+    /// signer's certificates are checked for revocation with Apple's servers, whatever the user's
+    /// preference. Which results refuse the load is <see cref="MacOsRevocationPolicy"/>'s to say.
+    /// </summary>
+    /// <returns>0 (errSecSuccess) if valid, satisfied and not revoked, otherwise the failing OSStatus.</returns>
+    public static int CheckCodeSignatureRevocation(string path, string requirementText)
+        => CheckCodeSignature(path, requirementText, KSecCSCheckAllArchitectures | KSecCSStrictValidate | KSecCSEnforceRevocationChecks);
+
+    private static int CheckCodeSignature(string path, string requirementText, uint flags)
     {
         IntPtr url = 0, code = 0, requirementString = 0, requirement = 0;
         try
@@ -177,7 +194,7 @@ internal static unsafe partial class MacOsNative
             if (status != 0)
                 return status;
 
-            return SecStaticCodeCheckValidity(code, KSecCSCheckAllArchitectures | KSecCSStrictValidate, requirement);
+            return SecStaticCodeCheckValidity(code, flags, requirement);
         }
         finally
         {

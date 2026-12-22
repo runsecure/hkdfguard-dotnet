@@ -21,6 +21,14 @@ namespace HkdfGuard.Native;
 /// each (service, key file) was first opened with, for the life of the process, and refuses to
 /// open it under the other.
 /// </para>
+/// <para>
+/// The guard is for configuration mistakes, and compares the key file path as given (ignoring case
+/// on Windows only). It never looks at the file - only the native library does (spec D13) - so it
+/// can't tell that two paths name one file: a hard link, a copy, or on macOS a spelling in other
+/// case. Symbolic links, junctions and short names are the native library's to refuse, and it
+/// does. Opening one DEK under both algorithms is no cryptographic break: each algorithm's key is
+/// derived from the DEK separately.
+/// </para>
 /// </summary>
 /// <param name="logger">Receives each native key's state changes (suspended, resumed, at its limits)
 /// and managed ephemeral keys' budget warnings. Optional.</param>

@@ -1,3 +1,4 @@
+using HkdfGuard.Internal;
 using HkdfGuard.SecureFile;
 
 namespace HkdfGuard.SecureFile.Test;
@@ -67,6 +68,52 @@ public class UnixKeyFileChecksTests
 
     private static FileSystem Standard() => new FileSystem()
         .Dir("/").Dir("/etc").Dir("/etc/hkdfguard").Dir("/etc/hkdfguard/keys", mode: Mode755);
+
+    // --- macOS extended ACLs ---------------------------------------------------------------------
+
+    private static FileSystem WithGrant(FileSystem fs, string path, AclWriteGrant grant)
+    {
+        fs.Entries[path] = fs.Entries[path] with { AclWriteGrants = [grant] };
+        return fs;
+    }
+
+    [Fact]
+    public void AnAclGrantingAnUntrustedUserWrite_OnADirectory_IsRefused()
+    {
+        var fs = WithGrant(Standard().File(KeyFile), "/etc/hkdfguard/keys", new AclWriteGrant(false, App));
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => fs.Resolve(KeyFile));
+        Assert.Contains("'/etc/hkdfguard/keys' has an access control list entry that lets uid 1002", ex.Message);
+    }
+
+    [Fact]
+    public void AnAclGrantingAnUntrustedGroupWrite_OnTheFile_IsRefused()
+    {
+        var fs = WithGrant(Standard().File(KeyFile), KeyFile, new AclWriteGrant(true, 20));
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => fs.Resolve(KeyFile));
+        Assert.Contains("group 20", ex.Message);
+    }
+
+    [Fact]
+    public void AnAclGrantingAnUnresolvablePrincipal_IsRefused()
+    {
+        var fs = WithGrant(Standard().File(KeyFile), KeyFile, AclWriteGrant.Unknown);
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => fs.Resolve(KeyFile, DeployerTrust));
+        Assert.Contains("an unresolvable principal", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(false, Root)]
+    [InlineData(false, Deployer)]
+    [InlineData(true, DeployersGroup)]
+    public void AnAclGrantingOnlyTrustedPrincipals_Resolves(bool isGroup, uint id)
+    {
+        var fs = WithGrant(Standard().File(KeyFile), "/etc/hkdfguard/keys", new AclWriteGrant(isGroup, id));
+
+        Assert.Equal(KeyFile, fs.Resolve(KeyFile, DeployerTrust));
+    }
 
     [Fact]
     public void RootOwnedThroughout_Resolves()

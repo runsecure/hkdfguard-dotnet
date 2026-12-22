@@ -308,7 +308,9 @@ public sealed class KeyRingBuilder
 
         // Path.GetFullPath works on the string alone; nothing else is done with the path. One DEK
         // under two version numbers would be one key counted twice, so the same file at two
-        // versions is refused.
+        // versions is refused. This catches a configuration mistake, by the full path as given: it
+        // can't see that a hard link, a copy, or (on macOS) another case names the same DEK, since
+        // only the native library looks at key files. Symbolic links the native library refuses.
         var keyFiles = new List<(int Version, string FullPath, AeadAlgorithm Algorithm)>(_keyFiles.Count);
         var versionsByPath = new Dictionary<string, int>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var (version, (path, algorithm)) in _keyFiles)

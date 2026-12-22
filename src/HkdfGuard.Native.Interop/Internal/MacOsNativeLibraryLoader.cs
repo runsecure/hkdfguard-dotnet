@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Native.Interop.Internal;
 
@@ -26,9 +27,13 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// wheel or admin group when root owns them, as /Library/Application Support often is. The
 /// install's own directories and the file get no such exception. Every component of a system install must be owned
 /// by root; of a user install, by root or the current user. So only root, or for a user install
-/// the user themselves, could have put the file there.</item>
+/// the user themselves, could have put the file there. An extended ACL entry that lets anyone
+/// else change a component refuses it too, as the same grant in the mode bits would.</item>
 /// <item><b>Code signature.</b> The file's signature must be valid and satisfy
-/// <see cref="CodeRequirement"/> - signed through Apple's CA by the HkdfGuard team.</item>
+/// <see cref="CodeRequirement"/> - signed through Apple's CA by the HkdfGuard team. A second pass
+/// checks revocation with Apple's servers and refuses a certificate or notarization macOS reports
+/// revoked; a host that can't reach them still loads the library, as on Windows
+/// (<see cref="MacOsRevocationPolicy"/>).</item>
 /// <item><b>Version.</b> The library's own version - LC_ID_DYLIB's current version, in the Mach-O
 /// header the signature covers - must be at least <see cref="MinimumLibraryVersion"/>, so an older
 /// release, though genuinely signed, can't be put in place of a current one. A universal (fat)
@@ -161,6 +166,8 @@ internal static class MacOsNativeLibraryLoader
             uint[] trustedOwners = isSystem ? [0] : [0, MacOsNative.GetEffectiveUserId()];
             VerifyLocation(path, MacOsNative.GetStatus, trustedOwners);
             VerifySignature(path, MacOsNative.CheckCodeSignature);
+            // Refused only for a definite revocation; offline, the load continues (as on Windows).
+            VerifyNotRevoked(path, MacOsNative.CheckCodeSignatureRevocation);
             var head = ReadHead(path);
             VerifyVersion(path, head);
             RefuseShadowedDependencies(head, Environment.GetEnvironmentVariable, File.Exists);
@@ -550,6 +557,17 @@ internal static class MacOsNativeLibraryLoader
             && !(status.OwnerId == 0 && AdministrativeGroups.Contains(status.GroupId) && SharedSystemDirectories.Contains(path)))
             throw new SecurityException(
                 $"'{path}' is writable by group {status.GroupId}; the HkdfGuard native library is only loaded from a location only its owner can modify (administrators may also write only to the system directories above an install: {string.Join(", ", SharedSystemDirectories.Order(StringComparer.Ordinal))}).");
+
+        // An extended ACL entry grants what the mode bits don't show; the same rule applies to it.
+        foreach (var grant in status.AclWriteGrants ?? [])
+        {
+            var allowed = grant.IsGroup
+                ? AdministrativeGroups.Contains(grant.Id) && SharedSystemDirectories.Contains(path)
+                : grant != AclWriteGrant.Unknown && trustedOwners.Contains(grant.Id);
+            if (!allowed)
+                throw new SecurityException(
+                    $"'{path}' has an access control list entry that lets {grant} change it; the HkdfGuard native library is only loaded from a location only its owner can modify. Remove the entry (chmod -a).");
+        }
     }
 
     /// <summary>Requires a valid code signature that satisfies <see cref="CodeRequirement"/>.</summary>
@@ -563,6 +581,18 @@ internal static class MacOsNativeLibraryLoader
             throw new SecurityException(
                 $"'{path}' is not validly signed by the HkdfGuard team ({TeamId}); code signature check failed with OSStatus {status}.");
     }
+
+    /// <summary>
+    /// Refuses the library if macOS definitively reports its signing certificate, or its
+    /// notarization, revoked (<see cref="MacOsRevocationPolicy"/>). Run after
+    /// <see cref="VerifySignature"/>, so any other failure here - the revocation servers
+    /// unreachable, most often - only means revocation couldn't be checked.
+    /// </summary>
+    /// <param name="path">The library.</param>
+    /// <param name="checkWithRevocation">The signature check with revocation enforced; returns its OSStatus.</param>
+    /// <exception cref="SecurityException">The certificate or notarization has been revoked.</exception>
+    internal static void VerifyNotRevoked(string path, Func<string, string, int> checkWithRevocation)
+        => MacOsRevocationPolicy.Verify(path, checkWithRevocation(path, CodeRequirement));
 
     // macOS paths are always '/'-separated, whatever platform runs the tests. Null above /.
     internal static string? ParentOf(string path)

@@ -336,6 +336,31 @@ public class LinuxNativeLibraryLoaderTests
         Assert.Empty(values["LD_LIBRARY_PATH"]);
     }
 
+    [Theory]
+    [InlineData("LD_AUDIT")]
+    [InlineData("LD_PRELOAD")]
+    [InlineData("LD_LIBRARY_PATH")]
+    public void ReadEnvironment_RefusesALinkerVariableThatIsNotUtf8_RatherThanCheckingAnotherPath(string variable)
+    {
+        // "/opt/\xFFaudit.so": decoded lossily this was "/opt/\uFFFDaudit.so", a path that doesn't
+        // exist and so passed, while the linker had loaded the real one.
+        var block = Encoding.ASCII.GetBytes($"PATH=/usr/bin\0{variable}=/opt/").Concat(new byte[] { 0xFF }).Concat(Encoding.ASCII.GetBytes("audit.so\0")).ToArray();
+
+        var e = Assert.Throws<SecurityException>(() => LinuxNativeLibraryLoader.ReadEnvironment(_ => null, block));
+        Assert.Contains(variable, e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReadEnvironment_IgnoresOtherVariablesThatAreNotUtf8()
+    {
+        var block = Encoding.ASCII.GetBytes("LANG=").Concat(new byte[] { 0xFF, 0 }).Concat(new byte[] { 0xFE, (byte)'=', (byte)'x', 0 })
+            .Concat(EnvironBlock("LD_PRELOAD=/ok.so")).ToArray();
+
+        var values = LinuxNativeLibraryLoader.ReadEnvironment(_ => null, block);
+
+        Assert.Equal(["/ok.so"], values["LD_PRELOAD"]);
+    }
+
     private static void VerifyEnvironment(FileSystem fs, string variable, params string[] values)
         => LinuxNativeLibraryLoader.VerifyEnvironment(
             new Dictionary<string, IReadOnlyList<string>> { [variable] = values },
