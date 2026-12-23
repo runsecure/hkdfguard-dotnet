@@ -159,6 +159,12 @@ jobs:
           TAG: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
           TOKEN: ${{ github.token }}
+          # This runner's bash is Git Bash (MSYS2), which rewrites arguments
+          # that look like POSIX path lists before passing them to git.exe:
+          # "origin/main:.github/release-signers" became
+          # "origin\main;.github\release-signers". Turn that rewriting off.
+          MSYS_NO_PATHCONV: "1"
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           set -euo pipefail
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
