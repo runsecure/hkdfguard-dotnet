@@ -224,7 +224,7 @@ jobs:
           persist-credentials: false
 
       - name: Download the unsigned build output
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.unsigned-build-id }}
           merge-multiple: true # into src itself, not src\unsigned-build
@@ -355,14 +355,14 @@ jobs:
           global-json-file: global.json # the SDK every build uses, pinned
 
       - name: Download the unsigned build output
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.unsigned-build-id }}
           merge-multiple: true
           path: src
 
       - name: Download the signed assemblies
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign.outputs.signed-assemblies-id }}
           merge-multiple: true
@@ -436,7 +436,7 @@ jobs:
       # The pack job's output is checked below whatever it is, so it has no
       # digest to meet; the id only keeps it to what that job uploaded.
       - name: Download the packages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.pack.outputs.release-assets-id }}
           merge-multiple: true
@@ -446,7 +446,7 @@ jobs:
       # signed: package code in the pack job could otherwise have put an
       # older release's signed assemblies in its place.
       - name: Download the signed assemblies
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.sign.outputs.signed-assemblies-id }}
           merge-multiple: true
@@ -540,7 +540,7 @@ jobs:
           persist-credentials: false
 
       - name: Download the signed release assets
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
           merge-multiple: true
@@ -603,7 +603,7 @@ jobs:
       # By id, then checked: this job can wait days for approval, and the
       # assets must still be exactly what verify checked and attested.
       - name: Download the signed release assets
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
           merge-multiple: true
