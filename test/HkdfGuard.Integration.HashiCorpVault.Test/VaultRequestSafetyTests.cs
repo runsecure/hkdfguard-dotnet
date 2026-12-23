@@ -119,7 +119,9 @@ public class VaultRequestSafetyTests
         {
             Assert.DoesNotContain("hunter2", message, StringComparison.Ordinal);
             Assert.DoesNotContain("admin", message, StringComparison.Ordinal);
-            Assert.Contains("://vault.example.com:8200/prefix'", message, StringComparison.Ordinal);
+            // With an '@' anywhere the address isn't quoted at all: what precedes it may be credentials
+            // the parser read as a host and port ("https://admin:1234?x@host").
+            Assert.Contains(address.Contains('@') ? "(not shown: it holds an '@'" : "://vault.example.com:8200/prefix'", message, StringComparison.Ordinal);
         }
     }
 

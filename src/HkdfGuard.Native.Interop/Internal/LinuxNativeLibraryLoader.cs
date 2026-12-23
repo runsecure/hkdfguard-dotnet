@@ -106,7 +106,7 @@ internal static class LinuxNativeLibraryLoader
             var candidates = CandidatePaths(RuntimeInformation.ProcessArchitecture);
             var path = ResolveTrusted(ChoosePath(candidates, LinuxNative.Probe), UnixFileType.RegularFile, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink)!;
 
-            var initialEnvironment = LinuxNative.ReadInitialEnvironment();
+            var initialEnvironment = RequireInitialEnvironment(LinuxNative.ReadInitialEnvironment());
             var environment = ReadEnvironment(Environment.GetEnvironmentVariable, initialEnvironment);
             VerifyEnvironment(environment, (p, type) => ResolveTrusted(p, type, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink, allowMissing: true));
 
@@ -267,6 +267,17 @@ internal static class LinuxNativeLibraryLoader
         var slash = path.LastIndexOf('/');
         return slash <= 0 ? "/" : path[..slash];
     }
+
+    /// <summary>
+    /// The environment the process started with, which the dynamic linker read and keeps using.
+    /// Without it, LD_LIBRARY_PATH, LD_PRELOAD and LD_AUDIT could be checked only as the process
+    /// has them now - which code in it may have changed after the dynamic linker read them - so the
+    /// load is refused rather than checked against the wrong values.
+    /// </summary>
+    /// <exception cref="SecurityException">/proc/self/environ couldn't be read, now or when this assembly loaded.</exception>
+    internal static byte[] RequireInitialEnvironment(byte[]? initialEnvironment)
+        => initialEnvironment ?? throw new SecurityException(
+            "The native library is not loaded: /proc/self/environ can't be read (the process is non-dumpable, has changed its privileges, or /proc is masked), so the dynamic-linker variables it started with can't be checked.");
 
     /// <summary>
     /// Every value each dynamic-linker variable has had: in the environment the process started
@@ -512,13 +523,9 @@ internal static class LinuxNativeLibraryLoader
 
     /// <inheritdoc cref="ListingEnvironment(byte[])"/>
     /// <param name="initialEnvironment">/proc/self/environ's NUL-separated block, or null if it could not be read.</param>
-    /// <param name="current">Reads a variable from the runtime's copy of the environment. Used only when
-    /// /proc/self/environ can't be read - after a privilege change, or with the process made
-    /// non-dumpable, or with /proc masked - so the listing still runs with the LD_LIBRARY_PATH and
-    /// LD_PRELOAD the dynamic linker uses rather than with neither, which would let it vouch for a
-    /// resolution dlopen won't make. The runtime copies the environment once at startup and changes
-    /// its copy only when managed code sets a variable, so this is the startup value unless code
-    /// already running in this process chose otherwise.</param>
+    /// <param name="current">Reads a variable from the runtime's copy of the environment, used only
+    /// when <paramref name="initialEnvironment"/> is null. The loader never passes null: it refuses
+    /// to load without the startup environment (<see cref="RequireInitialEnvironment"/>).</param>
     internal static IReadOnlyDictionary<string, string> ListingEnvironment(byte[]? initialEnvironment, Func<string, string?> current)
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);

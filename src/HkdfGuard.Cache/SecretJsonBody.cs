@@ -210,9 +210,10 @@ public static class SecretJsonBody
     // means the body isn't what this was written for.
     private static void RefuseOtherCase(ref Utf8JsonReader reader, string expected, string? alsoExpected)
     {
-        // Property names are short and not secret. Only a name of the right length is decoded.
+        // Property names are short and not secret. Only a name that could be the right length once
+        // unescaped is decoded: an escape takes at most 6 bytes (\uXXXX) per UTF-16 character.
         var length = reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length;
-        if (length > 4 * Math.Max(expected.Length, alsoExpected?.Length ?? 0))
+        if (length > 6 * Math.Max(expected.Length, alsoExpected?.Length ?? 0))
             return;
 
         var name = reader.GetString();

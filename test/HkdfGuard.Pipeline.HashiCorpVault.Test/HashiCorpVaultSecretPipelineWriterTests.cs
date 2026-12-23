@@ -90,6 +90,8 @@ public sealed class HashiCorpVaultSecretPipelineWriterTests : SecretPipelineWrit
     [InlineData(HttpStatusCode.Forbidden, """{"errors":["permission denied"]}""", ": permission denied")]
     [InlineData(HttpStatusCode.NotFound, """{"errors":["no handler for route \"secret/data/item\""]}""", ": no handler for route")]
     [InlineData(HttpStatusCode.NotFound, "<html>Not Found</html>", "")]
+    [InlineData(HttpStatusCode.NotFound, "{}", "")]
+    [InlineData(HttpStatusCode.NotFound, """{"message":"no Route matched with those values"}""", "")]
     [InlineData(HttpStatusCode.InternalServerError, "", "")]
     [InlineData(HttpStatusCode.BadGateway, "<html>Bad Gateway</html>", "")]
     public async Task AVaultError_Propagates_WithItsStatusAndErrors(HttpStatusCode status, string body, string detail)

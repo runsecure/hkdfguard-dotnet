@@ -58,6 +58,7 @@ Findings are grouped by the code they touch and by what is needed to fix them, s
 | 7 | Trusted files and native loading | L1, L15; notes: macOS revocation, macOS ACLs, Linux environment check | Code; a self-contained publish for L1 | Defence in depth. L15 reuses the handle `TrustedFile` already opens. |
 | 8 | What ships | L13, L14 | Build configuration | Changes what goes into the image and packages, with no runtime behaviour change. |
 | 9 | Fix when nearby | Remaining minor notes | Nothing special | No scenario with real impact. |
+| 10 | Carried from the Python and Ruby reviews | X1-X26 (below) | Code; a Windows host for X15-X17 | The same defects, found by the 2026-12-22 reviews of the sibling ports and checked against this code. |
 
 ### Group 1. Release pipeline integrity
 
@@ -297,7 +298,64 @@ The remaining minor notes (native decrypt failure, partial plaintext, Google pay
 | JSON property match | Done. `SecretJsonBody` refuses a path step, `SecretString` or `SecretBinary` that matches only in another case, with `InvalidDataException`. Other properties are still skipped in any case. |
 | Response name | Done, in the caches and the pipeline writers. AWS compares the response `Name` exactly (names are case-sensitive and are never ARNs here); Azure reads the name from the `id` and compares ignoring case, refusing an id outside `secrets/`. A mismatch throws `CryptographicException` and nothing from the response is kept: the caches' sink values are discarded and the writers' encrypted values are cleared. |
 
-Full .NET run: all 26 test projects pass.
+Full .NET run: all 24 test projects pass.
+
+### Group 10. Carried from the Python and Ruby reviews
+
+**Source.** The 2026-12-22 reviews of the sibling ports: `hkdfguard-python/docs/security-review-2026-12-22.md` (IDs prefixed Py) and `hkdfguard-ruby/docs/security-findings.md` (prefixed Rb). Each finding whose logic also exists here was checked against this working tree, by reading and, where marked, by running it. Findings specific to those languages (`repr` and `inspect` leaks, pip and gem packaging, fork, truthiness, IPv6 parsing) are left out.
+
+**Found here and already fixed:** Py L20. The group 9 other-case guard in `SecretJsonBody` skipped any name longer than 4 bytes per expected character, so a name written wholly as `\uXXXX` escapes (6 bytes each) passed. Reproduced with two test cases; the bound is now 6.
+
+**Not found here:** an unrelated key paired with a certificate (Rb M1a; refused on macOS, the other platforms unchecked), PKCS#12 parse cost (Py M1; the platform loader's limits apply), DN case folding (Rb L19; `OrdinalIgnoreCase` doesn't fold `ı` or `ſ`, tested), an RSA PKCS#1 v1.5 decrypt (Py L24; none exposed), device names (Py L19; refused), a long version field (`int.TryParse`), plaintext after a failed tag (zeroed, tested), oversized bodies (zeroed), Vault deadlines (one token per attempt covers the body), the insecure-TLS warning (Py L13; refused or logged everywhere), the macOS fat-file downgrade (Py L22; fat files are refused), shared release caches and unpinned actions (Py L26). Rb L23 is [M2](#m2-every-release-gate-lives-in-a-file-the-tag-pusher-controls).
+
+| ID | From | Finding in .NET | Checked |
+|---|---|---|---|
+| X1 | Py L8 | **Azure non-200 body reaches the exception.** The capture policies blank the body of a 200 only. Any other status is handed to the SDK as received, and `RequestFailedException` quotes it; a 203 carrying `{"value":"S3CRET"}` put the value in the message, which is logged. Cache and pipeline writer. | Reproduced |
+| X2 | Py L1, L2 | **Linux provider key bypasses the trust check.** `Linux.KeyUri` goes to `SafeEvpPKeyHandle.OpenKeyFromProvider` as given, and `Linux.Provider` accepts any name, `default` and `base` included, so a plaintext key file anywhere loads without `TrustedFile` or `AllowUnprotectedPrivateKey`. No `pin-value` guard exists. | Read |
+| X3 | Py L3 | **`NativeCryptoProvider` admits calls after `Dispose`.** `TryEnter` admits whenever a reference is held and never reads `_disposed`, so while any call is in flight new ones are admitted and a disposed ephemeral key keeps working. Its doc says later calls throw. | Read |
+| X4 | Py L5 | **A proxy's JSON 404 is read as "missing".** `ReadErrors` returns an empty list for any object without `errors`, so a 404 of `{}` or `{"message":"no route"}` makes a secret silently missing. Cache and pipeline writer. | Read |
+| X5 | Py M5, Rb L8 | **Linux ACLs are not read.** On Linux only mode, owner and group are judged; with an ACL the group bits are its mask, so when the group is trusted a named user's write entry passes. | Read |
+| X6 | Py L6 | **Names differing only in case share one binding.** The purpose upper-cases ASCII, so on Linux `db-password` and `DB-PASSWORD` are two files with one AAD and either can be copied over the other. `FilePerSecretCache`'s doc says a copy under another name fails. | Read |
+| X7 | Py L17, Rb L12 | **Names in logged messages.** "answered a request for secret '{name}' with '{response.Name}'" (group 9) and "An item with the name '{name}' has already been added" are logged and set as span status whatever the sensitive-logging switch says; the store's name may hold CR or LF. | Read |
+| X8 | Py info | **Azure challenge verification and vault URI.** A caller's `DisableChallengeResourceVerification = true` is accepted, which sends the bearer token to whatever answers the vault URI; a URI with a path or query is used as given. | Run |
+| X9 | Py L9, Rb L7 | **Unreadable startup environment.** When `/proc/self/environ` can't be read, the Linux loader silently checks the current environment instead. | Read |
+| X10 | Py L14, L16 | **Vault error text.** Server error strings reach messages uncapped and with control characters; an address such as `https://admin:1234?x@host` is quoted as `https://admin:1234/`. | Run (address) |
+| X11 | Rb L16 | **Empty Vault path segments.** The generated methods send `""` (`/v1/kv-v2/data/`); the generic methods refuse it. | Read |
+| X12 | Rb M4 | **Followed redirects keep the token.** With `FollowRedirects` on, `VaultClient` checks the scheme only and resends the token to any host. | Read |
+| X13 | Rb M1b | **Unprotected PKCS#12 accepted.** A file with no MAC, or an unencrypted key bag, loads under a configured password without `AllowUnprotectedPrivateKey`. | Run |
+| X14 | Rb L5 | **Unknown configuration keys are dropped.** A misspelled `Thumbprint` removes the pin. | Read |
+| X15 | Py L23 | **Windows revocation:** `TRUST_E_EXPLICIT_DISTRUST` isn't counted as revoked in the second pass. | Read |
+| X16 | Py info | **Windows rights and SIDs:** `FILE_WRITE_ATTRIBUTES` isn't guarded; S-1-5-64-10, S-1-18-1, S-1-5-80-0 and S-1-5-13 aren't never-trusted. | Read |
+| X17 | Py L10 | **Windows path order:** `Path.GetFullPath` runs before the UNC refusal. | Read |
+| X18 | Rb M5 | **Executable's `DT_RPATH`.** The Linux loader doesn't read `/proc/self/exe`'s RPATH; a dependency planted there is refused only after its constructors ran. | Read |
+| X19 | Py M6 | **macOS dyld paths.** `DYLD_FALLBACK_*` are ignored and there is no dependency check after load. | Read |
+| X20 | Py L21, Rb L9 | **Unix file systems and locks.** Network and FUSE file systems aren't refused; the runtime's shared `flock` lets any reader block reads. | Run (lock) |
+| X21 | Py L18 | **Pipeline output folder.** An existing folder isn't checked for a link or its owner. | Read |
+| X22 | Py L25 | **Provisioning scripts.** Windows `-Remove` checks and then deletes by path while the test account keeps full control; the Linux script doesn't check `KEY_DIR`, and `shred` and `chgrp` follow links. | Read |
+| X23 | Rb L24 | **Generator:** `info.version` is written raw into a comment. | Read |
+| X24 | Py M4, Rb M3, L25 | **Release:** sibling packages have open lower bounds, `--skip-duplicate` compares nothing, no `global.json`, no Dependabot. | Read |
+| X25 | Py info | **Resolver and pipeline notes:** nested expansion at depth 2 or more has no warning; a few sync calls remain on the async path; a caught `KeyNotFoundException` still lets a partial set be written (documented). | Read |
+| X26 | Py info | **Windows working set.** No helper reserves the locked session memory; the getting-started example sizes for 8 key-file sessions and leaves out wrapped-key sessions. | Read |
+
+**Order.** X1-X4 first (a value in a log, a trust check skipped, a disposed key still working, a store silently empty), then X5-X10, then the rest.
+
+**Status (2026-12-22, uncommitted in .NET):** X1-X10 done, each test failing without its fix; X11-X26 open.
+
+| Item | State in .NET |
+|---|---|
+| X1 | Done. `src/Shared/KeyVaultErrorBody.cs`, linked into the cache and writer, reads a non-200 body to a secret request into pinned memory (zeroed) and passes it on only if it is exactly Key Vault's error shape (one top-level `error` object, at most 64 KiB); anything else becomes `{"error":{"code":"ResponseWithheld",...}}` naming only the status. Tests: a 203 or 403 carrying a value, an error object with a `value` beside it, and a non-JSON 502 leave no trace of the value in the exception, sync and async; Key Vault's own 403 still reaches it. |
+| X2 | Done. Validation refuses OpenSSL's own providers, a path `KeyUri` for any provider but tpm2, a scheme-less or `file:` URI, and `pin-value` anywhere in a `pkcs11:` URI (path or query, any case, percent-encoded), never quoting the URI. The loader reads a tpm2 path through `TrustedFile` and requires a TSS2 key (PEM label or DER type OID) before OpenSSL sees it. Custom providers stay allowed, as before. 26 new tests; a plaintext PKCS#8 file as `KeyUri` is refused. |
+| X3 | Done. `TryEnter` refuses once `_disposed` is set; a call already in flight still finishes and releases the key. Test: encrypt and decrypt started inside an in-flight call after `Dispose` throw `ObjectDisposedException` (before the fix they were admitted, and the test recursed). |
+| X4 | Done. `VaultHttp.ReadErrors` gives an empty list only for an empty `errors` array or a KV v2 `data` object holding `metadata`; any other object without `errors` is null, so a 404 with it is a failure. Tests for `{}`, `{"message":...}` and `{"data":null}` in the reader, the cache and the writer. |
+| X5 | Done. `UnixNative` reads each component's `system.posix_acl_access` with `lgetxattr` (no link following); `LinuxAcl` returns each named user's and group's write grant after the mask, and the existing grant check refuses untrusted ones (the message now says `setfacl -x` on Linux). Parser tests on every platform; in Docker (Linux arm64, `setfacl -m u:65534:rwx` on a 0775 folder whose group is trusted) the read is refused, a masked or read-only entry is accepted, and with the ACL read removed the test fails. |
+| X6 | Done, without a format change. `FilePerSecretCache` finds a name's file ignoring case on every platform (as `JsonSecretsFileReadOnlyCache` and the binding already did) and refuses a name with more than one case variant in the folder. The doc no longer says each spelling is bound separately. On Linux in Docker both tests fail with exact-path lookup. |
+| X7 | Done. The AWS, Azure and Google cache and writer mismatch messages name only the secret requested ("with another secret"); `ProtectedCache.Add`'s duplicate message names none. The README's Diagnostics section says failures are logged whatever the flag, and what their messages may carry. A store name with CR/LF is tested. |
+| X8 | Done. `src/Shared/KeyVaultClientChecks.cs` refuses `DisableChallengeResourceVerification`, content logging, and a vault address that isn't https or has a path, query, fragment or credentials, in both constructors. |
+| X9 | Done. A module initializer reads `/proc/self/environ` when the interop assembly loads; the loader uses a fresh read, else that copy, and refuses with `SecurityException` if neither exists. `/proc/self/environ` can still be overwritten by the process itself (Ruby L7's `setproctitle` case), which this doesn't detect. |
+| X10 | Done. `VaultHttp.QuoteErrors` quotes at most 8 errors of 512 characters, control characters replaced, in the cache, writer and `VaultResponseException`; the full list stays on the exception. `Redacted` quotes nothing for an address containing `@`. |
+| X11-X26 | Open. |
+
+Full .NET run: all 24 test projects pass on macOS and, in Docker, on Linux arm64.
 
 ---
 

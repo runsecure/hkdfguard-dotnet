@@ -252,6 +252,42 @@ public class AzureKeyVaultSecretCacheTests
         Assert.Equal(2, vault.Gets.Count);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.NonAuthoritativeInformation, """{"value":"S3CRET-VALUE","id":"x"}""")]
+    [InlineData(HttpStatusCode.Forbidden, """{"value":"S3CRET-VALUE"}""")]
+    [InlineData(HttpStatusCode.Forbidden, """{"error":{"code":"Forbidden","message":"no"},"value":"S3CRET-VALUE"}""")]
+    [InlineData(HttpStatusCode.BadGateway, "S3CRET-VALUE")]
+    public async Task ASecretInAnotherStatusesBody_StaysOutOfTheException(HttpStatusCode status, string body)
+    {
+        // SecretClient quotes a failed response's body in its message, which the cache logs.
+        var (cache, vault) = await CreateAsync();
+        vault.RawStatus = status;
+        vault.RawBody = body;
+
+        var sync = Assert.Throws<RequestFailedException>(() => cache.Decrypt("item", new byte[16]));
+        var async = await Assert.ThrowsAsync<RequestFailedException>(() => cache.DecryptAsync("other", new byte[16].AsMemory()).AsTask());
+
+        foreach (var e in new[] { sync, async })
+        {
+            Assert.Equal((int)status, e.Status);
+            Assert.DoesNotContain("S3CRET", e.ToString());
+            Assert.Equal("ResponseWithheld", e.ErrorCode);
+        }
+    }
+
+    [Fact]
+    public async Task KeyVaultsOwnError_StillReachesTheException()
+    {
+        var (cache, vault) = await CreateAsync();
+        vault.RawStatus = HttpStatusCode.Forbidden;
+        vault.RawBody = """{"error":{"code":"Forbidden","message":"The caller lacks secrets/get."}}""";
+
+        var e = Assert.Throws<RequestFailedException>(() => cache.Decrypt("item", new byte[16]));
+
+        Assert.Equal("Forbidden", e.ErrorCode);
+        Assert.Contains("The caller lacks secrets/get.", e.Message);
+    }
+
     [Fact]
     public async Task AResponseThatIsNotJson_IsRefused()
     {
@@ -271,6 +307,7 @@ public class AzureKeyVaultSecretCacheTests
 
         var ex = Assert.Throws<System.Security.Cryptography.CryptographicException>(() => cache.Decrypt("item", new byte[32]));
         Assert.Contains("'item'", ex.Message);
+        Assert.DoesNotContain($"'{answered}'", ex.Message);
 
         // Nothing from the refused answer was kept: the next lookup asks again.
         vault.RawBody = null;
@@ -389,6 +426,38 @@ public class AzureKeyVaultSecretCacheTests
 
         Assert.Throws<ArgumentException>(() => new AzureKeyVaultSecretCache(FakeKeyVault.VaultUri, new FakeCredential(), ring, options));
     }
+
+    [Fact]
+    public async Task OptionsThatSkipTheChallengesResourceCheck_AreRefused()
+    {
+        // With it, the bearer token goes to whatever resource a hostile address's challenge names.
+        var options = new SecretClientOptions { DisableChallengeResourceVerification = true };
+        var ring = await TestRing.CreateAsync();
+
+        var ex = Assert.Throws<ArgumentException>(() => new AzureKeyVaultSecretCache(FakeKeyVault.VaultUri, new FakeCredential(), ring, options));
+        Assert.Contains("DisableChallengeResourceVerification", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("https://hkdfguard-test.vault.azure.net/some/path")]
+    [InlineData("https://hkdfguard-test.vault.azure.net/?q=1")]
+    [InlineData("https://hkdfguard-test.vault.azure.net/#f")]
+    [InlineData("https://user:pw@hkdfguard-test.vault.azure.net/")]
+    [InlineData("http://hkdfguard-test.vault.azure.net/")]
+    public async Task AVaultAddressThatIsntJustAVault_IsRefused(string address)
+    {
+        var ring = await TestRing.CreateAsync();
+
+        var ex = Assert.Throws<ArgumentException>(() => new AzureKeyVaultSecretCache(new Uri(address), new FakeCredential(), ring));
+        Assert.Equal("vaultUri", ex.ParamName);
+    }
+
+    [Theory]
+    [InlineData("https://hkdfguard-test.vault.azure.net/")]
+    [InlineData("https://hkdfguard-test.vault.azure.net")]
+    [InlineData("https://hkdfguard-test.vault.usgovcloudapi.net:443/")]
+    public async Task AVaultsAddress_IsAccepted(string address)
+        => _ = new AzureKeyVaultSecretCache(new Uri(address), new FakeCredential(), await TestRing.CreateAsync());
 
     [Fact]
     public async Task TheDefaultOptions_MakeNoCallUntilASecretIsRequested()

@@ -178,6 +178,49 @@ non-zero unused bits) with `FormatException`, as the native library does.
   check the response's secret name (Secrets Manager's `Name`, exactly; Key Vault's `id`, ignoring
   case as Key Vault does) and throw `CryptographicException` otherwise, keeping nothing from it.
 
+- **A secret in an Azure error response stays out of the exception.** For any status but 200, the
+  cache and pipeline writer gave the body to `SecretClient` as received, and its
+  `RequestFailedException` quotes the body, so a 203 carrying a value put it in the log. Key
+  Vault's own error object still passes through; any other body is replaced with an error naming
+  only the status.
+
+- **Azure: `DisableChallengeResourceVerification` and a vault address with a path are refused.**
+  The option sent the bearer token to whatever a server's challenge named. The vault address must
+  be `https://{vault}...` alone: no path, query or credentials.
+
+- **A Linux provider key can't bypass `TrustedFile`.** OpenSSL's own providers (`default`, `base`,
+  `legacy`, `fips`, `null`) are refused. A `KeyUri` that is a file path is accepted only for
+  `tpm2`, and the file is read through `TrustedFile` first and must be a TPM key blob. A `file:`
+  URI is refused, and so is a `pkcs11:` URI holding `pin-value` anywhere.
+
+- **A disposed `NativeCryptoProvider` refuses new calls at once.** It admitted any call while
+  another was in flight, so steady traffic kept a disposed key working.
+
+- **A proxy's JSON 404 no longer makes a Vault secret silently missing.** Only Vault's own "not
+  found" (`{"errors":[]}`, or a KV version 2 answer for a deleted version) reads as missing; `{}`
+  or `{"message":...}` is a failure.
+
+- **Linux ACLs count in `TrustedFile`.** Under a POSIX ACL the group bits are its mask, so with the
+  owning group trusted, a named user's write entry passed unseen. Each component's access ACL is
+  now read, and a write grant to anyone untrusted is refused.
+
+- **Secrets whose names differ only in case are one secret in `FilePerSecretCache`.** A value is
+  bound to its name ignoring ASCII case, so on Linux `db-password` and `DB-PASSWORD` could each be
+  read as the other. Names now match ignoring case on every platform, and a folder holding both is
+  refused for that name.
+
+- **Failure messages never quote what a store sent.** The name-mismatch errors no longer include
+  the store's name, which could hold line breaks, and `ProtectedCache`'s duplicate-name error no
+  longer includes the name. Vault's error strings are quoted at most 8 at a time, 512 characters
+  each, with control characters replaced. An address containing `@` is never quoted.
+
+- **The Linux loader refuses when it can't read the startup environment.** `/proc/self/environ` is
+  read when the assembly loads and again at load time; if neither worked, the loader used to check
+  the current environment instead.
+
+- **The Secrets Manager / Key Vault other-case guard reads escaped names.** A property name written
+  wholly in `\uXXXX` escapes was longer than the guard looked at, and passed.
+
 - **TLS options for a handler that has already sent a request are refused.** The runtime copies a
   `SocketsHttpHandler`'s TLS settings at its first request, so a CA set on a used handler was
   silently ignored, and the operating system's trust decided instead. `VaultClient` and

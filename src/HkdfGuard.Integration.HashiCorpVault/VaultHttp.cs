@@ -91,7 +91,39 @@ public static class VaultHttp
             return "(not shown: it can't be read as scheme://host)";
         if (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp && address.Scheme != "unix")
             return $"(not shown beyond its scheme, '{address.Scheme}')";
+        // "https://admin:1234?x@host" parses as host "admin", port 1234 and a query: the user name and
+        // the start of the password would be quoted as the server. Anything with an '@' may be that.
+        if (address.OriginalString.Contains('@'))
+            return "(not shown: it holds an '@', so part of it may be credentials)";
         return $"'{address.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)}'";
+    }
+
+    /// <summary>The most of Vault's errors an exception message quotes; the rest stay on the exception's list.</summary>
+    public const int MaxQuotedErrors = 8;
+
+    /// <summary>The most characters of each error an exception message quotes.</summary>
+    public const int MaxQuotedErrorLength = 512;
+
+    /// <summary>
+    /// Vault's errors as an exception message quotes them, joined by separator: at most
+    /// <see cref="MaxQuotedErrors"/>, each cut to <see cref="MaxQuotedErrorLength"/> characters, with
+    /// control characters (line breaks, escape sequences) replaced - the server's text reaches logs,
+    /// where a line break would forge an entry.
+    /// </summary>
+    public static string QuoteErrors(IReadOnlyCollection<string> errors, string separator)
+    {
+        ArgumentNullException.ThrowIfNull(errors);
+        var quoted = errors.Take(MaxQuotedErrors).Select(e =>
+        {
+            var text = e.Length > MaxQuotedErrorLength ? e[..MaxQuotedErrorLength] + "..." : e;
+            return string.Create(text.Length, text, static (span, source) =>
+            {
+                for (var i = 0; i < source.Length; i++)
+                    span[i] = char.IsControl(source[i]) ? '\uFFFD' : source[i];
+            });
+        });
+        var joined = string.Join(separator, quoted);
+        return errors.Count > MaxQuotedErrors ? $"{joined}{separator}(and {errors.Count - MaxQuotedErrors} more)" : joined;
     }
 
     /// <summary>uri without its user info, query or fragment, any of which can hold a secret: for the URIs exceptions keep.</summary>
@@ -496,7 +528,9 @@ public static class VaultHttp
 
     /// <summary>
     /// The errors Vault listed in an error response body: its "errors" array, each as text; empty if
-    /// it has none; null if the body isn't Vault's JSON - a proxy's page, say.
+    /// the array is, or if there is none and the body is a KV version 2 answer for a deleted version
+    /// (a "data" object holding "metadata"); null for anything else - a proxy's page or its JSON
+    /// (<c>{}</c>, <c>{"message":"no route"}</c>), which must not read as Vault's "nothing here".
     /// </summary>
     public static string[]? ReadErrors(ReadOnlySpan<byte> body)
     {
@@ -508,7 +542,7 @@ public static class VaultHttp
             if (root.ValueKind != JsonValueKind.Object)
                 return null;
             if (!root.TryGetProperty("errors", out var errors))
-                return [];
+                return IsKvV2Version(root) ? [] : null;
 
             return errors.ValueKind == JsonValueKind.Array ? errors.EnumerateArray().Select(e => e.ToString()).ToArray() : null;
         }
@@ -517,6 +551,11 @@ public static class VaultHttp
             return null;
         }
     }
+
+    // KV version 2's answer for a deleted or destroyed latest version: {"data":{"data":null,"metadata":{...}}}.
+    private static bool IsKvV2Version(JsonElement root)
+        => root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+           && data.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object;
 
     private static InvalidOperationException NotProtected()
         => new("The Vault token provider returned a token that isn't protected by the token protector it was given: hand over tokenProtector.Encrypt(token), never the token itself.");

@@ -68,7 +68,7 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         try
         {
             if (!Data.TryAdd(name, Encrypt(name, plaintext)))
-                throw new ArgumentException($"An item with the name '{name}' has already been added.", nameof(name));
+                throw new ArgumentException("An item with the same name has already been added.", nameof(name));
 
             RecordOperation(ActivityNames.Cache.Add, success: true);
         }
@@ -95,7 +95,7 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         try
         {
             if (!Data.TryAdd(name, EncryptChars(name, plaintext)))
-                throw new ArgumentException($"An item with the name '{name}' has already been added.", nameof(name));
+                throw new ArgumentException("An item with the same name has already been added.", nameof(name));
 
             RecordOperation(ActivityNames.Cache.Add, success: true);
         }

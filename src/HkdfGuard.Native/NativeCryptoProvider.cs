@@ -255,8 +255,13 @@ public sealed class NativeCryptoProvider : ICryptoProvider
         }
     }
 
+    // A call is admitted only before Dispose: a call in flight keeps the key until it finishes, but
+    // never admits another, or overlapping calls would keep a disposed key working indefinitely.
     private bool TryEnter()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return false;
+
         var current = Volatile.Read(ref _references);
         while (current > 0)
         {

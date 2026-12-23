@@ -335,6 +335,57 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
     }
 
     [Fact]
+    public void ATpm2KeyPath_ThatHoldsAKeyInTheClear_IsRefused_BeforeTheProviderOpensIt()
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var certificate = Write("tls.crt", original.ExportCertificatePem());
+        var plain = Write("tls.key", key.ExportPkcs8PrivateKeyPem());
+        var loader = Loader(OSPlatform.Linux);
+
+        var ex = Assert.Throws<CryptographicException>(() => loader.Load(new CertificateOptions
+        {
+            Linux = new LinuxOpenSslProviderOptions { CertificateFile = certificate, KeyUri = plain },
+        }));
+        Assert.Contains("isn't a TPM key blob", ex.Message);
+    }
+
+    [Fact]
+    public void ATpm2KeyPath_IsReadThroughTrustedFile()
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var certificate = Write("tls.crt", original.ExportCertificatePem());
+        var loader = Loader(OSPlatform.Linux);
+
+        Assert.Throws<FileNotFoundException>(() => loader.Load(new CertificateOptions
+        {
+            Linux = new LinuxOpenSslProviderOptions { CertificateFile = certificate, KeyUri = Path.Combine(_dir.Path, "missing.tss2") },
+        }));
+    }
+
+    [Theory]
+    [InlineData("2.23.133.10.1.3", true)]
+    [InlineData("2.23.133.10.1.4", true)]
+    [InlineData("2.23.133.10.1.5", true)]
+    [InlineData("1.2.840.113549.1.1.1", false)]
+    public void ATpmKeyBlob_IsKnownByItsType_InDerOrPem(string oid, bool expected)
+    {
+        var writer = new System.Formats.Asn1.AsnWriter(System.Formats.Asn1.AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            writer.WriteObjectIdentifier(oid);
+            writer.WriteOctetString([1, 2, 3]);
+        }
+
+        var der = writer.Encode();
+        Assert.Equal(expected, CertificateOptionsLoader.IsTpmKeyBlob(der));
+        Assert.Equal(expected, CertificateOptionsLoader.IsTpmKeyBlob(Encoding.ASCII.GetBytes(PemEncoding.WriteString("TSS2 PRIVATE KEY", der))));
+        Assert.False(CertificateOptionsLoader.IsTpmKeyBlob(Encoding.ASCII.GetBytes(PemEncoding.WriteString("PRIVATE KEY", der))));
+        Assert.False(CertificateOptionsLoader.IsTpmKeyBlob("not a key"u8));
+    }
+
+    [Fact]
     public async Task InvalidOptions_AreRefused_BeforeAnythingIsOpened()
     {
         var ex = Assert.Throws<OptionsValidationException>(() => Loader().Load(new CertificateOptions(), "tls"));

@@ -332,7 +332,60 @@ public sealed class CertificateOptionsLoader
             return certificate;
 
         using (certificate)
-            return WithProviderKey(certificate, linux.Provider, linux.KeyUri!);
+        {
+            // A path (validation allows one for tpm2 only) is read by the provider itself, so it is
+            // checked here first as every other file is: trusted, and a TPM key blob - which only the
+            // TPM can use - rather than a key in the clear.
+            if (linux.KeyUri!.StartsWith('/'))
+            {
+                var blob = await TrustedFile.ReadAsync(linux.KeyUri, _fileTrust, MaxFileBytes, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (!IsTpmKeyBlob(blob))
+                        throw new CryptographicException(
+                            "Linux.KeyUri names a file that isn't a TPM key blob (TSS2 PRIVATE KEY); a key in the clear belongs in File, with a password.");
+                }
+                finally
+                {
+                    ArrayUtility.ZeroMemory(blob);
+                }
+            }
+
+            return WithProviderKey(certificate, linux.Provider, linux.KeyUri);
+        }
+    }
+
+    // The TCG's TPM 2.0 key file: PEM "TSS2 PRIVATE KEY", or the DER sequence it encodes, which starts
+    // with the key's type - loadable (2.23.133.10.1.3), importable (.4) or sealed (.5).
+    internal static bool IsTpmKeyBlob(ReadOnlySpan<byte> blob)
+    {
+        var der = blob;
+        byte[]? decoded = null;
+        try
+        {
+            if (blob.Length > 0 && blob[0] != 0x30)
+            {
+                var text = System.Text.Encoding.ASCII.GetString(blob);
+                if (!PemEncoding.TryFind(text, out var fields) || text[fields.Label] is not "TSS2 PRIVATE KEY")
+                    return false;
+                decoded = new byte[fields.DecodedDataLength];
+                if (!Convert.TryFromBase64Chars(text.AsSpan()[fields.Base64Data], decoded, out var written))
+                    return false;
+                der = decoded.AsSpan(0, written);
+            }
+
+            var sequence = new System.Formats.Asn1.AsnReader(der.ToArray(), System.Formats.Asn1.AsnEncodingRules.DER).ReadSequence();
+            return sequence.ReadObjectIdentifier() is "2.23.133.10.1.3" or "2.23.133.10.1.4" or "2.23.133.10.1.5";
+        }
+        catch (System.Formats.Asn1.AsnContentException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (decoded is not null)
+                ArrayUtility.ZeroMemory(decoded);
+        }
     }
 
     // Linux only, which validation has checked: OpenSSL providers are how .NET reaches a key it

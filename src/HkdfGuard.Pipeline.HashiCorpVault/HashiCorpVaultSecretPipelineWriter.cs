@@ -177,7 +177,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
         if (response.StatusCode == HttpStatusCode.NotFound && errors is { Length: 0 })
             return [];
 
-        var detail = errors is { Length: > 0 } ? ": " + string.Join("; ", errors) : "";
+        var detail = errors is { Length: > 0 } ? ": " + VaultHttp.QuoteErrors(errors, "; ") : "";
         throw new HttpRequestException($"Vault refused to read '{path}': {(int)response.StatusCode} {response.StatusCode}{detail}",
             null, response.StatusCode);
     }

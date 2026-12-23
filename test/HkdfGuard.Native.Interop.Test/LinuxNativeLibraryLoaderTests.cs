@@ -616,6 +616,28 @@ public class LinuxNativeLibraryLoaderTests
     }
 
     [Fact]
+    public void AnUnreadableStartupEnvironment_RefusesTheLoad()
+    {
+        // Python review L9, Ruby L7: checking only the current environment checked values the
+        // dynamic linker may never have used.
+        var ex = Assert.Throws<SecurityException>(() => LinuxNativeLibraryLoader.RequireInitialEnvironment(null));
+        Assert.Contains("/proc/self/environ", ex.Message);
+
+        byte[] block = [.. "LD_LIBRARY_PATH=/opt/lib\0"u8];
+        Assert.Same(block, LinuxNativeLibraryLoader.RequireInitialEnvironment(block));
+    }
+
+    [Fact]
+    public void TheStartupEnvironment_IsReadWhenThisAssemblyLoads_ForLaterUseIfItCantBeReadThen()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        // The module initializer has run: the copy is there even before any load.
+        Assert.NotNull(LinuxNative.ReadInitialEnvironment());
+    }
+
+    [Fact]
     public void ListingEnvironment_IsOnlyTheStartupLibraryPathAndPreload()
     {
         var initial = Encoding.UTF8.GetBytes("HOME=/root\0LD_LIBRARY_PATH=/opt/lib\0LD_AUDIT=/opt/audit.so\0PATH=/usr/bin\0LD_PRELOAD=/opt/pre.so\0LD_LIBRARY_PATHX=/x\0");

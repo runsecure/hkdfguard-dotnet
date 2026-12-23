@@ -42,7 +42,7 @@ public sealed class VaultResponseException : HttpRequestException
         var reason = string.IsNullOrEmpty(response.ReasonPhrase) ? status.ToString() : response.ReasonPhrase;
         var errors = ReadErrors(body);
         if (errors is { Count: > 0 })
-            return new VaultResponseException($"{(int)status} {reason}: {string.Join(", ", errors)}", status, errors, null, method, uri);
+            return new VaultResponseException($"{(int)status} {reason}: {VaultHttp.QuoteErrors(errors, ", ")}", status, errors, null, method, uri);
 
         var raw = body.IsEmpty ? null : body.ToArray();
         var message = raw is null

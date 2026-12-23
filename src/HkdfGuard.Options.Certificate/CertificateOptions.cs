@@ -94,12 +94,19 @@ public sealed class CertificateStoreOptions
 /// </summary>
 public sealed class LinuxOpenSslProviderOptions
 {
-    /// <summary>The OpenSSL provider that holds the key: "tpm2" (the default) or "pkcs11".</summary>
+    /// <summary>
+    /// The OpenSSL provider that holds the key: "tpm2" (the default), "pkcs11", or another that
+    /// holds keys. OpenSSL's own providers ("default", "base", "legacy", "fips", "null") are
+    /// refused: they hold no key, and would read one in the clear from any file.
+    /// </summary>
     public string Provider { get; set; } = "tpm2";
 
     /// <summary>
-    /// The key, as the provider names it: "handle:0x81000001" for a persistent TPM key, a path to a
-    /// TPM key blob, or a "pkcs11:" URI.
+    /// The key, as the provider names it: "handle:0x81000001" for a persistent TPM key, a
+    /// "pkcs11:" URI, or - for tpm2 only - the absolute path of a TPM key blob, which is read through
+    /// TrustedFile first and must be a TSS2 PRIVATE KEY. A file: URI is refused, and so is a pkcs11
+    /// URI holding the token's PIN (pin-value, anywhere in it): use pin-source, or the provider's
+    /// own configuration. Messages never quote it.
     /// </summary>
     public string? KeyUri { get; set; }
 

@@ -109,6 +109,23 @@ public sealed class AzureKeyVaultSecretPipelineWriterTests : SecretPipelineWrite
         Assert.Equal("s3cret", Decrypt(writer.ProtectedSecrets["Item"], "Item"));
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.NonAuthoritativeInformation, """{"value":"S3CRET-VALUE","id":"x"}""")]
+    [InlineData(HttpStatusCode.Forbidden, """{"value":"S3CRET-VALUE"}""")]
+    [InlineData(HttpStatusCode.BadGateway, "S3CRET-VALUE")]
+    public async Task ASecretInAnotherStatusesBody_StaysOutOfTheException(HttpStatusCode status, string body)
+    {
+        _vault.RawStatus = status;
+        _vault.RawBody = body;
+        using var writer = Create(Protector, ["Item"]);
+
+        var e = await Assert.ThrowsAsync<RequestFailedException>(() => writer.PullSecretsAsync());
+
+        Assert.Equal((int)status, e.Status);
+        Assert.DoesNotContain("S3CRET", e.ToString());
+        Assert.Empty(writer.ProtectedSecrets);
+    }
+
     [Fact]
     public async Task AResponseWithoutAStringValue_HoldsNothing()
     {
@@ -169,6 +186,9 @@ public sealed class AzureKeyVaultSecretPipelineWriterTests : SecretPipelineWrite
         var logging = new SecretClientOptions();
         logging.Diagnostics.IsLoggingContentEnabled = true;
         Assert.Throws<ArgumentException>(() => Create(Protector, ["Item"], logging));
+        Assert.Throws<ArgumentException>(() => Create(Protector, ["Item"], new SecretClientOptions { DisableChallengeResourceVerification = true }));
+        Assert.Throws<ArgumentException>(() => new AzureKeyVaultSecretPipelineWriter(new Uri("https://hkdfguard-test.vault.azure.net/some/path?q=1"), new FakeCredential(), Protector, ["Item"]));
+        Assert.Throws<ArgumentException>(() => new AzureKeyVaultSecretPipelineWriter(new Uri("http://hkdfguard-test.vault.azure.net/"), new FakeCredential(), Protector, ["Item"]));
 
         using var defaults = new AzureKeyVaultSecretPipelineWriter(FakeKeyVault.VaultUri, new FakeCredential(), Protector, ["Item"]);
     }

@@ -37,6 +37,9 @@ internal sealed class FakeKeyVault : HttpMessageHandler
     /// <summary>When set, an authorized Get Secret is answered with this body as it is.</summary>
     public string? RawBody { get; set; }
 
+    /// <summary>The status RawBody is answered with.</summary>
+    public HttpStatusCode RawStatus { get; set; } = HttpStatusCode.OK;
+
     /// <summary>Runs inside every authorized Get Secret before it answers, e.g. to hold it open.</summary>
     public Action? OnGet { get; set; }
 
@@ -77,7 +80,7 @@ internal sealed class FakeKeyVault : HttpMessageHandler
         if (FailWith is { } status)
             return Json(status, """{"error":{"code":"Forbidden","message":"Refused in a test."}}""");
         if (RawBody is not null)
-            return Json(HttpStatusCode.OK, RawBody);
+            return Json(RawStatus, RawBody);
         if (!_secrets.TryGetValue(name, out var value))
             return Json(HttpStatusCode.NotFound, $$$"""{"error":{"code":"SecretNotFound","message":"A secret with (name/id) {{{name}}} was not found in this key vault."}}""");
 

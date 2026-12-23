@@ -3,6 +3,7 @@ using Azure;
 using Azure.Core;
 using Azure.Security.KeyVault.Secrets;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 using Microsoft.Extensions.Logging;
 
 namespace HkdfGuard.Cache.AzureKeyVault;
@@ -58,15 +59,16 @@ public sealed class AzureKeyVaultSecretCache : RemoteSecretCache
     /// after the constructor returns don't reach the cache's client.</param>
     /// <param name="logger">Optional; see RemoteSecretCache.</param>
     /// <exception cref="ArgumentNullException">vaultUri, credential or keyRing is null</exception>
-    /// <exception cref="ArgumentException">options log response content, which would log every
-    /// secret's value</exception>
+    /// <exception cref="ArgumentException">vaultUri isn't an https vault address alone (no path,
+    /// query or credentials), or options log response content (which would log every secret's
+    /// value) or set DisableChallengeResourceVerification (which would hand the bearer token to
+    /// whatever the server's challenge names)</exception>
     public AzureKeyVaultSecretCache(Uri vaultUri, TokenCredential credential, IKeyRing keyRing,
         SecretClientOptions? options = null, ILogger<AzureKeyVaultSecretCache>? logger = null)
         : base(keyRing, SecretNameMatching.IgnoreAsciiCase, logger)
     {
         options ??= new SecretClientOptions();
-        if (options.Diagnostics.IsLoggingContentEnabled)
-            throw new ArgumentException("Logging response content would log every secret's value; turn it off for this client.", nameof(options));
+        KeyVaultClientChecks.Check(vaultUri, options);
 
         options.AddPolicy(SecretCapturePolicy.Instance, HttpPipelinePosition.PerRetry);
         _client = new SecretClient(vaultUri, credential, options);
@@ -129,6 +131,6 @@ public sealed class AzureKeyVaultSecretCache : RemoteSecretCache
     private static void CheckName(KeyVaultSecret secret, string name)
     {
         if (!string.Equals(secret.Name, name, StringComparison.OrdinalIgnoreCase))
-            throw new CryptographicException($"Key Vault answered a request for secret '{name}' with '{secret.Name}'.");
+            throw new CryptographicException($"Key Vault answered a request for secret '{name}' with another secret.");
     }
 }

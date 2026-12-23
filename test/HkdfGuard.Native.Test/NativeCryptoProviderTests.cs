@@ -319,6 +319,38 @@ public class NativeCryptoProviderTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACallStartedAfterDispose_IsRefused_EvenWithAnotherCallInFlight(bool wrapped)
+    {
+        // A call in flight holds a reference; one that starts after Dispose must not be admitted on
+        // it, or steady overlapping traffic would keep a disposed key working indefinitely.
+        var native = new FakeNativeAead();
+        NativeCryptoProvider? provider = null;
+        Exception? encryptAfterDispose = null, decryptAfterDispose = null;
+        var disposed = false;
+        var value = new byte[64];
+        native.Intercept = c =>
+        {
+            if (!c.IsProbe && c.Kind == NativeCallKind.Encrypt && provider is not null && !disposed)
+            {
+                disposed = true;
+                provider.Dispose();
+                encryptAfterDispose = Record.Exception(() => provider.Encrypt(Plaintext(), Aad, new byte[provider.GetValueBufferLength(Plaintext().Length)]));
+                decryptAfterDispose = Record.Exception(() => provider.Decrypt(value, Aad, new byte[64]));
+            }
+
+            return null;
+        };
+        provider = await NativeTestKeys.OpenAsync(native, AeadAlgorithm.Aes256Gcm, wrapped);
+
+        provider.Encrypt(Plaintext(), Aad, new byte[provider.GetValueBufferLength(Plaintext().Length)]);
+
+        Assert.IsType<ObjectDisposedException>(encryptAfterDispose);
+        Assert.IsType<ObjectDisposedException>(decryptAfterDispose);
+    }
+
+    [Theory]
     [MemberData(nameof(NativeTestKeys.Algorithms), MemberType = typeof(NativeTestKeys))]
     public async Task Suspension_IsLoggedOnce_ThenResumption_Once(AeadAlgorithm algorithm)
     {

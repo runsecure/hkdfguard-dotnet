@@ -42,6 +42,8 @@ internal static unsafe partial class UnixNative
     private const int ENOENT = 2;
     private const int EACCES = 13;
     private const int ENOTDIR = 20;
+    private const int ENODATA = 61;
+    private const int ENOTSUP = 95;
 
     /// <summary>
     /// Describes the path itself, never what a symbolic link points to. Null when nothing is there
@@ -78,7 +80,30 @@ internal static unsafe partial class UnixNative
             throw new IOException($"statx('{path}') did not report the file's type, mode and owner.");
 
         status = Decode(*(ushort*)(buffer + 28), *(uint*)(buffer + 20), *(uint*)(buffer + 24));
+        // A symbolic link's own ACL decides nothing (Linux gives links none): only its owner is
+        // checked, then its target.
+        if (status.Type != UnixFileType.SymbolicLink)
+            status = status with { AclWriteGrants = LinuxAclWriteGrants(path) };
         return 0;
+    }
+
+    // The path's own POSIX access ACL, read without following a link (lgetxattr).
+    private static AclWriteGrant[] LinuxAclWriteGrants(string path)
+    {
+        // An ACL is a 4-byte header and 8 bytes an entry; far fewer than this many entries fit.
+        const int MaxLength = 4 + (8 * 1024);
+        var buffer = stackalloc byte[MaxLength];
+        var length = lgetxattr(path, LinuxAcl.AccessAttribute, buffer, MaxLength);
+        if (length >= 0)
+            return LinuxAcl.WriteGrants(new ReadOnlySpan<byte>(buffer, (int)length), path);
+
+        var errno = Marshal.GetLastPInvokeError();
+        return errno switch
+        {
+            // No ACL; a file system without them; a path that vanished, which the next look-up sees.
+            ENODATA or ENOTSUP or ENOENT => [],
+            _ => throw new IOException($"Could not read the access control list of '{path}' (errno {errno})."),
+        };
     }
 
     private static int MacOsStatus(string path, out UnixFileStatus status)
@@ -122,6 +147,10 @@ internal static unsafe partial class UnixNative
     [LibraryImport(LinuxLibC, EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static partial int statx(int dirfd, string path, int flags, uint mask, byte* buffer);
+
+    [LibraryImport(LinuxLibC, EntryPoint = "lgetxattr", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial nint lgetxattr(string path, string name, byte* value, nuint size);
 
     [LibraryImport(MacOsLibSystem, EntryPoint = "lstat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int lstat(string path, byte* buffer);

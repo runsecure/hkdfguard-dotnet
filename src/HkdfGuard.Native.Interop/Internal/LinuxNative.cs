@@ -136,11 +136,27 @@ internal static unsafe partial class LinuxNative
         }
     }
 
+    // /proc/self/environ as this assembly found it when it loaded: a process made non-dumpable
+    // since (by the native library's own hardening, a privilege change or prctl) can no longer read
+    // it, and still has this copy.
+    private static byte[]? _environmentAtLoad;
+
+#pragma warning disable CA2255 // A module initializer is the point: before anything can make the process non-dumpable.
+    [System.Runtime.CompilerServices.ModuleInitializer]
+#pragma warning restore CA2255
+    internal static void CaptureEnvironmentAtLoad()
+    {
+        if (OperatingSystem.IsLinux())
+            _environmentAtLoad = TryReadEnvironment();
+    }
+
     /// <summary>
-    /// The process's environment as it was at exec, which is what the dynamic linker read, or null
-    /// if /proc/self/environ can't be read.
+    /// The process's environment as it was at exec, which is what the dynamic linker read: read now,
+    /// or as read when this assembly loaded if it can't be now; null if neither could be read.
     /// </summary>
-    public static byte[]? ReadInitialEnvironment()
+    public static byte[]? ReadInitialEnvironment() => TryReadEnvironment() ?? _environmentAtLoad;
+
+    private static byte[]? TryReadEnvironment()
     {
         try
         {

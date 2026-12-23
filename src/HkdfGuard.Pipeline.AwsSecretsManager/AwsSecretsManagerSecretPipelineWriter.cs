@@ -162,7 +162,7 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
             if (!string.Equals(answered, name, StringComparison.Ordinal))
             {
                 values.Clear();
-                throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with '{answered}'.");
+                throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with another secret.");
             }
         }
         catch (JsonException e)

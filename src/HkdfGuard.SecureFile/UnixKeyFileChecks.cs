@@ -107,7 +107,7 @@ internal static class UnixKeyFileChecks
         {
             var trusted = grant.IsGroup ? trust.UnixGroupIds.Contains(grant.Id) : grant != AclWriteGrant.Unknown && IsTrustedUser(grant.Id, trust);
             if (!trusted)
-                throw Untrusted(path, $"'{candidate}' has an access control list entry that lets {grant} change it (remove it with chmod -a)");
+                throw Untrusted(path, $"'{candidate}' has an access control list entry that lets {grant} change it (remove it with {(OperatingSystem.IsLinux() ? "setfacl -x" : "chmod -a")})");
         }
     }
 

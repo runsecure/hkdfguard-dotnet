@@ -573,6 +573,8 @@ public class HashiCorpVaultSecretCacheTests
     [Theory]
     [InlineData(HttpStatusCode.NotFound, """{"errors":["no handler for route \"nope/data/item\". route entry not found."]}""", "no handler for route")]
     [InlineData(HttpStatusCode.NotFound, "<html>Not Found</html>", "404 NotFound")]
+    [InlineData(HttpStatusCode.NotFound, "{}", "404 NotFound")]
+    [InlineData(HttpStatusCode.NotFound, """{"message":"no Route matched with those values"}""", "404 NotFound")]
     [InlineData(HttpStatusCode.ServiceUnavailable, """{"errors":["Vault is sealed"]}""", "Vault is sealed")]
     [InlineData(HttpStatusCode.InternalServerError, """["internal"]""", "500 InternalServerError")]
     [InlineData(HttpStatusCode.InternalServerError, """{"errors":"internal"}""", "500 InternalServerError")]

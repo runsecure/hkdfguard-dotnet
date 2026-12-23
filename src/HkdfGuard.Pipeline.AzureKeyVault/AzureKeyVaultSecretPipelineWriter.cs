@@ -4,6 +4,7 @@ using Azure;
 using Azure.Core;
 using Azure.Security.KeyVault.Secrets;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 using HkdfGuard.Cache;
 
 namespace HkdfGuard.Pipeline.AzureKeyVault;
@@ -64,17 +65,17 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
     /// <exception cref="ArgumentNullException">vaultUri, credential, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name Key Vault
     /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or two with
-    /// the same file name, in any case; or options log response content, which would log every
-    /// secret's value</exception>
+    /// the same file name, in any case; vaultUri isn't an https vault address alone (no path, query
+    /// or credentials); or options log response content (which would log every secret's value) or
+    /// set DisableChallengeResourceVerification (which would hand the bearer token to whatever the
+    /// server's challenge names)</exception>
     public AzureKeyVaultSecretPipelineWriter(Uri vaultUri, TokenCredential credential, IPipelineDataProtector protector,
         IList<string> secretNames, SecretClientOptions? options = null)
         : base(protector, secretNames, IsValidSecretName)
     {
-        ArgumentNullException.ThrowIfNull(vaultUri);
         ArgumentNullException.ThrowIfNull(credential);
         options ??= new SecretClientOptions();
-        if (options.Diagnostics.IsLoggingContentEnabled)
-            throw new ArgumentException("Logging response content would log every secret's value; turn it off for this client.", nameof(options));
+        KeyVaultClientChecks.Check(vaultUri, options);
 
         options.AddPolicy(PipelineSecretCapturePolicy.Instance, HttpPipelinePosition.PerRetry);
         _client = new SecretClient(vaultUri, credential, options);
@@ -166,7 +167,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
             if (!string.Equals(answered, name, StringComparison.OrdinalIgnoreCase))
             {
                 values.Clear();
-                throw new CryptographicException($"Key Vault answered a request for secret '{name}' with '{answered ?? id}'.");
+                throw new CryptographicException($"Key Vault answered a request for secret '{name}' with another secret.");
             }
         }
         catch (JsonException e)

@@ -104,7 +104,7 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
         // The value is already in the sink; throwing here discards it, since a fetch's values are
         // kept only once it returns. Names are exact in Secrets Manager, and this cache asks by name.
         if (!string.Equals(response.Name, name, StringComparison.Ordinal))
-            throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with '{response.Name}'.");
+            throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with another secret.");
     }
 
     /// <summary>The cache's own client, for tests to observe.</summary>

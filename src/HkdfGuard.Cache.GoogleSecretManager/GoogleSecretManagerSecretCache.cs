@@ -190,7 +190,7 @@ public sealed class GoogleSecretManagerSecretCache : RemoteSecretCache, IDisposa
     private static void CheckResponse(AccessSecretVersionResponse response, string name, ByteString payload)
     {
         if (!SecretVersionName.TryParse(response.Name, out var version) || version.SecretId != name)
-            throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with '{response.Name}'.");
+            throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with another secret.");
 
         if (response.Payload is { HasDataCrc32C: true } && response.Payload.DataCrc32C != Crc32C(payload.Span))
             throw new CryptographicException($"The payload of secret '{name}' doesn't match its CRC32C: it was corrupted in transit.");

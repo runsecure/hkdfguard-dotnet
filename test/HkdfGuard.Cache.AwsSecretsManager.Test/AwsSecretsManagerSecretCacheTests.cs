@@ -245,6 +245,7 @@ public class AwsSecretsManagerSecretCacheTests
     [InlineData("""{"Name":"other","SecretString":"not-items-value"}""")]
     [InlineData("""{"Name":"ITEM","SecretString":"not-items-value"}""")]
     [InlineData("""{"SecretString":"not-items-value"}""")]
+    [InlineData("""{"Name":"other\r\nINJECTED log line","SecretString":"not-items-value"}""")]
     public async Task AResponseForAnotherSecret_IsRefused_AndNothingIsCached(string body)
     {
         var (cache, aws) = await CreateAsync();
@@ -252,6 +253,9 @@ public class AwsSecretsManagerSecretCacheTests
 
         var ex = Assert.Throws<System.Security.Cryptography.CryptographicException>(() => cache.Decrypt("item", new byte[32]));
         Assert.Contains("'item'", ex.Message);
+        // The store's name is any text, and the message is logged whatever EnableSensitiveLogging says.
+        Assert.DoesNotContain("'other", ex.Message);
+        Assert.DoesNotContain("INJECTED", ex.Message);
 
         // Nothing from the refused answer was kept: the next lookup asks again.
         aws.RawBody = null;

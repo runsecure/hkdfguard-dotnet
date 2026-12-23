@@ -104,7 +104,7 @@ public class TrustedFileTests
     public void Read_AFileWhoseAclLetsEveryoneWrite_IsRefused_OnMacOs()
     {
         if (!OperatingSystem.IsMacOS())
-            return; // Linux's POSIX ACLs show in the group bits, which are checked already.
+            return; // Linux's POSIX ACLs: Read_AFolderWhoseAclLetsAnotherUserWrite_IsRefused_OnLinux.
 
         using var folder = new TrustedTempDirectory();
         var path = folder.Write("secret.json", "{}");
@@ -152,6 +152,47 @@ public class TrustedFileTests
             // Or the folder couldn't be deleted.
             ChmodAcl("-N", null, folder.Path);
         }
+    }
+
+    [Fact]
+    public void Read_AFolderWhoseAclLetsAnotherUserWrite_IsRefused_OnLinux()
+    {
+        // Under an ACL the group bits are its mask: with the folder's group trusted, a named user's
+        // write entry passed as "group write" (Python review M5, Ruby L8).
+        if (!OperatingSystem.IsLinux() || !File.Exists("/usr/bin/setfacl"))
+            return;
+
+        using var folder = new TrustedTempDirectory();
+        var path = folder.Write("secret.json", "{}");
+        File.SetUnixFileMode(folder.Path, (UnixFileMode)Convert.ToInt32("775", 8));
+        var trust = new KeyFileTrust { UnixUserIds = folder.Trust.UnixUserIds, UnixGroupIds = [GroupOf(folder.Path)] };
+        Assert.Equal("{}", System.Text.Encoding.UTF8.GetString(TrustedFile.Read(path, trust, 1024)));
+
+        Run("/usr/bin/setfacl", "-m", "u:65534:rwx", folder.Path);
+
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => TrustedFile.Read(path, trust, 1024));
+        Assert.Contains("uid 65534", ex.Message);
+        Assert.Contains("setfacl -x", ex.Message);
+
+        // A named entry the mask takes write from, or one that only reads, is no grant.
+        Run("/usr/bin/setfacl", "-m", "u:65534:r-x", folder.Path);
+        Assert.Equal("{}", System.Text.Encoding.UTF8.GetString(TrustedFile.Read(path, trust, 1024)));
+    }
+
+    private static uint GroupOf(string path) => uint.Parse(Run("/usr/bin/stat", "-c", "%g", path).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Run(string program, params string[] arguments)
+    {
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program, arguments)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        var output = process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"{program} {string.Join(' ', arguments)} failed: {error}");
+        return output;
     }
 
     private static void ChmodAcl(string operation, string? entry, string path)

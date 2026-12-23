@@ -1130,6 +1130,12 @@ decide before turning it on in production whether your tracing backend may hold 
   64-character API key.
 - **Key versions**: which version encrypted a value, and whether an added version became current.
 
+Failures are different: an operation that fails is logged at Error with its exception, and the
+exception recorded on its activity, whether or not the flag is on. A remote cache's failure
+message names the secret it asked for - a name that passed the cache's name rule - and never
+quotes what the store sent back: a name, an id or a body from the response is any text, line
+breaks included.
+
 Activities come from `HkdfGuard.Abstractions` (`ProtectedCacheBase`, on `Root`), `HkdfGuard.Cache`
 (`Cache`), `HkdfGuard.DataEncryptionKey` (`DataProtection`), `HkdfGuard.CryptoProvider.Managed`
 (the `HkdfGuard.CryptoProvider.Managed` source, `CryptoProviderManaged`, and `DataProtection` for

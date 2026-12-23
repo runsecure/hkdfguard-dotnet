@@ -27,8 +27,9 @@ namespace HkdfGuard.Cache;
 /// ProtectedConfigurationPurpose.For(name) - as PipelineDataProtector.Encrypt(value, name),
 /// or ring.CreateProtector(ProtectedConfigurationPurpose.For(name)), writes it - and a file copied
 /// under any other name fails authentication with a CryptographicException when it is loaded,
-/// rather than decrypting as that name's value. A file that fails is not cached, so it is read
-/// again on the next lookup.
+/// rather than decrypting as that name's value. The binding ignores ASCII case, as configuration
+/// keys do, so names that differ only in case are one secret here: see below. A file that fails
+/// is not cached, so it is read again on the next lookup.
 /// </para>
 /// <para>
 /// A name is a file name: 1-<see cref="MaxNameLength"/> ASCII letters, digits, '-', '_' and '.',
@@ -36,8 +37,10 @@ namespace HkdfGuard.Cache;
 /// Any other name, a missing file, a missing folder and an empty file are all reported missing -
 /// Decrypt returns 0 - so the cache can sit in a ProtectedCacheCollection beside sources with
 /// other naming rules. A missing secret isn't remembered: its file is looked for again on the next
-/// lookup. Names are matched exactly, and files are found as the filesystem finds them: exactly on
-/// Linux, ignoring case on Windows and, by default, macOS. A file longer than
+/// lookup. Names match ignoring ASCII case on every platform, as the binding does: "DB-PASSWORD"
+/// finds the file db-password, on Linux too. A folder holding two files whose names differ only in
+/// case - possible on Linux - is refused for that name with an InvalidDataException, since either
+/// file's value would authenticate as the other's. A file longer than
 /// <see cref="MaxFileLength"/> bytes is refused with an InvalidDataException, reading no more than
 /// one byte past that; any other failure to read it propagates, and nothing is cached. A lookup
 /// made through Decrypt or TryGetMaxDecryptedLength blocks while a file is loaded.
@@ -65,9 +68,9 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
     private readonly IKeyRing _keyRing;
     private readonly IEncryptedFormatProvider _formatProvider;
 
-    // Each loaded secret's value as its file held it: encrypted, bound to its name. Exact names,
-    // since each spelling is bound - and authenticated - separately.
-    private readonly ConcurrentDictionary<string, KeyTrackingValue> _values = new(StringComparer.Ordinal);
+    // Each loaded secret's value as its file held it: encrypted, bound to its name. Names ignore
+    // case (they are ASCII), as the binding does: every spelling of a name is one secret.
+    private readonly ConcurrentDictionary<string, KeyTrackingValue> _values = new(StringComparer.OrdinalIgnoreCase);
 
     /// <param name="folderPath">The folder holding one file per secret, absolute or relative to the
     /// working directory.</param>
@@ -323,7 +326,9 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         byte[] contents;
         try
         {
-            contents = await TrustedFile.ReadAsync(Path.Join(FolderPath, name), _trust, MaxFileLength, cancellationToken).ConfigureAwait(false);
+            if (FileFor(name) is not { } path)
+                return null;
+            contents = await TrustedFile.ReadAsync(path, _trust, MaxFileLength, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -332,6 +337,32 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
 
         var encrypted = Encoding.UTF8.GetString(contents).Trim();
         return encrypted.Length == 0 ? null : encrypted;
+    }
+
+    // The one file whose name is name ignoring case; null if there is none. name is a valid name, so
+    // holds no wildcard and matches literally. On Linux two files can differ only in case, and their
+    // values share one binding (the AAD upper-cases ASCII): either would decrypt as the other's, so
+    // neither is read.
+    private string? FileFor(string name)
+    {
+        var options = new EnumerationOptions
+        {
+            MatchCasing = MatchCasing.CaseInsensitive,
+            MatchType = MatchType.Simple,
+            RecurseSubdirectories = false,
+            AttributesToSkip = 0,
+            IgnoreInaccessible = false,
+        };
+        string? found = null;
+        foreach (var path in Directory.EnumerateFileSystemEntries(FolderPath, name, options))
+        {
+            if (found is not null)
+                throw new InvalidDataException(
+                    $"The secrets folder holds more than one file named '{name}' in different cases. A value is bound to its name ignoring case, so either file would read as the other; remove all but one.");
+            found = path;
+        }
+
+        return found;
     }
 
     private static void RecordOperation(string result)

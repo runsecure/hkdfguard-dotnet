@@ -216,6 +216,8 @@ public class SecretJsonBodyTests
     [InlineData("""{"secretBinary":"AAH+/w=="}""", "SecretString", "SecretBinary")]
     [InlineData("""{"Value":"s3cret"}""", "value", null)]
     [InlineData("""{"SecretString":null,"secretString":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"\u0073\u0065\u0063\u0072\u0065\u0074\u0053\u0074\u0072\u0069\u006e\u0067":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"\u0056\u0061\u006c\u0075\u0065":"s3cret"}""", "value", null)]
     public async Task ASecretPropertyInAnotherCase_IsRefused_RatherThanLeftForTheSdk(string body, string text, string? base64)
     {
         // Matched exactly, it was passed over - nothing captured, nothing blanked - and an SDK that
