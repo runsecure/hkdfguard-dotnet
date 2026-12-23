@@ -1,3 +1,5 @@
+using HkdfGuard.Internal;
+
 namespace HkdfGuard.SecureFile;
 
 /// <summary>
@@ -6,7 +8,9 @@ namespace HkdfGuard.SecureFile;
 /// kernel would, from <c>/</c>, checking everything it passes through. Every directory and the file
 /// itself must be owned by root or a <see cref="KeyFileTrust.UnixUserIds"/> user, must not be
 /// writable by others, and may be writable by its group only if that is a
-/// <see cref="KeyFileTrust.UnixGroupIds"/> group. A symbolic link is followed only if a trusted user
+/// <see cref="KeyFileTrust.UnixGroupIds"/> group. On macOS an extended ACL counts too: an entry that
+/// lets anyone else change a file or directory - not root, a trusted user or a trusted group -
+/// refuses it, as the same grant in the mode bits would. A symbolic link is followed only if a trusted user
 /// owns it, and its target is then checked in turn - so macOS's root-owned /etc to private/etc
 /// works, and a link anyone else made doesn't. Nothing under /tmp, /var/tmp or another
 /// world-writable directory passes, sticky or not.
@@ -98,6 +102,13 @@ internal static class UnixKeyFileChecks
 
         if ((status.Permissions & UnixFileMode.GroupWrite) != 0 && !trust.UnixGroupIds.Contains(status.GroupId))
             throw Untrusted(path, $"'{candidate}' is writable by group {status.GroupId}, which is not a trusted group");
+
+        foreach (var grant in status.AclWriteGrants ?? [])
+        {
+            var trusted = grant.IsGroup ? trust.UnixGroupIds.Contains(grant.Id) : grant != AclWriteGrant.Unknown && IsTrustedUser(grant.Id, trust);
+            if (!trusted)
+                throw Untrusted(path, $"'{candidate}' has an access control list entry that lets {grant} change it (remove it with {(OperatingSystem.IsLinux() ? "setfacl -x" : "chmod -a")})");
+        }
     }
 
     private static bool IsTrustedUser(uint uid, KeyFileTrust trust) => uid == 0 || trust.UnixUserIds.Contains(uid);

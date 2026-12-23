@@ -76,11 +76,22 @@ public sealed class VaultClientOptions
     public bool EnforceReadYourWritesConsistency { get; set; }
 
     /// <summary>
-    /// Follows one redirect (301, 302 or 307) per request, never from https to http. Off: a redirect
+    /// Follows one redirect (301, 302, 307 or 308) per request, never from https to http. Off: a redirect
     /// fails with <see cref="VaultRedirectException"/>, since it would carry the token wherever it
     /// points. Some calls need it - raft operations sent to a standby are redirected to the active node.
+    /// Only to <see cref="Address"/>'s server or one in <see cref="RedirectHosts"/>.
     /// </summary>
     public bool FollowRedirects { get; set; }
+
+    /// <summary>
+    /// The servers besides <see cref="Address"/>'s that a followed redirect may lead to, each "host"
+    /// or "host:port" - a cluster's other nodes, for a standby that redirects to the active one. A
+    /// host without a port is taken on <see cref="Address"/>'s port; "host:", with no port after the
+    /// colon, is refused. A redirect anywhere else fails
+    /// with <see cref="VaultRedirectException"/>: the followed request carries the token. Empty by
+    /// default; it matters only with <see cref="FollowRedirects"/>.
+    /// </summary>
+    public IReadOnlyList<string> RedirectHosts { get; set; } = [];
 
     /// <summary>
     /// The token every request is made with unless the request sets its own; null for none until
@@ -106,12 +117,28 @@ public sealed class VaultClientOptions
     /// </list>
     /// </summary>
     /// <param name="tokenProtector">The protector the client will be given, to protect VAULT_TOKEN
-    /// with; null to ignore VAULT_TOKEN.</param>
+    /// with; null to ignore VAULT_TOKEN. The token is protected once: with a ring that retires keys,
+    /// use the overload taking the ring.</param>
     /// <exception cref="FormatException">A variable is set to a value that isn't one</exception>
     public static VaultClientOptions FromEnvironment(IDataProtector? tokenProtector = null)
         => FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector);
 
-    internal static VaultClientOptions FromEnvironment(Func<string, string?> variable, IDataProtector? tokenProtector)
+    /// <summary>
+    /// As <see cref="FromEnvironment(IDataProtector?)"/>, keeping VAULT_TOKEN encrypted under
+    /// keyRing's current key as it rotates (<see cref="StaticVaultToken.KeepCurrent"/>).
+    /// </summary>
+    /// <param name="tokenProtector">The protector the client will be given, a protector on keyRing.</param>
+    /// <param name="keyRing">The ring tokenProtector is on.</param>
+    /// <exception cref="ArgumentNullException">tokenProtector or keyRing is null</exception>
+    /// <exception cref="FormatException">A variable is set to a value that isn't one</exception>
+    public static VaultClientOptions FromEnvironment(IDataProtector tokenProtector, IKeyRing keyRing)
+    {
+        ArgumentNullException.ThrowIfNull(tokenProtector);
+        ArgumentNullException.ThrowIfNull(keyRing);
+        return FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, keyRing);
+    }
+
+    internal static VaultClientOptions FromEnvironment(Func<string, string?> variable, IDataProtector? tokenProtector, IKeyRing? keyRing = null)
     {
         var options = new VaultClientOptions();
 
@@ -139,7 +166,9 @@ public sealed class VaultClientOptions
         {
             if (!VaultHttp.IsValidToken(token))
                 throw new FormatException("VAULT_TOKEN isn't a token: printable ASCII, with no spaces.");
-            options.Token = StaticVaultToken.Protect(tokenProtector, token);
+            options.Token = keyRing is null
+                ? StaticVaultToken.Protect(tokenProtector, token)
+                : StaticVaultToken.Protect(tokenProtector, keyRing, token);
         }
 
         var tls = options.Tls;
@@ -170,6 +199,7 @@ public sealed class VaultClientOptions
         var clone = (VaultClientOptions)MemberwiseClone();
         clone.Tls = Tls.Clone();
         clone.Retry = Retry.Clone();
+        clone.RedirectHosts = RedirectHosts is null ? [] : [.. RedirectHosts];
         return clone;
     }
 
@@ -184,7 +214,9 @@ public sealed class VaultClientOptions
         }
         catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
         {
-            throw new FormatException($"Configuration error: could not convert the {name} environment variable's value '{value}': {e.Message}", e);
+            // The value isn't quoted: VAULT_ADDR, for one, can hold credentials, and this message is
+            // logged. The parser's own message says what is wrong with it.
+            throw new FormatException($"Configuration error: could not convert the {name} environment variable's value: {e.Message}", e);
         }
     }
 

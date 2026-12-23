@@ -60,6 +60,20 @@ public static class SecretJsonBody
         => Read(body, value, objectPath, new Target(null, null, value));
 
     /// <summary>
+    /// <see cref="CaptureKeys(Stream, SecretValueSink, ReadOnlySpan{string})"/>, refusing a body that
+    /// holds no object at requiredObject's property names - the envelope every success response from
+    /// the real store has, such as ["data", "metadata"] for Vault's KV version 2 - rather than reading
+    /// it as a secret with no keys.
+    /// </summary>
+    /// <exception cref="InvalidDataException">As for the overload without requiredObject; or body
+    /// holds no object at requiredObject</exception>
+    public static void CaptureKeys(Stream body, SecretValueSink value, ReadOnlySpan<string> objectPath, string[] requiredObject)
+    {
+        ArgumentNullException.ThrowIfNull(requiredObject);
+        Read(body, value, objectPath, new Target(null, null, value) { RequiredObject = requiredObject });
+    }
+
+    /// <summary>
     /// <see cref="Capture(Stream, SecretValueSink, string, string?)"/>, reading body asynchronously
     /// into the same pinned memory.
     /// </summary>
@@ -79,6 +93,19 @@ public static class SecretJsonBody
     {
         ArgumentNullException.ThrowIfNull(objectPath);
         return ReadAsync(body, value, objectPath, new Target(null, null, value), cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="CaptureKeys(Stream, SecretValueSink, ReadOnlySpan{string}, string[])"/>, reading body
+    /// asynchronously into the same pinned memory.
+    /// </summary>
+    /// <exception cref="InvalidDataException">As for <see cref="CaptureKeys(Stream, SecretValueSink, ReadOnlySpan{string}, string[])"/></exception>
+    public static Task CaptureKeysAsync(Stream body, SecretValueSink value, string[] objectPath, string[] requiredObject,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(objectPath);
+        ArgumentNullException.ThrowIfNull(requiredObject);
+        return ReadAsync(body, value, objectPath, new Target(null, null, value) { RequiredObject = requiredObject }, cancellationToken);
     }
 
     // Reads body into pinned memory and walks it for target; returns the body redacted, for a target
@@ -120,6 +147,9 @@ public static class SecretJsonBody
                 if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
                     throw new InvalidDataException("The response body isn't a JSON object.");
 
+                if (target.RequiredObject is { } required && !HasObject(json, required))
+                    throw new InvalidDataException($"The response body has no '{string.Join('.', required)}' object.");
+
                 ReadObject(ref reader, objectPath, target);
             }
             catch (JsonException e)
@@ -146,6 +176,32 @@ public static class SecretJsonBody
         public List<(int Start, int End)> Secrets { get; } = new(2);
         public HashSet<string> Keys { get; } = new(StringComparer.Ordinal);
         public bool HandedOver { get; set; }
+        public string[]? RequiredObject { get; init; }
+    }
+
+    // Whether the JSON object json holds an object at path's property names. Reads no values.
+    private static bool HasObject(ReadOnlySpan<byte> json, ReadOnlySpan<string> path)
+    {
+        var reader = new Utf8JsonReader(json);
+        reader.Read();
+        foreach (var name in path)
+        {
+            var found = false;
+            while (!found && reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isNext = reader.ValueTextEquals(name);
+                reader.Read();
+                if (isNext && reader.TokenType == JsonTokenType.StartObject)
+                    found = true;
+                else
+                    reader.Skip();
+            }
+
+            if (!found)
+                return false;
+        }
+
+        return true;
     }
 
     // Reads the properties of the object reader is at the start of, descending objectPath; returns
@@ -163,6 +219,8 @@ public static class SecretJsonBody
             if (!objectPath.IsEmpty)
             {
                 var isParent = reader.ValueTextEquals(objectPath[0]);
+                if (!isParent)
+                    RefuseOtherCase(ref reader, objectPath[0], null);
                 reader.Read();
                 if (isParent && reader.TokenType == JsonTokenType.StartObject)
                     ReadObject(ref reader, objectPath[1..], target);
@@ -180,6 +238,8 @@ public static class SecretJsonBody
     {
         var isText = reader.ValueTextEquals(target.TextProperty);
         var isBase64 = !isText && target.Base64Property is not null && reader.ValueTextEquals(target.Base64Property);
+        if (!isText && !isBase64)
+            RefuseOtherCase(ref reader, target.TextProperty!, target.Base64Property);
         reader.Read();
 
         if (!(isText || isBase64) || reader.TokenType != JsonTokenType.String)
@@ -198,6 +258,25 @@ public static class SecretJsonBody
         }
 
         target.Secrets.Add(((int)reader.TokenStartIndex, (int)reader.BytesConsumed));
+    }
+
+    // A property name that is one of the expected ones in another case ("secretString" for
+    // "SecretString") is refused: matched exactly, it would be passed over, and an SDK that matches
+    // names ignoring case would read the secret from it into a string. No store sends one, so it
+    // means the body isn't what this was written for.
+    private static void RefuseOtherCase(ref Utf8JsonReader reader, string expected, string? alsoExpected)
+    {
+        // Property names are short and not secret. Only a name that could be the right length once
+        // unescaped is decoded: an escape takes at most 6 bytes (\uXXXX) per UTF-16 character.
+        var length = reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length;
+        if (length > 6 * Math.Max(expected.Length, alsoExpected?.Length ?? 0))
+            return;
+
+        var name = reader.GetString();
+        if (string.Equals(name, expected, StringComparison.OrdinalIgnoreCase)
+            || (alsoExpected is not null && string.Equals(name, alsoExpected, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException(
+                $"The response body has a property '{name}', which differs from '{(string.Equals(name, expected, StringComparison.OrdinalIgnoreCase) ? expected : alsoExpected)}' only in case; refusing it rather than leave a secret in it unprotected.");
     }
 
     private static void HandOver(ref Utf8JsonReader reader, bool isBase64, SecretValueSink value)

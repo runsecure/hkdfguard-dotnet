@@ -7,15 +7,28 @@ namespace HkdfGuard.SecureFile;
 
 /// <summary>
 /// Reads a file only after its location passes the platform's checks (WindowsKeyFileChecks,
-/// UnixKeyFileChecks) - the same symbolic-link, ownership and permission checks
-/// <see cref="TrustedKeyFile"/> applies - but with none of a key file's rules about its contents:
-/// for secret files, certificates and anything else that must come from where only the operating
-/// system's administrators and <see cref="KeyFileTrust"/> principals could have put it. What the
+/// UnixKeyFileChecks) - symbolic-link, ownership and permission checks - with no rules about its
+/// contents: for secret files, certificates and anything else that must come from where only the
+/// operating system's administrators and <see cref="KeyFileTrust"/> principals could have put it. What the
 /// contents must look like is the caller's to check.
 /// <para>
 /// The caller says how large the file may be. At most one byte past that is read, whatever the
 /// file reports as its length, so a wrong path (a log, a device) can't make it read without end;
 /// the buffer is allocated at that size up front, so keep it close to the largest file expected.
+/// </para>
+/// <para>
+/// On Linux and macOS the checks trust what the file system reports. A network file system (NFS,
+/// SMB) or a FUSE mount reports owners and modes its server or daemon chooses, so keep trusted
+/// files on a local disk; Windows refuses anything but a local fixed drive itself. A read takes no
+/// lock on Unix, so no other reader of the file can stop it being read.
+/// </para>
+/// <para>
+/// On Windows it can: any account that may read a trusted file may also open it with no sharing,
+/// and every read then fails with a sharing violation until that account lets go. The checks look
+/// at who may write the file, not who may read it, and Windows offers no way to stop this. Give
+/// read access to trusted files to the service account and administrators only. A read that meets
+/// a sharing violation tries again a few times within about a third of a second, which rides out a
+/// backup or a virus scan, not an account holding the file on purpose.
 /// </para>
 /// </summary>
 public static class TrustedFile
@@ -35,7 +48,7 @@ public static class TrustedFile
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
     /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
     /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
@@ -61,7 +74,7 @@ public static class TrustedFile
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
     /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
     /// <exception cref="ArgumentNullException"><paramref name="parse"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
@@ -76,12 +89,76 @@ public static class TrustedFile
     }
 
     /// <summary>
+    /// Reads the file as <see cref="ReadAsync(string, KeyFileTrust, int, CancellationToken)"/>
+    /// does, synchronously: for a caller that can't await, such as a constructor.
+    /// </summary>
+    /// <param name="path">The file's path, absolute or relative to the working directory.</param>
+    /// <param name="trust">Who besides administrators is trusted; <see cref="KeyFileTrust.AdministratorsOnly"/> for no one.</param>
+    /// <param name="maxBytes">The longest file accepted.</param>
+    /// <returns>The file's contents, which may be empty.</returns>
+    /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
+    /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
+    /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
+    public static byte[] Read(string path, KeyFileTrust trust, int maxBytes)
+    {
+        ValidateArguments(path, trust, maxBytes);
+        using var stream = OpenTrusted(path, trust);
+        var buffer = new byte[maxBytes + 1];
+        try
+        {
+            return buffer[..ReadBounded(stream, buffer, path)];
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Reads the file as <see cref="ReadAsync{T}(string, KeyFileTrust, int, Func{ReadOnlySpan{byte}, T}, CancellationToken)"/>
+    /// does, synchronously: into pinned memory, zeroed once <paramref name="parse"/> returns or throws.
+    /// </summary>
+    /// <param name="path">The file's path, absolute or relative to the working directory.</param>
+    /// <param name="trust">Who besides administrators is trusted; <see cref="KeyFileTrust.AdministratorsOnly"/> for no one.</param>
+    /// <param name="maxBytes">The longest file accepted.</param>
+    /// <param name="parse">Turns the contents, which may be empty, into the result.</param>
+    /// <returns>What <paramref name="parse"/> returned.</returns>
+    /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
+    /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="parse"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
+    /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
+    public static T Read<T>(string path, KeyFileTrust trust, int maxBytes, Func<ReadOnlySpan<byte>, T> parse)
+    {
+        ValidateArguments(path, trust, maxBytes);
+        ArgumentNullException.ThrowIfNull(parse);
+        using var stream = OpenTrusted(path, trust);
+        // Pinned, so the GC never leaves a copy of what may be a private key behind.
+        var buffer = ArrayUtility.AllocatePinned<byte>(maxBytes + 1);
+        try
+        {
+            return parse(buffer.AsSpan(0, ReadBounded(stream, buffer, path)));
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(buffer);
+        }
+    }
+
+    /// <summary>
     /// Opens <paramref name="path"/> for reading once the platform's checks have passed, refusing
     /// it if another process has it open for writing; while it's open, no one can open it for writing.
     /// </summary>
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
-    /// <exception cref="IOException">Another process has it open for writing.</exception>
+    /// <exception cref="IOException">Another process has it open for writing, or on Windows holds it open with no sharing.</exception>
     /// <exception cref="ArgumentException"><paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
     [ExcludeFromCodeCoverage(Justification = "Dispatches to one platform's wiring; each is exercised by the real-file tests on its own platform.")]
@@ -159,11 +236,25 @@ public static class TrustedFile
         return total;
     }
 
+    // ReadBoundedAsync, synchronously.
+    private static int ReadBounded(Stream stream, Span<byte> buffer, string path)
+    {
+        var total = 0;
+        int read;
+        while (total < buffer.Length && (read = stream.Read(buffer[total..])) > 0)
+            total += read;
+
+        if (total == buffer.Length)
+            throw new InvalidDataException($"'{path}' is larger than {buffer.Length - 1} bytes, the most it may be.");
+        return total;
+    }
+
     [SupportedOSPlatform("windows")]
     [ExcludeFromCodeCoverage(Justification = "Wires the covered WindowsKeyFileChecks policy to real files; exercised by the Windows-only real-file tests.")]
     private static FileStream OpenWindows(string path, KeyFileTrust trust)
     {
         var trusted = WindowsKeyFileChecks.TrustedPrincipals(trust);
+        WindowsKeyFileChecks.VerifyNotRemote(path, Environment.CurrentDirectory);
         var fullPath = Path.GetFullPath(path);
         WindowsKeyFileChecks.VerifyPathForm(fullPath,
             fullPath.StartsWith(@"\\", StringComparison.Ordinal) ? DriveType.Network : new DriveInfo(Path.GetPathRoot(fullPath)!).DriveType);
@@ -205,16 +296,56 @@ public static class TrustedFile
     {
         // The working directory is already a resolved path; ResolveTrusted handles ".." itself.
         var absolute = path.StartsWith('/') ? path : Path.Join(Directory.GetCurrentDirectory(), path);
-        return Open(UnixKeyFileChecks.ResolveTrusted(absolute, trust, UnixNative.GetStatusOrNull, UnixNative.ReadLink));
+        var resolved = UnixKeyFileChecks.ResolveTrusted(absolute, trust, UnixNative.GetStatusOrNull, UnixNative.ReadLink);
+        // Through open(2), not FileStream's own open, which takes a shared flock that any reader
+        // holding an exclusive one would make fail. Sharing is only advisory on Unix in any case:
+        // only the principals the path checks trust can write the file.
+        var handle = UnixNative.OpenForReading(resolved);
+        try
+        {
+            return new FileStream(handle, FileAccess.Read, bufferSize: 4096);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
     }
 
     // FileShare.Read: refused if another process has it open for writing, and no one can open it
     // for writing while it's read.
-    private static FileStream Open(string path) => new(path, new FileStreamOptions
+    private static FileStream Open(string path) => OpenRetrying(() => new FileStream(path, new FileStreamOptions
     {
         Mode = FileMode.Open,
         Access = FileAccess.Read,
         Share = FileShare.Read,
         Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
-    });
+    }), Thread.Sleep);
+
+    /// <summary>The waits between tries when the open meets a sharing violation: 360 ms in all.</summary>
+    internal static readonly TimeSpan[] SharingRetryDelays =
+        [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200)];
+
+    /// <summary>
+    /// Runs <paramref name="open"/>, trying again after each of <see cref="SharingRetryDelays"/> while
+    /// it fails with a Windows sharing violation (another process has the file open in a way that
+    /// excludes this one); the last failure, and any other exception, is thrown as it is.
+    /// </summary>
+    internal static FileStream OpenRetrying(Func<FileStream> open, Action<TimeSpan> wait)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return open();
+            }
+            catch (IOException e) when (e.HResult == SharingViolation && attempt < SharingRetryDelays.Length)
+            {
+                wait(SharingRetryDelays[attempt]);
+            }
+        }
+    }
+
+    /// <summary>HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), as .NET sets it on the IOException.</summary>
+    internal const int SharingViolation = unchecked((int)0x80070020);
 }

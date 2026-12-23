@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
 
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
@@ -119,7 +120,9 @@ public class VaultRequestSafetyTests
         {
             Assert.DoesNotContain("hunter2", message, StringComparison.Ordinal);
             Assert.DoesNotContain("admin", message, StringComparison.Ordinal);
-            Assert.Contains("://vault.example.com:8200/prefix'", message, StringComparison.Ordinal);
+            // With an '@' anywhere the address isn't quoted at all: what precedes it may be credentials
+            // the parser read as a host and port ("https://admin:1234?x@host").
+            Assert.Contains(address.Contains('@') ? "(not shown: it holds an '@'" : "://vault.example.com:8200/prefix'", message, StringComparison.Ordinal);
         }
     }
 
@@ -231,6 +234,37 @@ public class VaultRequestSafetyTests
         Assert.Empty(t.Vault.Requests);
     }
 
+    // "" would read kv-v2/data/ - the mount itself - and an empty segment a path Vault
+    // normalizes into another secret's.
+    [Theory]
+    [InlineData("")]
+    [InlineData("a//b")]
+    [InlineData("a/")]
+    [InlineData("/a")]
+    public async Task TypedMethods_RefuseAnEmptySecretPathOrSegment_AndSendNothing(string path)
+    {
+        using var t = await TestClient.CreateAsync();
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV2ReadAsync(path));
+        if (path.Contains("//"))
+            await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV2ReadAsync("x", new VaultRequestOptions { MountPath = path }));
+
+        Assert.Equal("path", e.ParamName);
+        Assert.Empty(t.Vault.Requests);
+    }
+
+    [Fact]
+    public async Task TypedMethods_RefuseAnEmptyName_AndSendNothing()
+    {
+        using var t = await TestClient.CreateAsync();
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.TransitBackUpKeyAsync(""));
+        await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.TransitExportKeyAsync("key", ""));
+
+        Assert.Equal("name", e.ParamName);
+        Assert.Empty(t.Vault.Requests);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.MultipleChoices, false)]
     [InlineData(HttpStatusCode.SeeOther, false)]
@@ -264,7 +298,11 @@ public class VaultRequestSafetyTests
     [Fact]
     public async Task A308_IsFollowedLikeA307_WithTheSameMethodAndBody()
     {
-        using var t = await TestClient.CreateAsync(o => o.FollowRedirects = true);
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = ["active.test:8200"];
+        });
         t.Vault.Then(HttpStatusCode.PermanentRedirect, null, ("Location", "https://active.test:8200/v1/a"))
             .Then(HttpStatusCode.OK, """{"data":{"done":true}}""");
 
@@ -372,5 +410,91 @@ public class VaultRequestSafetyTests
         if (expected is not null)
             Assert.Equal(expected, Encoding.UTF8.GetString(bytes));
         Assert.Equal(body.Length, bytes.Length);
+    }
+
+    // Y8: Vault unescapes a path segment, so these reach the lookup endpoints too.
+    [Theory]
+    [InlineData("https://vault.test:8200/v1/auth/token/lookup-self", true)]
+    [InlineData("https://vault.test:8200/v1/auth%2Ftoken/lookup-self", true)]
+    [InlineData("https://vault.test:8200/v1/auth%2Ftoken%2Flookup", true)]
+    [InlineData("https://vault.test:8200/v1/auth/token/lookup-self/", true)]
+    [InlineData("https://vault.test:8200/v1/team-a%2Fauth/token/lookup?x=1", true)]
+    [InlineData("https://vault.test:8200/v1/auth/token/lookup-accessor", false)]
+    [InlineData("https://vault.test:8200/v1/secret/data/lookup-self", false)]
+    public void IsTokenLookup_GoesByTheUnescapedPath(string uri, bool expected)
+        => Assert.Equal(expected, VaultClient.IsTokenLookup(new Uri(uri)));
+
+    private const string TokenAsData = """{"data":{"id":"hvs.CAESIFakeTokenForTests","ttl":60}}""";
+
+    [Fact]
+    public async Task ALookupReachedThroughAnEscapedMountPath_DoesNotReturnTheToken()
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.OK, TokenAsData);
+
+        var response = await t.Client.Secrets.KvV1ReadAsync("lookup-self", new VaultRequestOptions { MountPath = "auth/token" });
+
+        Assert.Contains("auth%2Ftoken", t.Vault.Single().Uri.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Equal(new string('*', FakeVault.Token.Length), response!.Data!["id"].GetString());
+    }
+
+    [Theory]
+    [InlineData(TokenAsData)]
+    [InlineData("""{"data":{"id":"hvs.CAESI\u0046akeTokenForTests"}}""")] // escaped
+    public async Task TheClientsTokenAsDataId_AnywhereElse_IsOverwritten(string body)
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.OK, body);
+
+        var response = await t.Client.ReadAsync("secret/app");
+
+        Assert.DoesNotContain("hvs.", response!.Data!["id"].GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnUnwrappedLookup_DoesNotReturnTheClientsToken()
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.OK, TokenAsData);
+        var wrapping = t.Client.ProtectToken("hvs.wrapping-token");
+
+        var response = await t.Client.UnwrapAsync<Dictionary<string, JsonElement>>(wrapping);
+
+        Assert.Equal("hvs.wrapping-token", t.Vault.Single().Header("X-Vault-Token"));
+        Assert.Equal(new string('*', FakeVault.Token.Length), response!.Data!["id"].GetString());
+    }
+
+    [Fact]
+    public async Task ARequestTokensOwnValue_IsOverwritten_WhenItIsntTheClients()
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.OK, """{"data":{"id":"hvs.per-request"}}""");
+
+        var response = await t.Client.ReadAsync("secret/app", new VaultRequestOptions { Token = t.Client.ProtectToken("hvs.per-request") });
+
+        Assert.Equal(new string('*', "hvs.per-request".Length), response!.Data!["id"].GetString());
+    }
+
+    [Fact]
+    public async Task ALookupReachedByARedirect_DoesNotReturnTheToken()
+    {
+        using var t = await TestClient.CreateAsync(o => o.FollowRedirects = true);
+        t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", "/v1/auth/token/lookup-self"))
+            .Then(HttpStatusCode.OK, """{"data":{"id":"hvs.some-other-token"}}""");
+
+        var response = await t.Client.ReadAsync("secret/app");
+
+        Assert.Equal(new string('*', "hvs.some-other-token".Length), response!.Data!["id"].GetString());
+    }
+
+    [Fact]
+    public async Task AnIdThatIsntAToken_IsKept_EvenWithAnEscape()
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.OK, """{"data":{"id":"entity\u002D1"}}""");
+
+        var response = await t.Client.ReadAsync("identity/entity/name/app");
+
+        Assert.Equal("entity-1", response!.Data!["id"].GetString());
     }
 }

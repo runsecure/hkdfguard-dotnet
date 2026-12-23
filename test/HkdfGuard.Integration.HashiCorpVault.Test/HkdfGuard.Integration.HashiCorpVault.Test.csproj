@@ -11,7 +11,15 @@
     <ProjectReference Include="..\..\src\HkdfGuard.Integration.HashiCorpVault\HkdfGuard.Integration.HashiCorpVault.csproj" />
     <ProjectReference Include="..\..\tools\HkdfGuard.Integration.HashiCorpVault.Generator\HkdfGuard.Integration.HashiCorpVault.Generator.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
-    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj" />
+  </ItemGroup>
+
+  <!-- A folder TrustedFile accepts, for TLS certificate, key and key store files; shared with SecureFile's tests. -->
+  <ItemGroup>
+    <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\WindowsTempDirectory.cs" Link="TestHelpers\WindowsTempDirectory.cs" />
+    <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\TrustedTempDirectory.cs" Link="TestHelpers\TrustedTempDirectory.cs" />
+    <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\NotRootFactAttribute.cs" Link="TestHelpers\NotRootFactAttribute.cs" />
+    <Compile Include="..\HkdfGuard.Options.Certificate.Test\TestHelpers\HandMadePfx.cs" Link="TestHelpers\HandMadePfx.cs" />
   </ItemGroup>
 
 </Project>

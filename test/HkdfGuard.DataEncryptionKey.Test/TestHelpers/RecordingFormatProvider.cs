@@ -15,10 +15,10 @@ internal sealed class RecordingFormatProvider : IEncryptedFormatProvider
     public bool FormatCalled { get; private set; }
     public bool ParseCalled { get; private set; }
 
-    public string Format(KeyTrackingValue value)
+    public string Format(int keyVersion, ReadOnlySpan<byte> value)
     {
         FormatCalled = true;
-        return _inner.Format(value);
+        return _inner.Format(keyVersion, value);
     }
 
     public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted)

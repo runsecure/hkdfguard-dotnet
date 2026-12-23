@@ -1,7 +1,7 @@
 using System.Text;
 using BenchmarkDotNet.Attributes;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.Pipeline;
 
@@ -20,13 +20,13 @@ public class SecretPipelineWriterBenchmarks
     [Params(10, 100)]
     public int SecretCount { get; set; }
 
-    private AesGcmPipelineDataProtector _protector = null!;
+    private PipelineDataProtector _protector = null!;
     private InMemoryPipelineWriter _writer = null!;
 
     [GlobalSetup]
     public void GlobalSetup()
     {
-        _protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), 1);
+        _protector = new PipelineDataProtector(new DefaultFormatProvider(), 1);
         var store = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var names = new List<string>();
         for (var i = 0; i < SecretCount; i++)

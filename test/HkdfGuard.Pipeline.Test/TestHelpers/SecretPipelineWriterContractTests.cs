@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 
 namespace HkdfGuard.Pipeline.Test.TestHelpers;
@@ -18,12 +18,12 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
 {
     protected SecretPipelineWriterContractTests()
     {
-        Protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+        Protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
         Folder = Path.Join(Path.GetTempPath(), "hkdfguard-pipeline-" + Guid.NewGuid().ToString("N"));
     }
 
     /// <summary>The only key in the pipeline: no key ring anywhere.</summary>
-    protected AesGcmPipelineDataProtector Protector { get; }
+    protected PipelineDataProtector Protector { get; }
 
     /// <summary>A folder to write to, which doesn't exist until a test makes it.</summary>
     protected string Folder { get; }

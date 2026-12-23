@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -14,8 +14,7 @@ public class ProtectedCacheTests
 {
     private static async Task<IProtectedCache> CreateCacheAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         return new ProtectedCache(TestRing.For(dataProtectionKey));
     }
 
@@ -354,6 +353,19 @@ public class ProtectedCacheTests
     }
 
     [Fact]
+    public async Task Decrypt_Chars_WithTooSmallResultBuffer_WritesNothingIntoIt()
+    {
+        // Encoding.UTF8.GetChars fills what fits before it throws: the start of the secret was
+        // left in the caller's buffer.
+        var cache = await CreateCacheAsync();
+        cache.Add("item", "top secret chars".ToCharArray());
+
+        var tooSmall = new char[8];
+        Assert.Throws<ArgumentException>(() => cache.Decrypt("item", tooSmall));
+        Assert.All(tooSmall, c => Assert.Equal('\0', c));
+    }
+
+    [Fact]
     public async Task Add_Bytes_WithNullName_RecordsExceptionAndThrows()
     {
         var cache = await CreateCacheAsync();
@@ -451,8 +463,7 @@ public class ProtectedCacheTests
     [Fact]
     public async Task Add_WithNullLogger_StillWorks()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         var cache = new ProtectedCache(TestRing.For(dataProtectionKey), logger: null);
 
         var exception = Record.Exception(() => cache.Add("item", "value"u8.ToArray()));
@@ -468,8 +479,7 @@ public class ProtectedCacheTests
         {
             HkdfGuardTelemetry.Cache.EnableSensitiveLogging = true;
 
-            var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-            var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+            var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
             var logger = new FakeLogger<ProtectedCache>();
             var cache = new ProtectedCache(TestRing.For(dataProtectionKey), logger);
 
@@ -488,8 +498,7 @@ public class ProtectedCacheTests
     [Fact]
     public async Task Add_WithLoggerWhenDuplicateNameThrows_LogsOperationFailed()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         var logger = new FakeLogger<ProtectedCache>();
         var cache = new ProtectedCache(TestRing.For(dataProtectionKey), logger);
         cache.Add("item", "first"u8.ToArray());
@@ -502,8 +511,7 @@ public class ProtectedCacheTests
 
     private static async Task<(ProtectedCache Cache, FakeLogger<ProtectedCache> Logger)> CreateLoggingCacheAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         var logger = new FakeLogger<ProtectedCache>();
         return (new ProtectedCache(TestRing.For(key), logger), logger);
     }

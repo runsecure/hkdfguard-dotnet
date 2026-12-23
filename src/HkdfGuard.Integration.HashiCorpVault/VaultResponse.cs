@@ -48,7 +48,8 @@ public sealed class VaultResponseAuth
     /// <summary>
     /// The token, protected by the client's token protector as the response was read - it never
     /// becomes a string. Hand it to <see cref="VaultClient.SetToken(IVaultTokenProvider)"/> or
-    /// <see cref="VaultRequestOptions.Token"/>.
+    /// <see cref="VaultRequestOptions.Token"/>; with a ring that retires keys, after
+    /// <see cref="StaticVaultToken.KeepCurrent"/>, or it stops decrypting when its key retires.
     /// </summary>
     [JsonPropertyName("client_token")]
     public StaticVaultToken? ClientToken { get; set; }

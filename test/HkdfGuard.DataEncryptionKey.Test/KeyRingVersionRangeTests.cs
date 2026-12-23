@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.Abstractions;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 
@@ -12,7 +13,7 @@ namespace HkdfGuard.DataEncryptionKey.Test;
 public class KeyRingVersionRangeTests
 {
     private static async Task<DataEncryptionKey> NewKeyAsync()
-        => new(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        => new(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 
     [Theory]
     [InlineData(int.MinValue)]

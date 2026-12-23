@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
@@ -10,7 +10,7 @@ namespace HkdfGuard.DataEncryptionKey.Test;
 public class KeyRingTests
 {
     private static async Task<IDataEncryptionKey> CreateFakeKeyAsync()
-        => new DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        => new DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 
     [Fact]
     public void CurrentVersion_BeforeAnyAdd_ThrowsInvalidOperationException()
@@ -280,6 +280,9 @@ public class KeyRingTests
 
     private sealed class SyncOnlyDisposableKey : IDataEncryptionKey, IDisposable
     {
+        public HkdfGuard.Abstractions.AeadAlgorithm Algorithm => HkdfGuard.Abstractions.AeadAlgorithm.Aes256Gcm;
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value) => 0;
+        public int GetValueBufferLength(int plaintextLength) => HkdfGuard.Abstractions.AeadValue.GetLength(plaintextLength);
         public bool Disposed { get; private set; }
         public string? ThrowOnDispose { get; init; }
         public byte[] Encrypt(Span<byte> plaintext) => [];
@@ -297,6 +300,9 @@ public class KeyRingTests
 
     private sealed class NonDisposableKey : IDataEncryptionKey
     {
+        public HkdfGuard.Abstractions.AeadAlgorithm Algorithm => HkdfGuard.Abstractions.AeadAlgorithm.Aes256Gcm;
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value) => 0;
+        public int GetValueBufferLength(int plaintextLength) => HkdfGuard.Abstractions.AeadValue.GetLength(plaintextLength);
         public byte[] Encrypt(Span<byte> plaintext) => [];
         public byte[] Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad) => [];
         public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => 0;
@@ -320,6 +326,9 @@ public class KeyRingTests
 
         Assert.True(ring.HasFormatMarker("enc::v1::cut sho"));
         Assert.False(ring.HasFormatMarker("db.internal"));
+        Assert.True(ring.HasFormatMarker("  enc::v1::abc"));
+        Assert.True(ring.HasFormatMarker("\uFEFFenc::v1::abc"));
+        Assert.False(ring.HasFormatMarker("  db.internal"));
     }
 
     [Fact]

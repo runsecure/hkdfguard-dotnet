@@ -55,6 +55,10 @@ internal static class WindowsKeyFileChecks
         new(WellKnownSidType.ThisOrganizationSid, null),            // everyone in the organization
         new(WellKnownSidType.AnonymousSid, null),
         new("S-1-5-113"),                                           // Local account: every local account
+        new("S-1-5-13"),                                            // Terminal Server Users
+        new("S-1-5-64-10"),                                         // NTLM Authentication: every NTLM logon
+        new("S-1-18-1"),                                            // Authentication authority asserted identity
+        new("S-1-5-80-0"),                                          // All Services
     ];
 
     // Groups every account of a domain is in, by their relative ids in that domain (Domain Users,
@@ -77,14 +81,16 @@ internal static class WindowsKeyFileChecks
 
     // Any right that lets a principal change what this path reads: write or append data (on a
     // folder, create files or folders), delete or rename (Delete on the item,
-    // DeleteSubdirectoriesAndFiles on its parent), write extended attributes, or take over the
-    // ACL. Generic bits are listed too, since an ACE can carry them unmapped.
+    // DeleteSubdirectoriesAndFiles on its parent), write extended attributes or attributes (the
+    // read-only bit, and with it whether a delete succeeds; on some file systems a reparse point),
+    // or take over the ACL. Generic bits are listed too, since an ACE can carry them unmapped.
     private const int GenericAll = 0x10000000;
     private const int GenericWrite = 0x40000000;
 
     private const FileSystemRights WriteRights = FileSystemRights.WriteData
                                                  | FileSystemRights.AppendData
                                                  | FileSystemRights.WriteExtendedAttributes
+                                                 | FileSystemRights.WriteAttributes
                                                  | FileSystemRights.DeleteSubdirectoriesAndFiles
                                                  | FileSystemRights.Delete
                                                  | FileSystemRights.ChangePermissions
@@ -132,11 +138,26 @@ internal static class WindowsKeyFileChecks
     /// <exception cref="UnauthorizedAccessException">It isn't.</exception>
     internal static void VerifyPathForm(string fullPath, DriveType driveType)
     {
-        if (fullPath.StartsWith(@"\\", StringComparison.Ordinal) || fullPath.StartsWith("//", StringComparison.Ordinal))
-            throw Untrusted(fullPath, "it is a UNC or device path; trusted files are only read from a local drive");
+        VerifyNotRemote(fullPath, fullPath);
 
         if (driveType != DriveType.Fixed)
             throw Untrusted(fullPath, $"it is on a {driveType} drive; trusted files are only read from a local fixed drive");
+    }
+
+    /// <summary>
+    /// Refuses a UNC or device path - two separators of either kind first - as it was given, before
+    /// Path.GetFullPath sees it: expanding an 8.3 short name (GetLongPathNameW) would contact the
+    /// server it names. A path that isn't fully qualified is resolved against the current
+    /// directory, so that is checked in its place.
+    /// </summary>
+    /// <exception cref="UnauthorizedAccessException">It is a UNC or device path, or resolves against one.</exception>
+    internal static void VerifyNotRemote(string path, string currentDirectory)
+    {
+        var resolvedAgainst = Path.IsPathFullyQualified(path) ? path : currentDirectory;
+        if (resolvedAgainst.Length >= 2 && resolvedAgainst[0] is '\\' or '/' && resolvedAgainst[1] is '\\' or '/')
+            throw Untrusted(path, ReferenceEquals(resolvedAgainst, path)
+                ? "it is a UNC or device path; trusted files are only read from a local drive"
+                : "it is relative to a current directory that is a UNC or device path; trusted files are only read from a local drive");
     }
 
     /// <summary>

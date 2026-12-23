@@ -96,29 +96,29 @@
       "hkdfguard.abstractions": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Diagnostics": "[0.9.2, )"
+          "HkdfGuard.Diagnostics": "[0.9.4, )"
         }
       },
       "hkdfguard.cache": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
-          "HkdfGuard.Diagnostics": "[0.9.2, )",
-          "HkdfGuard.SecureFile": "[0.9.2, )"
+          "HkdfGuard.Abstractions": "[0.9.4, )",
+          "HkdfGuard.Diagnostics": "[0.9.4, )",
+          "HkdfGuard.SecureFile": "[0.9.4, )"
         }
       },
-      "hkdfguard.cryptoprovider.aesgcm256": {
+      "hkdfguard.cryptoprovider.managed": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
-          "HkdfGuard.Diagnostics": "[0.9.2, )"
+          "HkdfGuard.Abstractions": "[0.9.4, )",
+          "HkdfGuard.Diagnostics": "[0.9.4, )"
         }
       },
       "hkdfguard.dataencryptionkey": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
-          "HkdfGuard.Diagnostics": "[0.9.2, )"
+          "HkdfGuard.Abstractions": "[0.9.4, )",
+          "HkdfGuard.Diagnostics": "[0.9.4, )"
         }
       },
       "hkdfguard.diagnostics": {
@@ -130,29 +130,30 @@
       "hkdfguard.integration.hashicorpvault": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
+          "HkdfGuard.Abstractions": "[0.9.4, )",
+          "HkdfGuard.SecureFile": "[0.9.4, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.15, )"
         }
       },
       "hkdfguard.pipeline": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
-          "HkdfGuard.Cache": "[0.9.2, )"
+          "HkdfGuard.Abstractions": "[0.9.4, )",
+          "HkdfGuard.Cache": "[0.9.4, )"
         }
       },
       "hkdfguard.pipeline.hashicorpvault": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )",
-          "HkdfGuard.Integration.HashiCorpVault": "[0.9.2, )",
-          "HkdfGuard.Pipeline": "[0.9.2, )"
+          "HkdfGuard.Abstractions": "[0.9.4, )",
+          "HkdfGuard.Integration.HashiCorpVault": "[0.9.4, )",
+          "HkdfGuard.Pipeline": "[0.9.4, )"
         }
       },
       "hkdfguard.securefile": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.2, )"
+          "HkdfGuard.Abstractions": "[0.9.4, )"
         }
       },
       "Microsoft.Extensions.DependencyInjection.Abstractions": {

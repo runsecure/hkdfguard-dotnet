@@ -10,7 +10,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
-    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The compatibility corpus (docs/specs/native-integration-v1.md §14.3): read, never written. -->
+    <None Include="Compatibility\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

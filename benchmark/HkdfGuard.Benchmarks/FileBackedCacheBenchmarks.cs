@@ -4,7 +4,7 @@ using BenchmarkDotNet.Attributes;
 using HkdfGuard.Benchmarks.Infrastructure;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.JsonSecretsFile;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.SecureFile.Test.TestHelpers;
@@ -14,7 +14,7 @@ namespace HkdfGuard.Benchmarks;
 /// <summary>
 /// The two caches over files a deployment pipeline wrote - FilePerSecretCache (a file per secret)
 /// and JsonSecretsFileReadOnlyCache (one JSON object of them) - in a folder the current account is
-/// trusted for, as the cache tests set it up. Every value is written by AesGcmPipelineDataProtector,
+/// trusted for, as the cache tests set it up. Every value is written by PipelineDataProtector,
 /// as SecretPipelineWriter writes them, and read through a ring holding the same key.
 /// <para>
 /// Cold* builds a new cache and makes its first lookup: the trusted-path checks (ownership and
@@ -46,7 +46,7 @@ public class FileBackedCacheBenchmarks
         _directory = new TrustedTempDirectory();
         _format = new DefaultFormatProvider();
 
-        using var pipeline = new AesGcmPipelineDataProtector(_format, 1);
+        using var pipeline = new PipelineDataProtector(_format, 1);
         var key = Convert.FromBase64String(pipeline.GetKeyAsBase64().ToString());
         _ring = await BenchmarkKeys.CreateRingAsync(key, _format);
 

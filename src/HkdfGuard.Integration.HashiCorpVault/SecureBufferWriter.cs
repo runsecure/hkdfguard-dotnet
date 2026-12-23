@@ -28,6 +28,9 @@ internal sealed class SecureBufferWriter : IBufferWriter<byte>, IDisposable
     /// <summary>What has been written, to change in place.</summary>
     public Span<byte> WrittenBytes => _buffer.AsSpan(0, _written);
 
+    /// <summary>What has been written, writable: for an async caller that overwrites part of it.</summary>
+    public Memory<byte> WrittenWritableMemory => _buffer.AsMemory(0, _written);
+
     public void Advance(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);

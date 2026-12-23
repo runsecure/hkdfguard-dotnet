@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography.X509Certificates;
 using HkdfGuard.Abstractions;
 using Microsoft.Extensions.Logging;
 
@@ -49,8 +50,12 @@ public sealed partial class VaultClient : IDisposable
     private readonly IDataProtector _tokenProtector;
     private readonly ILogger? _logger;
     private readonly HttpClient _http;
+
+    // The client certificate the TLS options made, disposed with the client; a clone's is null.
+    private readonly X509Certificate2? _clientCertificate;
     private readonly bool _ownsHttp;
     private readonly string _baseAddress;
+    private readonly (string Host, int Port)[] _redirectServers;
     private readonly Func<HttpResponseMessage?, Exception?, bool> _checkRetry;
     private readonly Func<TimeSpan, TimeSpan, int, HttpResponseMessage?, TimeSpan> _backoff;
     private readonly ReplicationStateCache? _replicationStates;
@@ -75,6 +80,7 @@ public sealed partial class VaultClient : IDisposable
         ArgumentNullException.ThrowIfNull(tokenProtector);
         options = (options ?? new VaultClientOptions()).Clone();
         _baseAddress = BaseAddress(options);
+        _redirectServers = RedirectServers(options, new Uri(_baseAddress));
         if (options.RequestTimeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options), options.RequestTimeout, "The request timeout must not be negative.");
         if (options.MaxResponseBytes < 1)
@@ -91,7 +97,7 @@ public sealed partial class VaultClient : IDisposable
         var handler = options.HttpMessageHandler ?? VaultHttp.CreateHandler();
         try
         {
-            Configure(handler, options, supplied: options.HttpMessageHandler is not null, logger);
+            _clientCertificate = Configure(handler, options, supplied: options.HttpMessageHandler is not null, logger);
         }
         catch when (options.HttpMessageHandler is null)
         {
@@ -128,6 +134,7 @@ public sealed partial class VaultClient : IDisposable
         _http = original._http;
         _ownsHttp = false;
         _baseAddress = original._baseAddress;
+        _redirectServers = original._redirectServers;
         _checkRetry = original._checkRetry;
         _backoff = original._backoff;
         _replicationStates = original._replicationStates?.Clone();
@@ -144,17 +151,27 @@ public sealed partial class VaultClient : IDisposable
     /// </summary>
     public VaultClient Clone() => new(this);
 
-    /// <summary>Releases the client's connections, and its HTTP handler unless the options supplied it. A clone's does nothing.</summary>
+    /// <summary>
+    /// Releases the client's connections, its HTTP handler unless the options supplied it, and the
+    /// client certificate it presents, if any. A clone's does nothing.
+    /// </summary>
     public void Dispose()
     {
-        if (_ownsHttp)
-            _http.Dispose();
+        if (!_ownsHttp)
+            return;
+
+        _http.Dispose();
+        // Its key's temporary key container (Windows) or keychain file (macOS) goes with it: nothing
+        // else deletes those, not even process exit.
+        _clientCertificate?.Dispose();
     }
 
     /// <summary>
     /// token, protected by the client's token protector: for <see cref="SetToken(IVaultTokenProvider)"/>
     /// or <see cref="VaultRequestOptions.Token"/>. token is read-only, so it isn't zeroed: clear it once
-    /// this returns.
+    /// this returns. It is protected once, under the ring's current key: with a ring that retires keys,
+    /// call <see cref="StaticVaultToken.KeepCurrent"/> on the result, or it stops decrypting when that
+    /// key retires.
     /// </summary>
     /// <exception cref="ArgumentException">token is empty, or isn't printable ASCII without spaces</exception>
     public StaticVaultToken ProtectToken(ReadOnlySpan<char> token) => StaticVaultToken.Protect(_tokenProtector, token);
@@ -297,6 +314,10 @@ public sealed partial class VaultClient : IDisposable
         {
             if (value.AsSpan(range) is "." or "..")
                 throw new ArgumentException($"A path parameter can't hold a '.' or '..' segment: it would be resolved as a relative path.", paramName);
+            // "" would send kv-v2/data/ - the mount's list or root - and "a//b" a path Vault
+            // normalizes, neither the secret named.
+            if (range.Start.Equals(range.End))
+                throw new ArgumentException("A path parameter can't be empty, or hold an empty segment ('//', or a leading or trailing '/').", paramName);
         }
 
         return Uri.EscapeDataString(value);
@@ -315,6 +336,9 @@ public sealed partial class VaultClient : IDisposable
                 paramName);
         if (value is "." or "..")
             throw new ArgumentException($"'{value}' can't be a path parameter: it would be resolved as a relative path segment.", paramName);
+        // "" would send transit/keys//rotate or keys/ - another endpoint than the one named.
+        if (value.Length == 0)
+            throw new ArgumentException("A path parameter can't be empty: the request would reach another endpoint.", paramName);
         return Uri.EscapeDataString(value);
     }
 
@@ -336,6 +360,38 @@ public sealed partial class VaultClient : IDisposable
             _modifiers = change(_modifiers);
     }
 
+    // The servers a followed redirect may lead to: the address's own, then each of RedirectHosts,
+    // as (host, port). An entry must be a bare host or host:port - nothing that could be read as
+    // more, since it decides where the token goes.
+    private static (string Host, int Port)[] RedirectServers(VaultClientOptions options, Uri baseAddress)
+    {
+        var hosts = options.RedirectHosts ?? [];
+        var servers = new (string Host, int Port)[hosts.Count + 1];
+        servers[0] = (baseAddress.IdnHost, baseAddress.Port);
+        for (var i = 0; i < hosts.Count; i++)
+        {
+            var entry = hosts[i];
+            // "host:" parses, as the scheme's default port; refused, since it reads as the address's port.
+            if (string.IsNullOrWhiteSpace(entry) || entry.AsSpan().ContainsAny("/\\@?#") || entry.Any(char.IsWhiteSpace) || entry.EndsWith(':')
+                || !Uri.TryCreate(baseAddress.Scheme + "://" + entry, UriKind.Absolute, out var parsed) || parsed.AbsolutePath != "/")
+                throw new ArgumentException($"RedirectHosts[{i}] must be a host or host:port, e.g. vault-2.example.com:8200.", nameof(options));
+            // It parsed, so a ':' outside an IPv6 literal's brackets is the port's.
+            var hasPort = entry.LastIndexOf(':') > entry.LastIndexOf(']');
+            servers[i + 1] = (parsed.IdnHost, hasPort ? parsed.Port : baseAddress.Port);
+        }
+        return servers;
+    }
+
+    private bool IsRedirectServer(Uri location)
+    {
+        foreach (var (host, port) in _redirectServers)
+        {
+            if (location.Port == port && string.Equals(location.IdnHost, host, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     // scheme://host[:port][/prefix] with no trailing '/', to put /v1/... after; http://localhost for a
     // unix socket. Refuses an address that would send tokens in the clear (http anywhere but loopback,
     // unless allowed) or that carries credentials, a query or a fragment.
@@ -353,7 +409,7 @@ public sealed partial class VaultClient : IDisposable
         }
 
         if (address.Scheme != Uri.UriSchemeHttps
-            && !(address.Scheme == Uri.UriSchemeHttp && (address.IsLoopback || options.AllowUnencryptedHttp)))
+            && !(address.Scheme == Uri.UriSchemeHttp && (options.AllowUnencryptedHttp || VaultHttp.IsLoopback(address))))
             throw new ArgumentException(
                 $"Vault's address {VaultHttp.Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), or with AllowUnencryptedHttp, since every request carries a token.",
                 nameof(options));
@@ -367,13 +423,15 @@ public sealed partial class VaultClient : IDisposable
 
     // A unix address and TLS options configure the SocketsHttpHandler at the bottom of handler's chain
     // - a supplied one only where it has nothing set already (see VaultTlsOptions.ApplyTo).
-    private static void Configure(HttpMessageHandler handler, VaultClientOptions options, bool supplied, ILogger? logger)
+    // Returns the client certificate the TLS options made, for the client to dispose.
+    private static X509Certificate2? Configure(HttpMessageHandler handler, VaultClientOptions options, bool supplied, ILogger? logger)
     {
         var unix = options.Address.Scheme == "unix";
         if (!unix && options.Tls.IsEmpty)
-            return;
+            return null;
 
         var sockets = VaultHttp.SocketsHandler(handler, unix ? "a unix socket address" : "TLS options");
+        VaultTlsOptions.RequireUnstarted(sockets);
         if (unix && supplied && sockets.ConnectCallback is not null)
             throw VaultTlsOptions.Occupied("a connect callback");
 
@@ -396,7 +454,6 @@ public sealed partial class VaultClient : IDisposable
             };
         }
 
-        if (!options.Tls.IsEmpty)
-            options.Tls.ApplyTo(sockets, supplied, logger);
+        return options.Tls.IsEmpty ? null : options.Tls.ApplyTo(sockets, supplied, logger);
     }
 }

@@ -1,7 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Cache.Test;
 
@@ -12,7 +13,7 @@ namespace HkdfGuard.Cache.Test;
 public class KeyRingRotationTests
 {
     private static async Task<HkdfGuard.DataEncryptionKey.DataEncryptionKey> NewKeyAsync()
-        => new(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        => new(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 
     private static string DecryptString(PopulatingCache cache, string name)
     {

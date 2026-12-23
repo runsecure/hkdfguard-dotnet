@@ -1,113 +1,115 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
-using HkdfGuard.DataEncryptionKey;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 
 namespace HkdfGuard.DataEncryptionKey.Test;
 
 public class DataEncryptionKeyTests
 {
-    private static async Task<(DataEncryptionKey Key, FakeKeyWrapper Wrapper)> CreateKeyAsync()
+    public static TheoryData<AeadAlgorithm> Algorithms => [AeadAlgorithm.Aes256Gcm, AeadAlgorithm.ChaCha20Poly1305];
+
+    private static DataEncryptionKey CreateKey(AeadAlgorithm algorithm = AeadAlgorithm.Aes256Gcm)
+        => new(InMemoryCryptoProvider.Create(algorithm));
+
+    private static byte[] Decrypt(DataEncryptionKey key, byte[] value, ReadOnlySpan<byte> aad = default)
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        return (new DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60)), wrapper);
+        var result = new byte[AeadValue.GetMaxPlaintextLength(value.Length)];
+        return result[..key.Decrypt(value, aad, result)];
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void EncryptDecrypt_RoundTrips_AndTheKeyReportsItsProvidersAlgorithm(AeadAlgorithm algorithm)
+    {
+        using var key = CreateKey(algorithm);
+        var plaintext = "top secret"u8.ToArray();
+        var expected = (byte[])plaintext.Clone(); // Encrypt zeroes the plaintext it's given
+
+        var value = key.Encrypt(plaintext);
+
+        Assert.Equal(algorithm, key.Algorithm);
+        Assert.Equal(AeadValue.GetLength(expected.Length), value.Length);
+        Assert.True(AeadValue.IsCanonical(value));
+        var result = new byte[AeadValue.GetMaxPlaintextLength(value.Length)];
+        Assert.Equal(expected, result[..key.Decrypt(value, result)]);
     }
 
     [Fact]
-    public async Task EncryptDecrypt_RoundTrips()
+    public void EncryptDecrypt_WithAad_RoundTrips()
     {
-        var dataProtectionKey = (await CreateKeyAsync()).Key;
-        var plaintext = "top secret"u8.ToArray();
-        // AesGcmCryptoSession.Encrypt zeroes the plaintext span it's given as a side effect.
-        var expected = (byte[])plaintext.Clone();
-
-        var encrypted = dataProtectionKey.Encrypt(plaintext);
-        Assert.Equal(expected.Length + 12 + 16, encrypted.Length);
-
-        var decrypted = new byte[expected.Length];
-        var decryptedLength = dataProtectionKey.Decrypt(encrypted, decrypted);
-
-        Assert.Equal(expected.Length, decryptedLength);
-        Assert.Equal(expected, decrypted);
-    }
-
-    [Fact]
-    public async Task EncryptDecrypt_WithAad_RoundTrips()
-    {
-        var dataProtectionKey = (await CreateKeyAsync()).Key;
-        var plaintext = "top secret"u8.ToArray();
-        var expected = (byte[])plaintext.Clone();
+        using var key = CreateKey();
         var aad = "context"u8.ToArray();
 
-        var encrypted = dataProtectionKey.Encrypt(plaintext, aad);
+        var value = key.Encrypt("top secret"u8.ToArray(), aad);
 
-        var decrypted = new byte[expected.Length];
-        var decryptedLength = dataProtectionKey.Decrypt(encrypted, aad, decrypted);
-
-        Assert.Equal(expected, decrypted[..decryptedLength]);
+        Assert.Equal("top secret"u8.ToArray(), Decrypt(key, value, aad));
     }
 
     [Fact]
-    public async Task Decrypt_WithMismatchedAad_Throws()
+    public void Decrypt_WithMismatchedAad_Throws()
     {
-        var dataProtectionKey = (await CreateKeyAsync()).Key;
-        var plaintext = "top secret"u8.ToArray();
-        var encrypted = dataProtectionKey.Encrypt(plaintext, "context-a"u8.ToArray());
+        using var key = CreateKey();
+        var value = key.Encrypt("top secret"u8.ToArray(), "context-a"u8.ToArray());
 
-        var result = new byte[plaintext.Length];
-        Assert.Throws<AuthenticationTagMismatchException>(() =>
-            dataProtectionKey.Decrypt(encrypted, "context-b"u8.ToArray(), result));
+        Assert.Throws<AuthenticationTagMismatchException>(() => Decrypt(key, value, "context-b"u8));
     }
 
     [Fact]
-    public async Task EncryptDecrypt_WithSensitiveLoggingEnabled_StillRoundTrips()
+    public void Decrypt_OfANonCanonicalValue_ThrowsArgumentException()
+    {
+        using var key = CreateKey();
+        var value = key.Encrypt("top secret"u8.ToArray());
+        value[^1] = (byte)'\n';
+
+        Assert.Throws<ArgumentException>(() => key.Decrypt(value, new byte[64]));
+    }
+
+    [Fact]
+    public void EncryptDecrypt_WithSensitiveLoggingEnabled_StillRoundTrips()
     {
         using var loggingScope = new SensitiveLoggingScope(true);
+        using var key = CreateKey();
 
-        var dataProtectionKey = (await CreateKeyAsync()).Key;
+        var value = key.Encrypt("top secret"u8.ToArray());
+
+        Assert.Equal("top secret"u8.ToArray(), Decrypt(key, value));
+    }
+
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void SpanAndArrayOverloads_WriteTheSameValueForm_AndEachDecryptsTheOther(AeadAlgorithm algorithm)
+    {
+        using var key = CreateKey(algorithm);
+        var aad = "aad"u8.ToArray();
+        var text = "a longer plaintext value to encrypt"u8.ToArray();
+
+        var fromArray = key.Encrypt(text.ToArray(), aad);
+        var buffer = new byte[key.GetValueBufferLength(text.Length) + 7];
+        var written = key.Encrypt(text.ToArray(), aad, buffer);
+        var fromSpan = buffer[..written];
+
+        Assert.Equal(key.GetValueBufferLength(text.Length), written);
+        Assert.Equal(fromArray.Length, fromSpan.Length);
+        Assert.NotEqual(fromArray, fromSpan); // fresh nonce each time
+        Assert.Equal(text, Decrypt(key, fromArray, aad));
+        Assert.Equal(text, Decrypt(key, fromSpan, aad));
+    }
+
+    [Fact]
+    public void Encrypt_IntoATooSmallBuffer_ThrowsAndZeroesThePlaintext()
+    {
+        using var key = CreateKey();
         var plaintext = "top secret"u8.ToArray();
-        var expected = (byte[])plaintext.Clone();
 
-        var encrypted = dataProtectionKey.Encrypt(plaintext);
-        var decrypted = new byte[expected.Length];
-        var decryptedLength = dataProtectionKey.Decrypt(encrypted, decrypted);
-
-        Assert.Equal(expected, decrypted[..decryptedLength]);
+        Assert.Throws<ArgumentException>(() => key.Encrypt(plaintext, default, new byte[10]));
+        Assert.All(plaintext, b => Assert.Equal(0, b));
     }
 
     [Fact]
-    public async Task Encrypt_ReturnsExactlySizedArray()
+    public void Dispose_DisposesTheProvider()
     {
-        var dataProtectionKey = (await CreateKeyAsync()).Key;
-        var plaintext = "a longer plaintext value to encrypt"u8.ToArray();
-        var expectedLength = plaintext.Length + 12 + 16; // AES-GCM nonce + tag overhead
-
-        var encrypted = dataProtectionKey.Encrypt(plaintext);
-
-        Assert.Equal(expectedLength, encrypted.Length);
-    }
-
-    [Fact]
-    public async Task EncryptAndDecrypt_ReuseTheCachedSessionAcrossCalls()
-    {
-        // AesGcmCryptoSessionProvider only calls back into the key wrapper when it has no cached
-        // session yet or the cached one has expired - not on every operation - so a wrapper's
-        // key is revealed once here, then reused for every subsequent Encrypt/Decrypt.
-        var (dataProtectionKey, wrapper) = await CreateKeyAsync();
-        var encrypted1 = dataProtectionKey.Encrypt("one"u8.ToArray());
-        var encrypted2 = dataProtectionKey.Encrypt("two"u8.ToArray());
-
-        dataProtectionKey.Decrypt(encrypted1, new byte[3]);
-        dataProtectionKey.Decrypt(encrypted2, new byte[3]);
-
-        Assert.Equal(1, wrapper.DecryptCallCount);
-    }
-
-    [Fact]
-    public async Task Dispose_DisposesTheProvider()
-    {
-        var key = (await CreateKeyAsync()).Key;
+        var key = CreateKey();
 
         key.Dispose();
 
@@ -129,7 +131,7 @@ public class DataEncryptionKeyTests
     [Fact]
     public async Task DisposeAsync_DisposesTheProviderAsynchronously()
     {
-        var (key, _) = await CreateKeyAsync();
+        var key = CreateKey();
 
         await key.DisposeAsync();
 
@@ -152,14 +154,13 @@ public class DataEncryptionKeyTests
 
     private sealed class CountingDisposeProvider : ICryptoProvider
     {
+        public AeadAlgorithm Algorithm => AeadAlgorithm.Aes256Gcm;
         public int DisposeCount { get; private set; }
-        public int Encrypt(Span<byte> plaintext, Span<byte> result) => throw new NotSupportedException();
-        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> result) => throw new NotSupportedException();
-        public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => throw new NotSupportedException();
-        public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result) => throw new NotSupportedException();
-        public int GetEncryptedAllocationLength(int length) => length;
-        public int GetDecryptedAllocationLength(int length) => length;
         public int DisposeAsyncCount { get; private set; }
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value) => throw new NotSupportedException();
+        public int Decrypt(ReadOnlySpan<byte> value, ReadOnlySpan<byte> aad, Span<byte> result) => throw new NotSupportedException();
+        public int GetValueBufferLength(int plaintextLength) => AeadValue.GetLength(plaintextLength);
+        public int GetMaxPlaintextLength(int valueLength) => AeadValue.GetMaxPlaintextLength(valueLength);
         public void Dispose() => DisposeCount++;
         public ValueTask DisposeAsync()
         {
@@ -173,35 +174,24 @@ public class DataEncryptionKeyTests
     {
         using var key = new DataEncryptionKey(new OverAllocatingProvider());
 
-        var encrypted = key.Encrypt("abc"u8.ToArray());
+        var value = key.Encrypt("abc"u8.ToArray());
 
-        Assert.Equal("abc"u8.ToArray(), encrypted);
-    }
-
-    [Fact]
-    public async Task Encrypt_WhenTheProviderSizesExactly_ReturnsTheWholeBuffer()
-    {
-        using var key = (await CreateKeyAsync()).Key;
-
-        var encrypted = key.Encrypt("abc"u8.ToArray());
-
-        Assert.Equal(3 + 12 + 16, encrypted.Length);
+        Assert.Equal("abc"u8.ToArray(), value);
     }
 
     // Asks for 10 spare bytes and "encrypts" by copying - stands in for a provider whose exact
-    // ciphertext size isn't known up front.
+    // value size isn't known up front.
     private sealed class OverAllocatingProvider : ICryptoProvider
     {
-        public int Encrypt(Span<byte> plaintext, Span<byte> result) => Encrypt(plaintext, ReadOnlySpan<byte>.Empty, result);
-        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> result)
+        public AeadAlgorithm Algorithm => AeadAlgorithm.Aes256Gcm;
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value)
         {
-            plaintext.CopyTo(result);
+            plaintext.CopyTo(value);
             return plaintext.Length;
         }
-        public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => throw new NotSupportedException();
-        public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result) => throw new NotSupportedException();
-        public int GetEncryptedAllocationLength(int length) => length + 10;
-        public int GetDecryptedAllocationLength(int length) => length;
+        public int Decrypt(ReadOnlySpan<byte> value, ReadOnlySpan<byte> aad, Span<byte> result) => throw new NotSupportedException();
+        public int GetValueBufferLength(int plaintextLength) => plaintextLength + 10;
+        public int GetMaxPlaintextLength(int valueLength) => valueLength;
         public void Dispose() { }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

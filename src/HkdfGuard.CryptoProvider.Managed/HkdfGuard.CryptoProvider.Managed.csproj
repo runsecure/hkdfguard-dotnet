@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Managed AEAD ciphers for HkdfGuard: AES-256-GCM and ChaCha20-Poly1305 sessions over a data encryption key, the crypto provider over them, and the pipeline data protector. Touches no native code.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HkdfGuard.CryptoProvider.Managed.Test" />
+    <!-- InMemoryCryptoProvider.FromDek: these suites read values a pipeline protector or the corpus wrote. -->
+    <InternalsVisibleTo Include="HkdfGuard.DataEncryptionKey.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.EncryptedConfiguration.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.Cache.JsonSecretsFile.Test" />
+    <InternalsVisibleTo Include="HkdfGuard.Options.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
+    <ProjectReference Include="..\HkdfGuard.Diagnostics\HkdfGuard.Diagnostics.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Decrypted UTF-8 into a caller's buffer, all or nothing; shared with every assembly that does so. -->
+    <Compile Include="..\Shared\Utf8Plaintext.cs" Link="Internal\Utf8Plaintext.cs" />
+  </ItemGroup>
+
+</Project>

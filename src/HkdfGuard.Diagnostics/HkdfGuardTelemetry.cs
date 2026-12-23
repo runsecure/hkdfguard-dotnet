@@ -5,8 +5,8 @@ namespace HkdfGuard.Diagnostics;
 /// project's ActivitySource/Meter/EnableSensitiveLogging telemetry now lives. Preserves the same
 /// flag-sharing split that existed across the six original per-project Diagnostics classes: Root,
 /// Cache, DataProtection, and EncryptedConfiguration all share one EnableSensitiveLogging flag
-/// (set any of them, all four read the new value); CryptoProviderAesGcm256 and KeyWrapping each
-/// keep their own, independent flag.
+/// (set any of them, all four read the new value); CryptoProviderManaged keeps its own,
+/// independent flag.
 /// </summary>
 public static class HkdfGuardTelemetry
 {
@@ -18,7 +18,5 @@ public static class HkdfGuardTelemetry
 
     public static ComponentTelemetry EncryptedConfiguration { get; } = new("HkdfGuard.EncryptedConfiguration", Root);
 
-    public static ComponentTelemetry CryptoProviderAesGcm256 { get; } = new("HkdfGuard.CryptoProvider.AesGcm256");
-
-    public static ComponentTelemetry KeyWrapping { get; } = new("HkdfGuard.KeyWrapping.V1");
+    public static ComponentTelemetry CryptoProviderManaged { get; } = new("HkdfGuard.CryptoProvider.Managed");
 }

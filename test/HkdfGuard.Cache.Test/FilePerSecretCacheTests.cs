@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.Diagnostics;
@@ -21,8 +21,7 @@ public sealed class FilePerSecretCacheTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     private static async Task<IDataEncryptionKey> NewKeyAsync()
-        => new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        => new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
 
     private static async Task<KeyRing> NewRingAsync() => TestRing.For(await NewKeyAsync());
 
@@ -55,6 +54,37 @@ public sealed class FilePerSecretCacheTests : IDisposable
         Assert.Equal("value", new string(chars, 0, await cache.DecryptAsync("Db-Password", chars.AsMemory())));
         Assert.Equal("value", Encoding.UTF8.GetString(bytes, 0, await cache.DecryptAsync("Db-Password", bytes.AsMemory())));
         Assert.Equal(max, await cache.GetMaxDecryptedLengthAsync("Db-Password"));
+    }
+
+    [Fact]
+    public async Task ANameInAnotherCase_FindsTheFile_OnEveryPlatform()
+    {
+        // The binding ignores ASCII case, so every spelling of a name is one secret.
+        var ring = await NewRingAsync();
+        Write(ring, "db-password", "value");
+        var cache = CreateCache(ring);
+
+        Assert.Equal("value", DecryptString(cache, "DB-PASSWORD"));
+        Assert.Equal("value", DecryptString(cache, "db-password"));
+    }
+
+    [Fact]
+    public async Task TwoFilesWhoseNamesDifferOnlyInCase_AreRefused()
+    {
+        // Python review L6: both values are bound to one name, so on Linux either file could be
+        // copied over the other and read as its secret.
+        var ring = await NewRingAsync();
+        Write(ring, "db-password", "lower");
+        if (File.Exists(Path.Join(Folder, "DB-PASSWORD")))
+            return; // A file system that ignores case can't hold both.
+        Write(ring, "DB-PASSWORD", "upper");
+        var cache = CreateCache(ring);
+
+        foreach (var name in new[] { "db-password", "DB-PASSWORD", "Db-Password" })
+        {
+            var ex = Assert.Throws<InvalidDataException>(() => cache.Decrypt(name, new byte[64]));
+            Assert.Contains("in different cases", ex.Message);
+        }
     }
 
     private const int SecretCount = 20;
@@ -319,8 +349,7 @@ public sealed class FilePerSecretCacheTests : IDisposable
     public async Task AValueUnderAKeyVersionTheRingDoesntHold_Throws()
     {
         var ring = await NewRingAsync();
-        File.WriteAllText(Path.Join(Folder, "item"), new DefaultFormatProvider().Format(
-            new KeyTrackingValue { KeyVersion = 7, Value = RandomNumberGenerator.GetBytes(40) }));
+        File.WriteAllText(Path.Join(Folder, "item"), new DefaultFormatProvider().Format(7, System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(40)))));
 
         Assert.Throws<KeyNotFoundException>(() => CreateCache(ring).Decrypt("item", new byte[64]));
     }

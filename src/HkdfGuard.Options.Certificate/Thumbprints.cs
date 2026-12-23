@@ -9,6 +9,9 @@ namespace HkdfGuard.Options.Certificate;
 /// </summary>
 internal static class Thumbprints
 {
+    /// <summary>The longest thumbprint, separators and all, that is read.</summary>
+    internal const int MaxLength = 256;
+
     /// <summary>
     /// The thumbprint as upper-case hex alone, with spaces, colons, hyphens and the invisible
     /// direction marks Windows' certificate dialog copies along removed; null if what's left isn't
@@ -16,7 +19,10 @@ internal static class Thumbprints
     /// </summary>
     public static string? Normalize(string? thumbprint)
     {
-        if (thumbprint is null)
+        // A SHA-256 thumbprint copied with a separator between every byte is 64 + 63 characters;
+        // this leaves room for spaces and direction marks besides, and bounds the stackalloc below:
+        // an option's value is anyone's to make as long as they like.
+        if (thumbprint is null || thumbprint.Length > MaxLength)
             return null;
 
         Span<char> hex = stackalloc char[thumbprint.Length];

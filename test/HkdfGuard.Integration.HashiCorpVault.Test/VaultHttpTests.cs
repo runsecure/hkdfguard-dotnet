@@ -5,7 +5,7 @@ using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
 
 /// <summary>
-/// The rules HashiCorpVaultSecretCache, HashiCorpVaultTransitKeyWrapper and VaultClient share, and the
+/// The rules HashiCorpVaultSecretCache, HashiCorpVaultSecretPipelineWriter and VaultClient share, and the
 /// token types that moved here with them. Those packages' own suites test how they use them.
 /// </summary>
 public class VaultHttpTests
@@ -209,13 +209,70 @@ public class VaultHttpTests
     [InlineData("""{"errors":["permission denied","2"]}""", new[] { "permission denied", "2" })]
     [InlineData("""{"errors":[1, {"a":true}]}""", new[] { "1", """{"a":true}""" })]
     [InlineData("""{"errors":[]}""", new string[0])]
-    [InlineData("""{"data":null}""", new string[0])]
+    [InlineData("""{"data":{"data":null,"metadata":{"version":3,"deletion_time":"2026-01-01T00:00:00Z"}}}""", new string[0])]
+    [InlineData("""{"data":null}""", null)]
+    [InlineData("""{"data":{"data":null}}""", null)]
+    [InlineData("""{}""", null)]
+    [InlineData("""{"message":"no Route matched with those values"}""", null)]
     [InlineData("""{"errors":"one"}""", null)]
     [InlineData("""["x"]""", null)]
     [InlineData("<html>Bad gateway</html>", null)]
     [InlineData("", null)]
     public void ReadErrors_ReadsVaultsErrorList_OrNullForAnythingElse(string body, string[]? expected)
         => Assert.Equal(expected, VaultHttp.ReadErrors(System.Text.Encoding.UTF8.GetBytes(body)));
+
+    [Fact]
+    public void QuoteErrors_ReplacesControlCharacters_AndBoundsCountAndLength()
+    {
+        Assert.Equal("permission denied; a\uFFFD\uFFFDb\uFFFDc", VaultHttp.QuoteErrors(["permission denied", "a\r\nb\u001bc"], "; "));
+
+        var forged = VaultHttp.QuoteErrors(["denied\n2026-12-22 ERROR forged entry"], "; ");
+        Assert.DoesNotContain('\n', forged);
+
+        var many = Enumerable.Range(0, 20).Select(i => $"e{i}").ToArray();
+        Assert.Equal(string.Join(", ", many.Take(VaultHttp.MaxQuotedErrors)) + ", (and 12 more)", VaultHttp.QuoteErrors(many, ", "));
+
+        var huge = VaultHttp.QuoteErrors([new string('x', 5 * 1024 * 1024)], "; ");
+        Assert.Equal(VaultHttp.MaxQuotedErrorLength + 3, huge.Length);
+    }
+
+    // Y9: line breaks a log viewer honours, and characters that disguise what follows.
+    [Theory]
+    [InlineData("a\u0085b")]  // NEL
+    [InlineData("a\u2028b")]  // line separator
+    [InlineData("a\u2029b")]  // paragraph separator
+    [InlineData("a\u202Eb")]  // right-to-left override
+    [InlineData("a\u200Bb")]  // zero-width space
+    [InlineData("a\u0000b")]
+    public void QuoteErrors_ReplacesSeparatorsAndFormatCharacters(string error)
+        => Assert.Equal("a\uFFFDb", VaultHttp.QuoteErrors([error], "; "));
+
+    [Fact]
+    public void AReasonPhrase_IsQuotedSafely_AndCutShort()
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            ReasonPhrase = "Forbidden\u001b[2J\u0085\u2028 forged " + new string('x', 70 * 1024),
+        };
+
+        var e = VaultResponseException.Create(response, [], HttpMethod.Get, new Uri("https://vault.test:8200/v1/a"));
+
+        Assert.StartsWith("403 Forbidden\uFFFD[2J\uFFFD\uFFFD forged ", e.Message, StringComparison.Ordinal);
+        Assert.True(e.Message.Length < 100, e.Message);
+        Assert.DoesNotContain(e.Message, c => char.IsControl(c) || c == '\u2028');
+    }
+
+    [Theory]
+    [InlineData("https://admin:1234?x@vault.example.com")]
+    [InlineData("https://admin:1234#x@vault.example.com")]
+    [InlineData("https://admin:hunter2@vault.example.com")]
+    public void AnAddressHoldingAnAt_IsNeverQuoted(string address)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => VaultHttp.ApiBase(new Uri(address)));
+        Assert.DoesNotContain("admin", ex.Message);
+        Assert.DoesNotContain("1234", ex.Message);
+        Assert.DoesNotContain("hunter2", ex.Message);
+    }
 
     [Fact]
     public async Task StaticVaultTokenSource_CopiesItsToken_UntilDisposed()

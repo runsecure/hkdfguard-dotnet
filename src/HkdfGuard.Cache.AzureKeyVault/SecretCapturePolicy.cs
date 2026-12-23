@@ -1,5 +1,6 @@
 using Azure.Core;
 using Azure.Core.Pipeline;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Cache.AzureKeyVault;
 
@@ -8,8 +9,9 @@ namespace HkdfGuard.Cache.AzureKeyVault;
 /// only on a request made inside a <see cref="Scope"/>: it stops Azure.Core buffering that response,
 /// so the body comes straight off the network into <see cref="SecretJsonBody"/>'s pinned memory -
 /// read asynchronously on the asynchronous pipeline - hands its <c>value</c> to the scope's sink,
-/// and gives SecretClient the body with <c>value</c> blanked. Any other response is buffered as
-/// Azure.Core would have, for SecretClient's error handling.
+/// and gives SecretClient the body with <c>value</c> blanked. Any other status gets Key Vault's
+/// error object as it came, or an error naming only the status if the body is anything else
+/// (<see cref="KeyVaultErrorBody"/>): SecretClient quotes the body in its exception.
 /// </summary>
 internal sealed class SecretCapturePolicy : HttpPipelinePolicy
 {
@@ -36,10 +38,7 @@ internal sealed class SecretCapturePolicy : HttpPipelinePolicy
             }
             else
             {
-                var buffered = new MemoryStream();
-                body.CopyTo(buffered);
-                buffered.Position = 0;
-                message.Response.ContentStream = buffered;
+                message.Response.ContentStream = KeyVaultErrorBody.Read(body, message.Response.Status);
             }
         }
     }
@@ -60,10 +59,7 @@ internal sealed class SecretCapturePolicy : HttpPipelinePolicy
             }
             else
             {
-                var buffered = new MemoryStream();
-                await body.CopyToAsync(buffered, message.CancellationToken).ConfigureAwait(false);
-                buffered.Position = 0;
-                message.Response.ContentStream = buffered;
+                message.Response.ContentStream = await KeyVaultErrorBody.ReadAsync(body, message.Response.Status, message.CancellationToken).ConfigureAwait(false);
             }
         }
     }

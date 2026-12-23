@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The fake native table records span addresses, to prove buffers reach the library uncopied. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HkdfGuard.Native\HkdfGuard.Native.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
+    <!-- For the pipeline-to-host test: a pipeline writer, and the cache that reads its files. -->
+    <ProjectReference Include="..\..\src\HkdfGuard.Pipeline\HkdfGuard.Pipeline.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.Cache\HkdfGuard.Cache.csproj" />
+    <!-- For the D13 architecture test only: the packages it inspects, and SecureFile, its control. -->
+    <ProjectReference Include="..\..\src\HkdfGuard.Options\HkdfGuard.Options.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.SecureFile\HkdfGuard.SecureFile.csproj" />
+  </ItemGroup>
+
+  <!-- The native integration tests share HkdfGuard.Native.Interop.Test's gates and key file folders. -->
+  <ItemGroup>
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\ConditionalFacts.cs" Link="TestHelpers\Interop\ConditionalFacts.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\MacOsTestEnvironment.cs" Link="TestHelpers\Interop\MacOsTestEnvironment.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\TestDirectories.cs" Link="TestHelpers\Interop\TestDirectories.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\WindowsKekProbe.cs" Link="TestHelpers\Interop\WindowsKekProbe.cs" />
+    <Compile Include="..\HkdfGuard.Native.Interop.Test\TestHelpers\WindowsLockedMemory.cs" Link="TestHelpers\Interop\WindowsLockedMemory.cs" />
+  </ItemGroup>
+
+  <!-- A folder FilePerSecretCache trusts, as the cache tests make one. -->
+  <ItemGroup>
+    <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\TrustedTempDirectory.cs" Link="TestHelpers\SecureFile\TrustedTempDirectory.cs" />
+    <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\WindowsTempDirectory.cs" Link="TestHelpers\SecureFile\WindowsTempDirectory.cs" />
+  </ItemGroup>
+
+  <!-- The shared AEAD vectors: HkdfGuard.CryptoProvider.Managed.Test's copy, never edited. -->
+  <ItemGroup>
+    <None Include="..\HkdfGuard.CryptoProvider.Managed.Test\Vectors\*.json" Link="Vectors\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

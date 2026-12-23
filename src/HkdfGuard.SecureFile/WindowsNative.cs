@@ -38,7 +38,12 @@ internal static unsafe partial class WindowsNative
         }
     }
 
-    // System32 only: the runtime's default would try kernel32.dll beside this assembly first.
+    // Before the import is resolved: kernel32.dll is loaded from the system directory by absolute
+    // path. The runtime's default would try one in the application's folder first, whatever the
+    // attribute below says.
+    static WindowsNative() => SystemLibraryResolver.EnsureRegistered();
+
+    // System32: a second line, should the resolver ever decline.
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial uint GetFinalPathNameByHandleW(SafeFileHandle file, char* path, uint length, uint flags);

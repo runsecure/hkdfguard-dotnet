@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.DataEncryptionKey.Protector;
 
@@ -42,22 +44,25 @@ internal sealed class DataProtector(
             Span<byte> plaintextBytes = byteCount <= ArrayUtility.MaxStackBytes
                 ? stackalloc byte[byteCount]
                 : ArrayUtility.AllocatePinned<byte>(byteCount);
-            byte[] encryptedBytes;
+            // The value is ciphertext, not secret: on the stack when small, else from the pool.
+            var valueLength = key.GetValueBufferLength(byteCount);
+            byte[]? rented = null;
+            Span<byte> value = valueLength <= ArrayUtility.MaxStackBytes
+                ? stackalloc byte[valueLength]
+                : (rented = ArrayPool<byte>.Shared.Rent(valueLength));
             try
             {
                 Encoding.UTF8.GetBytes(plaintext, plaintextBytes);
-                encryptedBytes = key.Encrypt(plaintextBytes, _aad);
+                var written = key.Encrypt(plaintextBytes, _aad, value);
+                return formatProvider.Format(version, value[..written]);
             }
             finally
             {
                 ArrayUtility.ZeroMemory(plaintextBytes);
+                value.Clear();
+                if (rented is not null)
+                    ArrayPool<byte>.Shared.Return(rented);
             }
-
-            return formatProvider.Format(new KeyTrackingValue
-            {
-                KeyVersion = version,
-                Value = encryptedBytes
-            });
         }
         catch (Exception ex)
         {
@@ -76,23 +81,37 @@ internal sealed class DataProtector(
 
         try
         {
-            var value = formatProvider.Parse(encrypted);
-            var key = keyRing.Get(value.KeyVersion);
-
-            // AEAD ciphertext is always at least as long as the plaintext it encloses, so
-            // value.Value.Length is a safe upper bound for the decrypted UTF8 byte count. On the
-            // stack, or pinned when too large: never somewhere the GC can copy it.
-            Span<byte> plaintextBytes = value.Value.Length <= ArrayUtility.MaxStackBytes
-                ? stackalloc byte[value.Value.Length]
-                : ArrayUtility.AllocatePinned<byte>(value.Value.Length);
+            // The value is ciphertext, not secret: on the stack when small, else from the pool.
+            // It is never longer than the string it came from.
+            byte[]? rented = null;
+            Span<byte> valueBuffer = encrypted.Length <= ArrayUtility.MaxStackBytes
+                ? stackalloc byte[encrypted.Length]
+                : (rented = ArrayPool<byte>.Shared.Rent(encrypted.Length));
             try
             {
-                var bytesWritten = key.Decrypt(value.Value, _aad, plaintextBytes);
-                return Encoding.UTF8.GetChars(plaintextBytes[..bytesWritten], result);
+                var value = valueBuffer[..formatProvider.Parse(encrypted, valueBuffer, out var version)];
+                var key = keyRing.Get(version);
+
+                // An upper bound on the decrypted UTF8 byte count, from the value's length. On the
+                // stack, or pinned when too large: never somewhere the GC can copy it.
+                var maxLength = AeadValue.GetMaxPlaintextLength(value.Length);
+                Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+                    ? stackalloc byte[maxLength]
+                    : ArrayUtility.AllocatePinned<byte>(maxLength);
+                try
+                {
+                    var bytesWritten = key.Decrypt(value, _aad, plaintextBytes);
+                    return Utf8Plaintext.GetChars(plaintextBytes[..bytesWritten], result);
+                }
+                finally
+                {
+                    ArrayUtility.ZeroMemory(plaintextBytes);
+                }
             }
             finally
             {
-                ArrayUtility.ZeroMemory(plaintextBytes);
+                if (rented is not null)
+                    ArrayPool<byte>.Shared.Return(rented);
             }
         }
         catch (Exception ex)

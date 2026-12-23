@@ -1,7 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Cache.Test;
 
@@ -12,8 +13,7 @@ namespace HkdfGuard.Cache.Test;
 public class NameBindingTests
 {
     private static async Task<PopulatingCache> CreateCacheAsync()
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))));
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))));
 
     [Fact]
     public async Task ACiphertextCopiedUnderAnotherName_FailsAuthentication_ThroughBothOverloads()
@@ -44,8 +44,7 @@ public class NameBindingTests
     [Fact]
     public async Task ProtectedCache_AsciiCaseVariantsShareAnEntry_NonAsciiCaseVariantsDoNot()
     {
-        var cache = new ProtectedCache(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))));
+        var cache = new ProtectedCache(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))));
 
         cache.Add("Café", "value"u8.ToArray());
 

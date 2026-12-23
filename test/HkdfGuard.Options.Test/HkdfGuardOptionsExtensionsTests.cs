@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.Abstractions;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Options.Test.TestHelpers;
 
@@ -19,20 +19,11 @@ public class HkdfGuardOptionsExtensionsTests
     }
 
     [Fact]
-    public void ApplyTo_SetsServiceNameKeyRefreshIntervalAndMaxRefreshFailures()
+    public void ApplyTo_SetsServiceName()
     {
-        var options = new HkdfGuardOptions
-        {
-            ServiceName = "my.service",
-            KeyRefreshInterval = 60,
-            MaxRefreshFailures = 3,
-        };
-
-        var builder = options.ApplyTo(new KeyRingBuilder());
+        var builder = new HkdfGuardOptions { ServiceName = "my.service" }.ApplyTo(new KeyRingBuilder());
 
         Assert.Equal("my.service", builder.ServiceName);
-        Assert.Equal(60, builder.KeyRefreshInterval);
-        Assert.Equal(3, builder.MaxRefreshFailures);
     }
 
     [Fact]
@@ -41,8 +32,6 @@ public class HkdfGuardOptionsExtensionsTests
         var builder = new HkdfGuardOptions().ApplyTo(new KeyRingBuilder());
 
         Assert.Null(builder.ServiceName);
-        Assert.Null(builder.KeyRefreshInterval);
-        Assert.Equal(KeyRingBuilder.DefaultMaxRefreshFailures, builder.MaxRefreshFailures);
     }
 
     [Fact]
@@ -70,23 +59,6 @@ public class HkdfGuardOptionsExtensionsTests
     }
 
     [Fact]
-    public void ApplyTo_KeyFileMaxAgeDays_SetsTheMaximumAge()
-    {
-        var builder = new HkdfGuardOptions { KeyFileMaxAgeDays = 30 }.ApplyTo(new KeyRingBuilder());
-
-        Assert.Equal(30, builder.KeyFileMaxAgeDays);
-    }
-
-    [Fact]
-    public void ApplyTo_KeyFileMaxAgeDaysUnset_KeepsTheDefault()
-    {
-        var builder = new HkdfGuardOptions().ApplyTo(new KeyRingBuilder());
-
-        Assert.Equal(KeyRingBuilder.DefaultKeyFileMaxAgeDays, builder.KeyFileMaxAgeDays);
-        Assert.Equal(365, builder.KeyFileMaxAgeDays);
-    }
-
-    [Fact]
     public void ApplyTo_RetentionUnset_KeepsTheTwentyFourHourDefault()
     {
         var builder = new HkdfGuardOptions().ApplyTo(new KeyRingBuilder());
@@ -103,22 +75,12 @@ public class HkdfGuardOptionsExtensionsTests
     }
 
     [Fact]
-    public void ApplyTo_FailOpenOnRefreshFailure_ClearsTheBuildersPolicy()
-    {
-        var builder = new HkdfGuardOptions { FailOpenOnRefreshFailure = true }.ApplyTo(new KeyRingBuilder());
-
-        Assert.Null(builder.MaxRefreshFailures);
-    }
-
-    [Fact]
     public async Task ApplyTo_WithEphemeralKeys_RegistersEachOnBuild()
     {
         var options = new HkdfGuardOptions { EphemeralKeys = [1, 2] };
 
         var ring = await options.ApplyTo(new KeyRingBuilder())
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-            .WithKeyRefreshInterval(60)
+            .WithCryptoProviderFactory(new ManagedCryptoProviderFactory())
             .BuildAsync();
 
         Assert.Equal(2, ring.CurrentVersion);
@@ -127,67 +89,42 @@ public class HkdfGuardOptionsExtensionsTests
     [Fact]
     public async Task ApplyTo_WithKeyFiles_RegistersEachOnBuild()
     {
-        var path = Path.GetTempFileName();
-        try
+        // Key files are the factory's to open: the path is handed over, full, and never read here.
+        var path = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}", "v1.key");
+        var factory = new RecordingCryptoProviderFactory();
+        var options = new HkdfGuardOptions
         {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var options = new HkdfGuardOptions
-            {
-                KeyFiles = [new KeyFileOptions { Version = 1, Path = path }],
-            };
+            ServiceName = "my.service",
+            KeyFiles = [new KeyFileOptions { Version = 1, Path = path }],
+        };
 
-            var ring = await options.ApplyTo(new KeyRingBuilder())
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-                .WithKeyRefreshInterval(60)
-                .BuildAsync();
+        await using var ring = await options.ApplyTo(new KeyRingBuilder())
+            .WithCryptoProviderFactory(factory)
+            .BuildAsync();
 
-            Assert.Equal(1, ring.CurrentVersion);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Equal(1, ring.CurrentVersion);
+        Assert.Equal(("my.service", path, HkdfGuard.Abstractions.AeadAlgorithm.Aes256Gcm), Assert.Single(factory.OpenKeyFileCalls));
     }
 
     [Fact]
     public async Task ApplyTo_WithKeyFilesAndEphemeralKeys_HighestVersionBecomesCurrent()
     {
-        var path = Path.GetTempFileName();
-        try
+        // Key files are the factory's to open: the path is handed over, full, and never read here.
+        var path = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}", "v1.key");
+        var factory = new RecordingCryptoProviderFactory();
+        var options = new HkdfGuardOptions
         {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var options = new HkdfGuardOptions
-            {
-                KeyFiles = [new KeyFileOptions { Version = 1, Path = path }],
-                EphemeralKeys = [2],
-            };
+            ServiceName = "my.service",
+            KeyFiles = [new KeyFileOptions { Version = 1, Path = path }],
+            EphemeralKeys = [2],
+        };
 
-            var ring = await options.ApplyTo(new KeyRingBuilder())
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-                .WithKeyRefreshInterval(60)
-                .BuildAsync();
+        await using var ring = await options.ApplyTo(new KeyRingBuilder())
+            .WithCryptoProviderFactory(factory)
+            .BuildAsync();
 
-            Assert.Equal(2, ring.CurrentVersion);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-    [Fact]
-    public void ApplyTo_FailOpenWithAFailureLimit_IsRefused_RatherThanFailingOpen()
-    {
-        var builder = new KeyRingBuilder();
-        var options = new HkdfGuardOptions { FailOpenOnRefreshFailure = true, MaxRefreshFailures = 3 };
-
-        var ex = Assert.Throws<ArgumentException>(() => options.ApplyTo(builder));
-
-        Assert.Equal("options", ex.ParamName);
-        Assert.Contains("FailOpenOnRefreshFailure and MaxRefreshFailures", ex.Message);
-        // Refused before anything was applied: the builder still fails closed.
-        Assert.Equal(KeyRingBuilder.DefaultMaxRefreshFailures, builder.MaxRefreshFailures);
+        Assert.Equal(2, ring.CurrentVersion);
+        Assert.Equal(("my.service", path, HkdfGuard.Abstractions.AeadAlgorithm.Aes256Gcm), Assert.Single(factory.OpenKeyFileCalls));
     }
 
     [Fact]
@@ -208,8 +145,8 @@ public class HkdfGuardOptionsExtensionsTests
         {
             ServiceName = "svc",
             EphemeralKeys = [1],
-            FailOpenOnRefreshFailure = true,
-            MaxRefreshFailures = 3,
+            DisableEphemeralKeyRotation = true,
+            EphemeralKeyRotationHours = 6,
         };
 
         var validation = new HkdfGuardOptionsValidator().Validate(null, options);
@@ -223,5 +160,44 @@ public class HkdfGuardOptionsExtensionsTests
     {
         Assert.Throws<ArgumentNullException>(() => ((HkdfGuardOptions)null!).ApplyTo(new KeyRingBuilder()));
         Assert.Throws<ArgumentNullException>(() => new HkdfGuardOptions().ApplyTo(null!));
+    }
+
+    [Fact]
+    public void ApplyTo_SetsTheAlgorithmAndEphemeralKeyStorage_AndLeavesThemWhenUnset()
+    {
+        var set = new HkdfGuardOptions { Algorithm = AeadAlgorithm.ChaCha20Poly1305, EphemeralKeyStorage = EphemeralKeyStorage.Native }
+            .ApplyTo(new KeyRingBuilder());
+        var unset = new HkdfGuardOptions().ApplyTo(new KeyRingBuilder());
+
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, set.Algorithm);
+        Assert.Equal(EphemeralKeyStorage.Native, set.EphemeralKeyStorage);
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, unset.Algorithm);
+        Assert.Equal(EphemeralKeyStorage.Managed, unset.EphemeralKeyStorage);
+    }
+
+    [Fact]
+    public async Task ApplyTo_GivesEachKeyFileItsAlgorithm_OrTheDefault_AndUsesTheNativePathForEphemeralKeys()
+    {
+        var v1 = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}", "v1.key");
+        var v2 = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}", "v2.key");
+        var factory = new RecordingCryptoProviderFactory();
+        var options = new HkdfGuardOptions
+        {
+            ServiceName = "my.service",
+            Algorithm = AeadAlgorithm.ChaCha20Poly1305,
+            EphemeralKeyStorage = EphemeralKeyStorage.Native,
+            KeyFiles =
+            [
+                new KeyFileOptions { Version = 1, Path = v1 },
+                new KeyFileOptions { Version = 2, Path = v2, Algorithm = AeadAlgorithm.Aes256Gcm },
+            ],
+            EphemeralKeys = [3],
+        };
+
+        await using var ring = await options.ApplyTo(new KeyRingBuilder()).WithCryptoProviderFactory(factory).BuildAsync();
+
+        Assert.Equal([("my.service", v1, AeadAlgorithm.ChaCha20Poly1305), ("my.service", v2, AeadAlgorithm.Aes256Gcm)], factory.OpenKeyFileCalls);
+        Assert.Equal([("my.service", AeadAlgorithm.ChaCha20Poly1305)], factory.CreateNativeEphemeralCalls);
+        Assert.Empty(factory.CreateEphemeralCalls);
     }
 }

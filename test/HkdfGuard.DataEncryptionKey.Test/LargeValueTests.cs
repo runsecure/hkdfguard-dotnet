@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 
@@ -27,8 +27,7 @@ public class LargeValueTests
             Assert.True(Encoding.UTF8.GetByteCount(plaintext) > ArrayUtility.MaxStackBytes);
 
         using var ring = new KeyRing(new DefaultFormatProvider(100_000));
-        ring.Add(1, new DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60)));
+        ring.Add(1, new DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
         var protector = ring.CreateProtector("large");
 
         var formatted = protector.Encrypt(plaintext);

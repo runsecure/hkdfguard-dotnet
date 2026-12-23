@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Cache.Test;
 
@@ -17,8 +17,7 @@ public class LargeValueTests
     private static readonly string LargeSecret = string.Concat(Enumerable.Repeat("é-秘密-", 1500));
 
     private static async Task<ProtectedCache> CreateCacheAsync()
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))));
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))));
 
     [Fact]
     public async Task AddChars_AndDecryptChars_PastTheStackLimit_RoundTrip_AndZeroTheCallersChars()

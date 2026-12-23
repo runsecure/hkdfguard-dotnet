@@ -3,9 +3,10 @@ using System.Text;
 using ConfigurationResolver.Exceptions;
 using ConfigurationResolver.Providers;
 using ConfigurationResolver.Tokens;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Diagnostics;
 using HkdfGuard.Integration.ConfigurationResolver.Test.TestHelpers;
@@ -16,8 +17,7 @@ public class ResolvingProtectedCacheCollectionTests
 {
     private static async Task<KeyRing> CreateRingAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         return TestRing.For(key);
     }
 
@@ -118,8 +118,10 @@ public class ResolvingProtectedCacheCollectionTests
 
         Assert.True(collection.TryGetMaxDecryptedLength("conn", out var maxLength));
 
-        // An AEAD bound: longer than the 32-byte resolved value it encloses.
-        Assert.True(maxLength > "Host=db.internal;Password=s3cret".Length);
+        // The value form's bound, read from the encrypted entry's length: a 32-byte resolved value
+        // seals to 60 bytes, an 80-character value. The source values (6 bytes) would bound lower.
+        Assert.Equal(AeadValue.GetMaxPlaintextLength(AeadValue.GetLength("Host=db.internal;Password=s3cret".Length)), maxLength);
+        Assert.Equal(32, maxLength);
     }
 
     [Fact]
@@ -452,5 +454,57 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.Throws<ArgumentNullException>(() => collection.Invalidate(null!));
         Assert.Throws<ArgumentNullException>(() => collection.Decrypt(null!, new byte[1]));
         Assert.Throws<ArgumentNullException>(() => collection.TryGetMaxDecryptedLength(null!, out _));
+    }
+
+    [Fact]
+    public async Task AResolvedValueUnderARetiredKey_IsResolvedAgain_FromTheCurrentValues()
+    {
+        await using var ring = new RetiringRing();
+        var source = new PlainSource
+        {
+            ["conn"] = "Host=${host};Password=${password}",
+            ["host"] = "db.internal",
+            ["password"] = "first",
+        };
+        var collection = new ResolvingProtectedCacheCollection(ring).AddTemplateSource(source);
+        Assert.Equal("Host=db.internal;Password=first", DecryptChars(collection, "conn"));
+
+        // Kept until invalidated, so a changed item is not picked up yet...
+        source["password"] = "second";
+        Assert.Equal("Host=db.internal;Password=first", DecryptChars(collection, "conn"));
+
+        // ...but once its key retires the resolved value can't be read, so it is resolved again.
+        ring.Rotate();
+        ring.RetireSuperseded();
+        Assert.Equal("Host=db.internal;Password=second", DecryptChars(collection, "conn"));
+
+        var result = new char[64];
+        Assert.Equal("Host=db.internal;Password=second",
+            new string(result, 0, await collection.DecryptAsync("conn", result.AsMemory())));
+    }
+
+    [Fact]
+    public async Task AnEscapedItem_ReadsAsLiteralText_EvenWhenTheValueHasNoOtherItems()
+    {
+        var source = new PlainSource
+        {
+            ["only-escaped"] = "pa$${ss}word",
+            ["mixed"] = "${host}:$${literal}",
+            ["host"] = "db.internal",
+        };
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+
+        Assert.Equal("pa${ss}word", DecryptChars(collection, "only-escaped"));
+        Assert.Equal("db.internal:${literal}", DecryptChars(collection, "mixed"));
+        Assert.Equal(0, source.DecryptCount("ss")); // the escaped name is never looked up
+    }
+
+    [Fact]
+    public async Task APlainSourceValue_IsReturnedVerbatim_EscapesIncluded()
+    {
+        var source = new PlainSource { ["value"] = "pa$${ss}word" };
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).Add(source);
+
+        Assert.Equal("pa$${ss}word", DecryptChars(collection, "value"));
     }
 }

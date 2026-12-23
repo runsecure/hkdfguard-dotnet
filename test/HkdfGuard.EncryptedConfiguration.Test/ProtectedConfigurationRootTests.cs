@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Diagnostics;
@@ -14,7 +14,7 @@ public class ProtectedConfigurationRootTests
     private static async Task<KeyRing> CreateKeyRingAsync()
     {
         var ring = new KeyRing(new DefaultFormatProvider());
-        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         ring.Add(1, key);
         return ring;
     }
@@ -59,6 +59,19 @@ public class ProtectedConfigurationRootTests
 
         Assert.True(written > 0);
         Assert.Equal("top-secret-api-key", System.Text.Encoding.UTF8.GetString(result, 0, written));
+    }
+
+    [Fact]
+    public async Task Decrypt_Bytes_IntoABufferTooSmall_WritesNothing()
+    {
+        var keyRing = await CreateKeyRingAsync();
+        var sut = CreateSut(keyRing, out _, ("Secrets:ApiKey", "SECRET-VALUE"));
+
+        var result = new byte[8];
+        var e = Assert.Throws<ArgumentException>(() => sut.Decrypt("Secrets:ApiKey", result));
+
+        Assert.Equal("result", e.ParamName);
+        Assert.All(result, b => Assert.Equal(0, b));
     }
 
     [Fact]
@@ -310,12 +323,12 @@ public class ProtectedConfigurationRootTests
     public async Task Decrypt_ReadsAValueWrittenByAPipelineDataProtectorWithTheKeysAad()
     {
         var keyBytes = RandomNumberGenerator.GetBytes(32);
-        using var pipeline = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
+        using var pipeline = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
         var formatted = pipeline.Encrypt("from-the-pipeline", "Database:Password");
         var dek = Convert.FromBase64String(new string(pipeline.GetKeyAsBase64()));
 
         using var keyRing = new KeyRing(new DefaultFormatProvider());
-        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(dek), [1], 60)));
+        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, dek)));
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Database:Password"] = formatted }).Build();
         var sut = new ProtectedConfigurationRoot(configuration, keyRing);
 
@@ -344,6 +357,9 @@ public class ProtectedConfigurationRootTests
     [InlineData("edited")]
     [InlineData("no payload")]
     [InlineData("too long")]
+    [InlineData("leading space")]
+    [InlineData("leading newline")]
+    [InlineData("byte-order mark")]
     public async Task AValueMarkedProtectedThatDoesntParse_Throws_RatherThanReadingAsMissing(string damage)
     {
         // Read as missing, a lookup would fall through to another source - a default, an older
@@ -355,6 +371,10 @@ public class ProtectedConfigurationRootTests
             "truncated" => good[..^3],
             "edited" => good[..^4] + "!!!!",
             "no payload" => "enc::v1",
+            // Picked up in an editor or a pipeline: still a protected value, so still reported.
+            "leading space" => " " + good,
+            "leading newline" => "\n" + good,
+            "byte-order mark" => "\uFEFF" + good,
             _ => good + new string('A', 8192),
         };
         var configurationRoot = new ConfigurationBuilder()
@@ -374,7 +394,7 @@ public class ProtectedConfigurationRootTests
     public async Task WithAFormatProviderThatMarksNothing_AValueThatDoesntParse_IsStillMissing()
     {
         var keyRing = new KeyRing(new UnmarkedFormatProvider());
-        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60)));
+        keyRing.Add(1, new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
         var configurationRoot = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Odd"] = "enc::v1::cut sho" })
             .Build();
@@ -389,7 +409,7 @@ public class ProtectedConfigurationRootTests
     {
         private readonly DefaultFormatProvider _inner = new();
 
-        public string Format(KeyTrackingValue value) => _inner.Format(value);
+        public string Format(int keyVersion, ReadOnlySpan<byte> value) => _inner.Format(keyVersion, value);
 
         public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted) => _inner.Parse(encrypted);
 

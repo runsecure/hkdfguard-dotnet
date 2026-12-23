@@ -1,3 +1,29 @@
-# Native KMS libraries are never deployed with these packages or this image: each is installed
-# separately on the target host and resolved there. Keep any local copies out of the build context.
+# An allow-list: the build context is only what the solution needs to restore, build and test.
+# Everything else in the working tree stays out of the image - .git, local *.runsettings and .env
+# files (which can carry test cloud credentials), docs, scripts, benchmark results.
+*
+
+!HkdfGuard.sln
+!Directory.Build.props
+!Directory.Packages.props
+!nuget.config
+!LICENSE
+!README.md
+!build/package/
+!src/
+!test/
+!benchmark/
+!tools/
+
+# Never, even inside the folders above: build output, local settings and secrets, and native KMS
+# libraries. Those are never deployed with these packages or this image: each is installed
+# separately on the target host and resolved there.
+**/bin/
+**/obj/
 **/runtimes/
+**/*.runsettings
+**/.env
+**/.env.*
+**/*.user
+**/BenchmarkDotNet.Artifacts/
+**/TestResults/

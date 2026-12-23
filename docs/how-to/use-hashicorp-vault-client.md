@@ -34,21 +34,34 @@ Or take every setting from the environment variables vault-client-go and the `va
 (`VAULT_ADDR`, `VAULT_TOKEN`, `VAULT_NAMESPACE`, `VAULT_CACERT` and the rest):
 
 ```csharp
-using var vault = new VaultClient(tokenProtector, VaultClientOptions.FromEnvironment(tokenProtector));
+using var vault = new VaultClient(tokenProtector, VaultClientOptions.FromEnvironment(tokenProtector, keyRing));
 ```
 
 `FromEnvironment` protects `VAULT_TOKEN` with the protector you pass. Without a protector it ignores
-`VAULT_TOKEN`.
+`VAULT_TOKEN`. Given the ring too, it keeps the token encrypted under the ring's current key as the
+ring rotates (see [Tokens and key rotation](#tokens-and-key-rotation)).
 
 To trust a private CA or present a client certificate, set `Tls` to a `VaultTlsOptions`. It takes
 PEM, as vault-client-go does, or a password-protected PKCS#12 trust store (`TrustStoreFile`) and
 client key store (`ClientKeyStoreFile`). A store's password is given encrypted, by a protector on
 your key ring created for `VaultTlsOptions.PasswordPurpose` (`VaultTlsOptions.ProtectPassword`),
-and decrypted only while the store is read. The transit key wrapper and the secret cache take the
+and decrypted only while the store is read. The secret cache and the pipeline writer take the
 same `VaultTlsOptions` through their own `Tls` option.
 
 A few rules keep these settings from reaching further than you meant:
 
+- **Every TLS file must come from where only administrators could put it.** The CA certificate
+  file (`VAULT_CACERT`), each file in the CA directory (`VAULT_CAPATH`), the client certificate and
+  key (`VAULT_CLIENT_CERT`, `VAULT_CLIENT_KEY`) and both key stores are read through `TrustedFile`.
+  Each is refused unless only administrators, and the principals `VaultTlsOptions.FileTrust`
+  names, could have written or replaced it and every folder above it. Whoever can add a CA
+  certificate can have the client trust their own server and send it the token. Add the account
+  or group that deploys the files to `FileTrust`, never the account the application runs as,
+  except on a developer machine. The client key and the key stores are read into pinned memory.
+- **TLS settings need a handler that hasn't sent a request.** A `SocketsHttpHandler` takes its own
+  copy of its TLS settings at its first request and ignores any change after it, so a CA set then
+  would silently give way to the operating system's trust. The client refuses a supplied handler
+  that has already been used.
 - **A custom CA vouches only for TLS server certificates.** A certificate it issued whose extended
   key usage leaves out server authentication, such as a client certificate, is refused as Vault's.
 - **A handler you supply is never reconfigured behind your back.** If you pass
@@ -68,12 +81,23 @@ A few rules keep these settings from reaching further than you meant:
   every secret in it. Every other address uses the proxy it otherwise would. A handler you supply
   keeps its own proxy settings.
 - **Client private keys never become strings.** PEM keys are decoded into pinned memory and zeroed
-  once loaded. On Windows and macOS the key is held in a temporary key container while the client
-  lives, because their TLS stacks can't sign with an in-memory key.
+  once loaded. On Windows the key is held in a temporary key container, and on macOS .NET holds any
+  private key in a temporary keychain file, because their TLS stacks can't sign with a key held
+  only in memory. Each is deleted when the client certificate is disposed, which the client does
+  when you dispose it (and the secret cache and pipeline writer when you dispose them). **Dispose
+  the client:** .NET runs no finalizers at exit, so an undisposed one leaves the file on disk, as
+  a crash does.
 
 > **Security:** The address must be `https`. Plain `http` is allowed only on a loopback address (a
 > local Vault Agent or dev server), or when you set `AllowUnencryptedHttp`, because every request
-> carries a token.
+> carries a token. Loopback means a loopback IP address (`127.0.0.1`, `[::1]`), or `localhost`
+> only if it resolves to loopback addresses alone, checked when the client is created and before a
+> redirect is followed. Prefer the IP address: a name is resolved again when the client connects.
+
+Errors keep secrets out of what gets logged. A response that isn't Vault's error list (a proxy's
+page, say) is never quoted in the exception's message; it is in `RawResponseBytes`. An exception's
+`RequestUri` and `RedirectLocation` hold no query or fragment, and an environment variable that
+can't be read is named but never quoted, since `VAULT_ADDR` can hold credentials.
 
 ## 2. Authenticate
 
@@ -87,15 +111,29 @@ var login = await vault.Auth.AppRoleLoginAsync(new AppRoleLoginRequest
     RoleId = roleId,
     SecretId = secretId,
 });
-vault.SetToken(login!.Auth!.ClientToken!);
+vault.SetToken(login!.Auth!.ClientToken!.KeepCurrent(tokenProtector, keyRing));
 ```
 
-For a token you already hold, `vault.SetToken(token)` protects it and keeps only the protected form.
+For a token you already hold, `vault.SetToken(StaticVaultToken.Protect(tokenProtector, keyRing, token))`
+protects it and keeps only the protected form.
 These are the same token types `HashiCorpVaultSecretCache` takes. A protected token only works for the
 protector it was protected with, though, and the cache's purpose (`HashiCorpVaultSecretCache.TokenPurpose`)
 isn't the client's, so protect a token separately for each.
 Clear your own copy afterwards. To log in, renew and replace tokens on your own schedule, implement
 `IVaultTokenProvider`; the client asks it for a protected token on every request.
+
+### Tokens and key rotation
+
+A protected token is encrypted under the key that was current when it was protected. If the ring
+rotates and retires keys, as an ephemeral key does, a token protected once stops decrypting when
+that key retires (2-3 days at the defaults), and every request fails with
+`InvalidOperationException` ("a key version the key ring no longer holds") until the process
+restarts. `StaticVaultToken.KeepCurrent(tokenProtector, keyRing)`, and the `Protect` and
+`FromEnvironment` overloads that take the ring, have the ring encrypt the token again on each
+rotation, while the old key still decrypts. The client has no ring of its own, so it can't do this
+for you; `SetToken(token)` with a plain token, `ProtectToken` and a login's `ClientToken` are
+protected once. `HashiCorpVaultSecretCache` keeps a `StaticVaultToken` it's given current itself.
+An `IVaultTokenProvider` of your own must protect afresh, or re-encrypt, on rotation.
 
 ## 3. Call Vault
 
@@ -177,7 +215,10 @@ can't use it as it is.
 Vault's refusals throw `VaultResponseException`, with Vault's status and error messages. A redirect
 the client won't follow throws `VaultRedirectException`: a 301, 302, 307 or 308 unless
 `FollowRedirects` is set, and any other redirect status (303, say) always, since nothing was read
-or written. Both derive from `HttpRequestException`.
+or written. A followed redirect carries the token, so it may lead only to `Address`'s own server or
+to one listed in `RedirectHosts` ("host" or "host:port"; a bare host is taken on `Address`'s port).
+List a cluster's other nodes there when a standby redirects to the active node. Both derive from
+`HttpRequestException`.
 A request that outlives `RequestTimeout` (60 seconds by default) throws `TimeoutException`.
 
 ```csharp
@@ -198,7 +239,7 @@ catch (VaultResponseException e) when (VaultClient.IsErrorStatus(e, HttpStatusCo
 | Tokens | Plain strings (`SetToken(string)`) | Protected by the token protector; decrypted only into the request's header, zeroed once it's sent |
 | Login and wrapping tokens in responses | Strings | Protected as they're read (`StaticVaultToken`) |
 | Address | Any scheme | `https`, or `http` on loopback, or `unix://`; any other `http` needs `AllowUnencryptedHttp` |
-| Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go, plus 308. Never counted as a success |
+| Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go, plus 308, but only to `Address`'s server or one in `RedirectHosts`. Never counted as a success |
 | Path parameters | Escaped, `/` included | The same for a mount or secret path; a `/` in any other parameter is refused |
 | Proxy | `HTTP_PROXY` and friends | The same, except that a loopback address is always direct |
 | Token lookup | Returns the token (`id`) | `id` overwritten with `*` |
@@ -263,4 +304,5 @@ HKDFGUARD_TEST_VAULT_ADDR=http://127.0.0.1:8200 HKDFGUARD_TEST_VAULT_TOKEN=dev-r
 
 For a dev server started with `-dev-tls`, use its `https` address and set
 `HKDFGUARD_TEST_VAULT_CACERT` to the CA certificate it prints. The tests trust it through
-`VaultTlsOptions.ServerCertificateFile`.
+`VaultTlsOptions.ServerCertificatePem`, since the dev server writes it to a folder of yours, which
+`ServerCertificateFile` would refuse (see `FileTrust`).

@@ -21,13 +21,17 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 /// of any key ring, with its own client. Naming, encrypting, keeping and writing are
 /// <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var writer = GoogleSecretManagerSecretPipelineWriter.Create("my-project",
 ///     await GoogleCredential.GetApplicationDefaultAsync(), protector,
 ///     ["db-login#username", "db-login#password", "api-key"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a Secret Manager secret ID - 1-255 ASCII letters, digits, hyphens and
@@ -45,6 +49,8 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 /// from the ByteString gRPC deserialized it into, which is then zeroed, refused or not; the
 /// writer's client also zeroes the pooled buffer gRPC received the message into (see
 /// ReceiveBufferScrubber). What can't be zeroed is below gRPC: the HTTP/2 stack's own buffers.
+/// Both arrays are gRPC's and protobuf's ordinary managed arrays, not pinned: a garbage collection
+/// between deserializing and zeroing can move one and leave its old copy in freed memory.
 /// </para>
 /// </summary>
 public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWriter
@@ -173,7 +179,7 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     private static void CheckResponse(AccessSecretVersionResponse response, string name, ByteString payload)
     {
         if (!SecretVersionName.TryParse(response.Name, out var version) || version.SecretId != name)
-            throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with '{response.Name}'.");
+            throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with another secret.");
 
         if (response.Payload is { HasDataCrc32C: true } && response.Payload.DataCrc32C != Crc32C(payload.Span))
             throw new CryptographicException($"The payload of secret '{name}' doesn't match its CRC32C: it was corrupted in transit.");

@@ -23,4 +23,18 @@ public interface IKeyRing
 
     /// <summary>The key registered for <paramref name="version"/>, without throwing on a miss.</summary>
     public bool TryGet(int version, out IDataEncryptionKey? key);
+
+    /// <summary>
+    /// Has the ring call <paramref name="onRotated"/>, with the new current version, each time a
+    /// version it adds becomes current (a scheduled or early rotation, or an Add above the current
+    /// version), before any version that one superseded can be retired. A cache uses it to
+    /// re-encrypt what it holds under the new key while the old key still decrypts. The ring holds
+    /// the callback weakly, so it never keeps its owner alive: keep a reference to the delegate for
+    /// as long as it should run. It runs on the thread that added the version, and an exception
+    /// from it is ignored. The default does nothing, for a ring that never retires a key.
+    /// </summary>
+    /// <param name="onRotated">Called with the version that became current</param>
+    public void AddRotationCallback(Action<int> onRotated)
+    {
+    }
 }

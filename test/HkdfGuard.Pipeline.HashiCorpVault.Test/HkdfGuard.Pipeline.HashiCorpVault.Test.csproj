@@ -10,7 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HkdfGuard.Pipeline.HashiCorpVault\HkdfGuard.Pipeline.HashiCorpVault.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
-    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -72,10 +72,12 @@ public sealed class ProtectedCacheValueProvider(IProtectedReadOnlyCache cache) :
         if (!_cache.TryGetMaxDecryptedLength(key, out var maxLength))
             return ValueStatus.NotFound;
 
+        // Decrypt reports a value gone since the bound was read (a file being reloaded) as 0: missing,
+        // not empty, or the item would resolve to nothing and be cached so.
         if (maxLength <= destination.Length)
         {
             bytesWritten = _cache.Decrypt(key, destination);
-            return ValueStatus.Found;
+            return bytesWritten == 0 ? ValueStatus.NotFound : ValueStatus.Found;
         }
 
         // The bound is above the room left, but the value itself may still fit.
@@ -85,6 +87,8 @@ public sealed class ProtectedCacheValueProvider(IProtectedReadOnlyCache cache) :
         try
         {
             var length = _cache.Decrypt(key, plaintext);
+            if (length == 0)
+                return ValueStatus.NotFound;
             if (length > destination.Length)
                 return ValueStatus.DestinationTooSmall;
 
@@ -108,10 +112,11 @@ public sealed class ProtectedCacheValueProvider(IProtectedReadOnlyCache cache) :
         if (!_cache.TryGetMaxDecryptedLength(key, out var maxLength))
             return ValueStatus.NotFound;
 
+        // As in TryGetBytes: 0 is a value gone since the bound was read.
         if (maxLength <= destination.Length)
         {
             charsWritten = _cache.Decrypt(key, destination);
-            return ValueStatus.Found;
+            return charsWritten == 0 ? ValueStatus.NotFound : ValueStatus.Found;
         }
 
         Span<char> plaintext = maxLength <= ArrayUtility.MaxStackChars
@@ -120,6 +125,8 @@ public sealed class ProtectedCacheValueProvider(IProtectedReadOnlyCache cache) :
         try
         {
             var length = _cache.Decrypt(key, plaintext);
+            if (length == 0)
+                return ValueStatus.NotFound;
             if (length > destination.Length)
                 return ValueStatus.DestinationTooSmall;
 

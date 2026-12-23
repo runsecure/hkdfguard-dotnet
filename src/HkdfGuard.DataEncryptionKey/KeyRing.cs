@@ -21,16 +21,24 @@ namespace HkdfGuard.DataEncryptionKey;
 /// call to designate one, so it can never fall out of sync with what's actually registered.
 ///
 /// The ring owns every key added to it: Dispose disposes each one that is IDisposable (e.g.
-/// DataEncryptionKey, which in turn stops its provider's background refresh and zeroes its key).
+/// DataEncryptionKey, which in turn disposes its provider, zeroing a managed key).
 ///
 /// A ring built with ephemeral keys also rotates its encryption key on a schedule (see
 /// KeyRingBuilder.WithEphemeralKeyRotation): every interval it generates a fresh ephemeral key and
 /// Adds it at CurrentVersion + 1, so it becomes current and every later Encrypt uses it. A
 /// superseded ephemeral key stays registered for <see cref="EphemeralKeyRetention"/>, so values
 /// encrypted under it still decrypt for that long; then the next rotation disposes it (zeroing its
-/// DEK and stopping its background refresh) and removes it, so a ring never accumulates keys
+/// DEK) and removes it, so a ring never accumulates keys
 /// without bound. Keys read from key files are never retired. Dispose stops the rotation before
 /// disposing any key.
+///
+/// A ring with ephemeral keys also rotates early: when an Encrypt on its current version fails
+/// because that ephemeral key can no longer encrypt (EncryptionLimitReachedException - its budget,
+/// or the native policy's encrypt_max_age_seconds), the ring starts one rotation on the thread
+/// pool, exactly as the timer would. The failing call still throws; reports are merged, and early
+/// rotations start at most once per <see cref="EarlyRotationMinimumGap"/>. This happens with
+/// scheduled rotation turned off too, and the timer's cadence is not reset. Key files never
+/// rotate early. A new key has the algorithm of the version it replaces.
 /// </summary>
 public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing, IDisposable, IAsyncDisposable
 {
@@ -44,6 +52,29 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     private int _disposed;
     private CancellationTokenSource? _rotationCts;
     private Task? _rotationTask;
+
+    // Ephemeral key creation, shared by the timer and early rotation; null on a ring without
+    // ephemeral keys, which therefore never rotates.
+    private Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>>? _createEphemeralKey;
+    private ILogger? _rotationLogger;
+
+    // Callbacks run when an added version becomes current (AddRotationCallback), held weakly.
+    private readonly Lock _rotationCallbackLock = new();
+    private readonly List<WeakReference<Action<int>>> _rotationCallbacks = [];
+
+    // One rotation at a time, whatever started it: the retention state below is the rotation's alone.
+    private readonly SemaphoreSlim _rotationGate = new(1, 1);
+
+    // Early rotation: at most one in flight, at most one start per EarlyRotationMinimumGap, none
+    // after Dispose has begun. Guarded by _earlyRotationLock.
+    private readonly Lock _earlyRotationLock = new();
+    private bool _rotationStopped;
+    private Task? _earlyRotationTask;
+    private long _lastEarlyRotationStart;
+    private bool _earlyRotationStarted;
+
+    internal const string ScheduleTrigger = "schedule";
+    internal const string LimitTrigger = "limit";
 
     // Retention state. Only the single rotation loop (or a test driving one rotation at a time)
     // touches these after construction, so they need no synchronization of their own.
@@ -59,10 +90,16 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     public TimeSpan? EphemeralKeyRotationInterval { get; private set; }
 
     /// <summary>
-    /// How long a superseded ephemeral key stays registered before a rotation retires it; null
-    /// when this ring doesn't rotate, since only a rotation supersedes a key.
+    /// How long a superseded ephemeral key stays registered before a rotation retires it; null on a
+    /// ring without ephemeral keys, since only a rotation supersedes a key.
     /// </summary>
     public TimeSpan? EphemeralKeyRetention { get; private set; }
+
+    /// <summary>
+    /// The shortest time between the starts of two early rotations (one minute): a burst of refused
+    /// encrypts starts one rotation, and a key that keeps failing doesn't load the KEK. Tests set it.
+    /// </summary>
+    internal TimeSpan EarlyRotationMinimumGap { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Enables retirement: <paramref name="ephemeralVersions"/> are the versions eligible for it
@@ -77,28 +114,61 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     }
 
     /// <summary>
-    /// Starts the scheduled rotation: every <paramref name="interval"/>, create a key with
-    /// <paramref name="createKey"/> and Add it at CurrentVersion + 1. Called once, by
-    /// KeyRingBuilder.BuildAsync.
+    /// Enables rotation, scheduled or early: <paramref name="createKey"/> makes each new ephemeral
+    /// key, given the algorithm of the version it replaces. Called once, by KeyRingBuilder.BuildAsync,
+    /// on a ring with ephemeral keys, before any of them is tracked.
     /// </summary>
+    internal void ConfigureEphemeralKeyCreation(
+        Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>> createKey, ILogger? logger)
+    {
+        _createEphemeralKey = createKey;
+        _rotationLogger = logger;
+        _rotationCts ??= new CancellationTokenSource();
+    }
+
+    /// <summary>
+    /// Marks <paramref name="key"/>, registered at <paramref name="version"/>, as ephemeral: if an
+    /// Encrypt under it is refused while it is current, the ring rotates early. Keys that aren't a
+    /// DataEncryptionKey can't report, and are left alone.
+    /// </summary>
+    internal void TrackEphemeralKey(int version, IDataEncryptionKey key)
+    {
+        if (key is DataEncryptionKey dataEncryptionKey)
+            dataEncryptionKey.EncryptionLimitReached = reason => ReportEncryptionLimitReached(version, reason);
+    }
+
+    /// <summary>
+    /// Starts the scheduled rotation: every <paramref name="interval"/>, create a key and Add it at
+    /// CurrentVersion + 1. Called once, by KeyRingBuilder.BuildAsync, after
+    /// <see cref="ConfigureEphemeralKeyCreation"/>.
+    /// </summary>
+    internal void StartEphemeralKeyRotation(TimeSpan interval)
+    {
+        var createKey = _createEphemeralKey
+            ?? throw new InvalidOperationException("Ephemeral key creation must be configured before rotation starts.");
+        EphemeralKeyRotationInterval = interval;
+        _rotationTask = RunEphemeralKeyRotationAsync(interval, createKey, _rotationLogger, _rotationCts!.Token);
+    }
+
+    // Tests only: starts the timer with a creator that ignores the algorithm.
     internal void StartEphemeralKeyRotation(TimeSpan interval,
         Func<CancellationToken, ValueTask<IDataEncryptionKey>> createKey, ILogger? logger)
     {
-        EphemeralKeyRotationInterval = interval;
-        _rotationCts = new CancellationTokenSource();
-        _rotationTask = RunEphemeralKeyRotationAsync(interval, createKey, logger, _rotationCts.Token);
+        ConfigureEphemeralKeyCreation((_, cancellationToken) => createKey(cancellationToken), logger);
+        StartEphemeralKeyRotation(interval);
     }
 
     private async Task RunEphemeralKeyRotationAsync(TimeSpan interval,
-        Func<CancellationToken, ValueTask<IDataEncryptionKey>> createKey, ILogger? logger, CancellationToken cancellationToken)
+        Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>> createKey, ILogger? logger,
+        CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(interval);
         try
         {
             // ConfigureAwait(false) throughout: Dispose blocks on this task, so it must never need
-            // the thread that built the ring (see AesGcmCryptoProvider's refresh loop).
+            // the thread that built the ring.
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
-                await RotateEphemeralKeyAsync(createKey, logger, cancellationToken).ConfigureAwait(false);
+                await RotateCoreAsync(createKey, logger, ScheduleTrigger, null, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -109,21 +179,97 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     }
 
     /// <summary>
-    /// One rotation: create a fresh key and Add it at CurrentVersion + 1, then retire every
-    /// ephemeral key whose retention has run out. A failure - the key wrapper unavailable, the next
-    /// version already taken, versions exhausted - is recorded and logged, the current key stays in
-    /// use, and the next interval tries again.
+    /// The current ephemeral key at <paramref name="version"/> refused an Encrypt. Starts one early
+    /// rotation on the thread pool, unless one is running, one started less than
+    /// <see cref="EarlyRotationMinimumGap"/> ago, the version is no longer current, or the ring is
+    /// being disposed. Never blocks the caller and never throws.
+    /// </summary>
+    internal void ReportEncryptionLimitReached(int version, EncryptionLimitReachedException reason)
+    {
+        var createKey = _createEphemeralKey;
+        if (createKey is null || Volatile.Read(ref _currentVersion) != version)
+            return;
+
+        lock (_earlyRotationLock)
+        {
+            if (_rotationStopped || _earlyRotationTask is { IsCompleted: false })
+                return;
+
+            var now = Stopwatch.GetTimestamp();
+            if (_earlyRotationStarted && Stopwatch.GetElapsedTime(_lastEarlyRotationStart, now) < EarlyRotationMinimumGap)
+                return;
+
+            _earlyRotationStarted = true;
+            _lastEarlyRotationStart = now;
+            var logger = _rotationLogger;
+            var cancellationToken = _rotationCts!.Token;
+            _earlyRotationTask = Task.Run(() => RunEarlyRotationAsync(createKey, logger, version, reason, cancellationToken));
+        }
+    }
+
+    private async Task RunEarlyRotationAsync(Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>> createKey,
+        ILogger? logger, int version, EncryptionLimitReachedException reason, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await RotateCoreAsync(createKey, logger, LimitTrigger, (version, reason), cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Dispose stopped it, or it failed and was logged already: nothing waits on this task
+            // but Dispose, which must not throw for it.
+        }
+    }
+
+    /// <summary>
+    /// One scheduled rotation, with a creator that ignores the algorithm (tests drive rotation
+    /// through this).
+    /// </summary>
+    internal Task<bool> RotateEphemeralKeyAsync(Func<CancellationToken, ValueTask<IDataEncryptionKey>> createKey,
+        ILogger? logger, CancellationToken cancellationToken)
+        => RotateCoreAsync((_, token) => createKey(token), logger, ScheduleTrigger, null, cancellationToken);
+
+    /// <summary>
+    /// One rotation: create a fresh key, with the algorithm of the current version, and Add it at
+    /// CurrentVersion + 1, then retire every ephemeral key whose retention has run out. A failure -
+    /// the KEK unavailable, the next version already taken, versions exhausted - is recorded and
+    /// logged, the current key stays in use, and the next interval or report tries again. Rotations
+    /// run one at a time. An early one (<paramref name="early"/> set) does nothing once its version
+    /// is no longer current: a rotation that finished while it waited has already replaced it.
     /// </summary>
     /// <returns>True if a new key became current.</returns>
-    internal async Task<bool> RotateEphemeralKeyAsync(Func<CancellationToken, ValueTask<IDataEncryptionKey>> createKey,
-        ILogger? logger, CancellationToken cancellationToken)
+    private async Task<bool> RotateCoreAsync(Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>> createKey,
+        ILogger? logger, string trigger, (int Version, EncryptionLimitReachedException Reason)? early,
+        CancellationToken cancellationToken)
+    {
+        await _rotationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (early is { } report && report.Version != CurrentVersion)
+                return false;
+
+            return await RotateUnderGateAsync(createKey, logger, trigger, early, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _rotationGate.Release();
+        }
+    }
+
+    private async Task<bool> RotateUnderGateAsync(Func<AeadAlgorithm, CancellationToken, ValueTask<IDataEncryptionKey>> createKey,
+        ILogger? logger, string trigger, (int Version, EncryptionLimitReachedException Reason)? early,
+        CancellationToken cancellationToken)
     {
         // The application's telemetry listeners and logger are run quietly throughout: an exception
         // from one must never end the rotation loop, nor decide what happens to a key.
         var activity = StartActivityQuietly(ActivityNames.DataProtection.KeyRingRotateEphemeral);
         try
         {
+            Quietly(() => activity?.SetTag(AttributeNames.Trigger, trigger));
             var current = CurrentVersion;
+            if (early is { } report)
+                Quietly(() => logger?.EphemeralKeyRotationStarted(current, report.Reason.Message));
+
             if (current == int.MaxValue)
             {
                 var exhausted = new InvalidOperationException(
@@ -133,10 +279,12 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
                 return false;
             }
 
+            // The algorithm belongs to the key (D7): a rotation keeps the one its version had.
+            var algorithm = TryGet(current, out var currentKey) ? currentKey!.Algorithm : AeadAlgorithm.Aes256Gcm;
             IDataEncryptionKey? key = null;
             try
             {
-                key = await createKey(cancellationToken).ConfigureAwait(false);
+                key = await createKey(algorithm, cancellationToken).ConfigureAwait(false);
                 Add(current + 1, key);
             }
             catch (Exception ex)
@@ -167,6 +315,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
             // creating and adding it are inside the try above, so a logger that throws here can't
             // dispose the key every Encrypt now uses.
             _ephemeralVersions.Add(current + 1);
+            TrackEphemeralKey(current + 1, key);
             Quietly(() => activity?.SetTag(AttributeNames.KeyVersion, current + 1));
             Quietly(() => logger?.EphemeralKeyRotated(current + 1));
 
@@ -231,7 +380,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     /// <summary>
     /// Retires every ephemeral key that stopped being current at least <see cref="EphemeralKeyRetention"/>
     /// ago: removes it from the ring, so Get/TryGet no longer find it, and disposes it, zeroing its
-    /// DEK and stopping its background refresh. An ephemeral key is first seen as superseded by the
+    /// DEK. An ephemeral key is first seen as superseded by the
     /// rotation that follows the one replacing it, so it is kept for at least the retention - never
     /// less. Does nothing on a ring without retention configured. Key-file versions are never
     /// touched.
@@ -277,15 +426,25 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
         }
     }
 
-    // Stops the rotation loop and waits for a rotation in flight, before any key is disposed - so
-    // a key can't be added to a ring that is being torn down.
+    // Stops the rotation loop and any early rotation, and waits for one in flight, before any key
+    // is disposed - so a key can't be added to a ring that is being torn down.
     private async ValueTask StopEphemeralKeyRotationAsync()
     {
+        Task? early;
+        lock (_earlyRotationLock)
+        {
+            _rotationStopped = true;
+            early = _earlyRotationTask;
+        }
+
         if (_rotationCts is null)
             return;
 
         await _rotationCts.CancelAsync().ConfigureAwait(false);
-        await _rotationTask!.ConfigureAwait(false);
+        if (_rotationTask is not null)
+            await _rotationTask.ConfigureAwait(false);
+        if (early is not null)
+            await early.ConfigureAwait(false);
         _rotationCts.Dispose();
     }
 
@@ -318,6 +477,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
         // caller still owns the key and will dispose it; an exception from a listener after the key
         // was registered would have it dispose a key the ring holds - and may be encrypting with.
         var activity = StartActivityQuietly(ActivityNames.DataProtection.KeyRingAdd);
+        var superseded = false;
         try
         {
             _addGate.Wait();
@@ -330,6 +490,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
                 var becameCurrent = current == NoCurrentVersion || version > current;
                 if (becameCurrent)
                     Volatile.Write(ref _currentVersion, version);
+                superseded = becameCurrent && current != NoCurrentVersion;
 
                 if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
                     Quietly(() => HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyRingAdd,
@@ -344,11 +505,44 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
             {
                 _addGate.Release();
             }
+
+            // Outside the gate, so a callback can use the ring. A rotation retires keys only after
+            // its Add returns, so every callback has finished by then.
+            if (superseded)
+                NotifyRotated(version);
         }
         finally
         {
             StopActivityQuietly(activity);
         }
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentNullException">onRotated is null</exception>
+    public void AddRotationCallback(Action<int> onRotated)
+    {
+        ArgumentNullException.ThrowIfNull(onRotated);
+        lock (_rotationCallbackLock)
+            _rotationCallbacks.Add(new WeakReference<Action<int>>(onRotated));
+    }
+
+    // Runs every live rotation callback, quietly, dropping those whose owner has been collected.
+    private void NotifyRotated(int version)
+    {
+        List<Action<int>> live = [];
+        lock (_rotationCallbackLock)
+        {
+            _rotationCallbacks.RemoveAll(callback =>
+            {
+                if (!callback.TryGetTarget(out var target))
+                    return true;
+                live.Add(target);
+                return false;
+            });
+        }
+
+        foreach (var callback in live)
+            Quietly(() => callback(version));
     }
 
     /// <summary>
@@ -435,8 +629,8 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
     public bool HasFormatMarker(ReadOnlySpan<char> value) => formatProvider.HasFormatMarker(value);
 
     /// <summary>
-    /// Disposes every registered key - awaiting IAsyncDisposable ones, so each provider's
-    /// background refresh is stopped without blocking a thread. Safe to call more than once; keys
+    /// Disposes every registered key - awaiting IAsyncDisposable ones, so a provider that has work
+    /// to finish does it without blocking a thread. Safe to call more than once; keys
     /// stay registered, so a later operation fails with the key's own ObjectDisposedException.
     /// </summary>
     public async ValueTask DisposeAsync()
@@ -489,7 +683,7 @@ public sealed class KeyRing(IEncryptedFormatProvider formatProvider) : IKeyRing,
 
     /// <summary>
     /// Synchronous <see cref="DisposeAsync"/>, for IDisposable callers: blocks while each key's
-    /// provider stops its background refresh. Prefer DisposeAsync.
+    /// provider is disposed. Prefer DisposeAsync.
     /// </summary>
     public void Dispose()
     {

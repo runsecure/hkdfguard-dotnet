@@ -259,7 +259,7 @@ public class GeneratedApiTests
     public void TheGenerator_LetsAnOperationOverrideAPathParameter_AndTypesItsFirst2xxResponse()
     {
         var files = VaultClientGenerator.Generate("""
-            {"openapi": "3.0.2", "info": {"title": "test", "version": null},
+            {"openapi": "3.0.2", "info": {"title": "test", "version": "1.21.0+ent"},
              "paths": {
                "/x/{name}": {
                  "x-vault-unauthenticated": true,
@@ -274,7 +274,7 @@ public class GeneratedApiTests
             """);
 
         var api = files["SystemApi.g.cs"];
-        Assert.Contains("HashiCorp Vault API ).", api);
+        Assert.Contains("HashiCorp Vault API 1.21.0+ent).", api);
         Assert.Contains("<param name=\"name\">Overridden.</param>", api);
         // The read takes its own; only the delete, which doesn't override it, takes the path's.
         Assert.Equal(1, api.Split("<param name=\"name\">Shared.</param>").Length - 1);
@@ -507,6 +507,31 @@ public class GeneratedApiTests
             Console.SetError(error);
         }
     }
+
+    // The version is written into a // comment of every generated file: a line break would end it
+    // and put the rest of the version into the code.
+    [Theory]
+    [InlineData("null")]
+    [InlineData("\"\"")]
+    [InlineData("\"1.0\\nusing static System.Console;\"")]
+    [InlineData("\"1.0\\r\\nclass Injected {}\"")]
+    [InlineData("\"1.0 */\"")]
+    [InlineData("\"\\u20281.0\"")]
+    [InlineData("\"123456789012345678901234567890123\"")]
+    public void TheGenerator_RefusesAVersionThatIsntPlain(string version)
+    {
+        var e = Assert.Throws<InvalidDataException>(() => VaultClientGenerator.Generate(
+            """{"openapi": "3.0.2", "info": {"title": "test", "version": """ + version + """}, "paths": {}, "components": {"schemas": {}}}"""));
+
+        Assert.Contains("info.version", e.Message);
+    }
+
+    [Theory]
+    [InlineData("1.21.0")]
+    [InlineData("1.21.0+ent")]
+    [InlineData("2.0.0-rc1")]
+    public void APlainVersion_IsAccepted(string version)
+        => Assert.True(OpenApiSpec.IsPlainVersion(version));
 
     private static (int Code, string Message) Run(string currentDirectory, params string[] args)
     {

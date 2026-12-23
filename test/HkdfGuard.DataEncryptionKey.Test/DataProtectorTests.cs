@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.Abstractions;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
@@ -15,7 +16,7 @@ public class DataProtectorTests
     private static async Task<KeyRing> CreateRingWithOneKeyAsync()
     {
         var ring = new KeyRing(new DefaultFormatProvider());
-        ring.Add(1, new DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60)));
+        ring.Add(1, new DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
         return ring;
     }
 
@@ -65,6 +66,22 @@ public class DataProtectorTests
         Assert.Equal(System.Text.Encoding.UTF8.GetBytes("HkdfGuard.Cache:SECRET"), cacheAad);
         Assert.Throws<ArgumentException>(() => ring.CreateProtector("HkdfGuard.Cache:SECRET"));
         Assert.NotEmpty(entry);
+    }
+
+    [Fact]
+    public async Task Decrypt_IntoATooSmallBuffer_WritesNothingIntoIt()
+    {
+        await using var ring = await CreateRingWithOneKeyAsync();
+        var protector = ring.CreateProtector("purpose");
+        var encrypted = protector.Encrypt("SECRET-VALUE-0123456789");
+
+        var tooSmall = new char[8];
+        Assert.Throws<ArgumentException>(() => protector.Decrypt(encrypted, tooSmall));
+        Assert.All(tooSmall, c => Assert.Equal('\0', c));
+
+        var enough = new char[23];
+        Assert.Equal(23, protector.Decrypt(encrypted, enough));
+        Assert.Equal("SECRET-VALUE-0123456789", new string(enough));
     }
 
     [Fact]
@@ -132,6 +149,9 @@ public class DataProtectorTests
     // Throws without zeroing its input - DataProtector must zero the UTF8 plaintext itself.
     private sealed class ThrowingKey : HkdfGuard.Abstractions.IDataEncryptionKey
     {
+        public HkdfGuard.Abstractions.AeadAlgorithm Algorithm => HkdfGuard.Abstractions.AeadAlgorithm.Aes256Gcm;
+        public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value) => throw new InvalidOperationException("encrypt failed");
+        public int GetValueBufferLength(int plaintextLength) => HkdfGuard.Abstractions.AeadValue.GetLength(plaintextLength);
         public byte[] Encrypt(Span<byte> plaintext) => throw new InvalidOperationException("encrypt failed");
         public byte[] Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad) => throw new InvalidOperationException("encrypt failed");
         public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => throw new NotSupportedException();
