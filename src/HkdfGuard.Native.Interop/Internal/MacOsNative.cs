@@ -155,6 +155,23 @@ internal static unsafe partial class MacOsNative
     }
 
     /// <summary>
+    /// The path of every image dyld has mapped into this process, as dyld names it
+    /// (_dyld_get_image_name): an image from the shared cache by its install name.
+    /// </summary>
+    public static IReadOnlyList<string> GetLoadedImagePaths()
+    {
+        var count = _dyld_image_count();
+        var paths = new List<string>((int)count);
+        for (var i = 0u; i < count; i++)
+        {
+            // Null if another thread unloaded the image in the meantime.
+            if (Marshal.PtrToStringUTF8(_dyld_get_image_name(i)) is { } path)
+                paths.Add(path);
+        }
+        return paths;
+    }
+
+    /// <summary>
     /// SecStaticCodeCheckValidity against <paramref name="requirementText"/>, for every architecture
     /// in the file, with strict validation.
     /// </summary>
@@ -214,6 +231,12 @@ internal static unsafe partial class MacOsNative
 
     [LibraryImport(LibSystem)]
     private static partial int dladdr(IntPtr address, IntPtr* info);
+
+    [LibraryImport(LibSystem)]
+    private static partial uint _dyld_image_count();
+
+    [LibraryImport(LibSystem)]
+    private static partial IntPtr _dyld_get_image_name(uint index);
 
     [LibraryImport(LibSystem)]
     private static partial int getpwuid_r(uint uid, byte* passwd, byte* buffer, nuint bufferSize, IntPtr* result);

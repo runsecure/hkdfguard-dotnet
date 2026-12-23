@@ -342,7 +342,7 @@ files elsewhere, list that folder in the policy.
 | `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
 | `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `ICryptoProvider`, `ICryptoProviderFactory`, `AeadAlgorithm`, `EphemeralKeyStorage`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ServiceNames`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
 | `HkdfGuard.Native.Interop` | Every call into the native HkdfGuard library, and every protection around loading it: the per-platform loaders and resolver (see [Where each platform's library comes from](#1-install-the-native-library-and-provision-a-service)), `HkdfGuardNative` (span-in, status-out methods for the library's AEAD, wrapped-key and protected-secret functions, and `Capabilities`), `NativeStatus` and its descriptions, and `NativeProcessHardening`. Depends on `HkdfGuard.Abstractions`. |
-| `HkdfGuard.Native` | The native library's keys. `NativeCryptoProviderFactory` (an `ICryptoProviderFactory`) opens key files and native ephemeral keys in the library, which alone reads key files, and refuses to open one key file under two algorithms in a process; `NativeCryptoProvider` encrypts and decrypts through it in the value form, mapping every native status to the exception .NET code expects. `NativeSecretSource` is an `IProtectedReadOnlyCache` over passwords written by `hkdfguard protect` - for `CertificateOptionsLoader`'s password, say. Depends on `HkdfGuard.Native.Interop`, `HkdfGuard.CryptoProvider.Managed` and `HkdfGuard.Diagnostics`. |
+| `HkdfGuard.Native` | The native library's keys. `NativeCryptoProviderFactory` (an `ICryptoProviderFactory`) opens key files and native ephemeral keys in the library, which alone reads key files, and refuses to open one key file under two algorithms in a process; `NativeCryptoProvider` encrypts and decrypts through it in the value form, mapping every native status to the exception .NET code expects. `NativeSecretSource` is an `IProtectedReadOnlyCache` over passwords written by `hkdfguard protect` - for `CertificateOptionsLoader`'s password, say. `NativeLockedMemory.Reserve` raises a Windows process's working set for the memory the library locks (4 KiB plus 28 KiB a session). Depends on `HkdfGuard.Native.Interop`, `HkdfGuard.CryptoProvider.Managed` and `HkdfGuard.Diagnostics`. |
 | `HkdfGuard.CryptoProvider.Managed` | Everything that encrypts in managed code, with no native library: the AES-256-GCM and ChaCha20-Poly1305 sessions (internal; ChaCha20-Poly1305 keyed by the same derived key as the native library's), `InMemoryCryptoProvider` (a managed ephemeral key), `ManagedCryptoProviderFactory` (an `ICryptoProviderFactory` for rings of managed ephemeral keys alone), `EncryptionBudget`, and `PipelineDataProtector` (an `IPipelineDataProtector` over one in-memory DEK, for protecting values in a pipeline - see below). Its `HkdfGuardTelemetry.CryptoProviderManaged` component keeps its own independent `EnableSensitiveLogging` flag rather than sharing `Root`'s. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
 | `HkdfGuard.SecureFile` | `TrustedFile.ReadAsync` (and `Read`, for a caller that can't await) and `KeyFileTrust`, for the files .NET does read - secrets files and certificates, never key files: it refuses a file unless it, and every folder above it, is owned and modifiable only by the operating system's administrators and the principals a `KeyFileTrust` adds (Windows ACLs and final-path check; Linux/macOS ownership and mode bits, following only trusted symbolic links), with a caller-chosen size limit, read at most one byte past whatever the file reports; its parser overload reads into pinned memory zeroed once the parser returns, for contents that are themselves secret. Depends on `HkdfGuard.Abstractions`. |
 | `HkdfGuard.DataEncryptionKey` | The application-facing API: `KeyRing`/`KeyRingBuilder`, `IDataProtector`/`DataProtector`, `DataEncryptionKey` (the `IDataEncryptionKey` over an `ICryptoProvider` - output sizing and telemetry; disposing it disposes its provider), and the default `enc::v{version}::{base64}` wire format. Never references native code. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
@@ -670,6 +670,16 @@ await builder.Services.AddKeyRingAsync(ring => ring
 `Version`, `Path` and optional `Algorithm` - and `EphemeralKeys`), and `ApplyTo` applies them to a
 builder. The algorithm and storage are named as their enum members: `"ChaCha20Poly1305"`,
 `"Native"`.
+
+Bind these options, and `CertificateOptions`, with `ErrorOnUnknownConfiguration` set. The binder
+otherwise drops a key it doesn't know without a word, so a misspelled setting is the same as an
+absent one: `"Thumbprnt"` for `Thumbprint` removes the certificate's pin, and the loader opens
+whichever certificate has the subject.
+
+```csharp
+var options = builder.Configuration.GetSection("HkdfGuard")
+    .Get<HkdfGuardOptions>(binder => binder.ErrorOnUnknownConfiguration = true)!;
+```
 
 On Linux every key file must sit beneath a `[key_files]` root; a folder per service inside
 `/etc/hkdfguard/keys` or `/var/lib/hkdfguard/keys` needs no policy change. A key file anywhere else
@@ -1376,11 +1386,24 @@ prepared, updating it alongside the tag. The **Release** workflow
    `.nupkg` and `.snupkg` files to nuget.org. It signs in with
    [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
    (OIDC), so no API key is stored. A version pushed to nuget.org can be unlisted but never
-   replaced; re-running the job after a partial push skips the packages already there.
+   replaced; re-running the job after a partial push skips a package already there only after
+   comparing it with this release's: every entry but `.signature.p7s`, which nuget.org
+   countersigns, must be the same, or the job fails and names what differs.
 
 The **CI** workflow (`ci.yml`) runs on every push to `main` and every pull request. It builds,
 tests and packs exactly as a release does, but unsigned, with no secrets, no `release` environment
 and no Azure sign-in.
+
+Every build uses the SDK `global.json` names (`rollForward: latestPatch`); the workflows install
+it from there. Dependabot (`.github/dependabot.yml`) proposes NuGet and GitHub Actions updates
+weekly, as pull requests that update the lock files and keep the actions pinned to full SHAs.
+
+A package's dependencies - on the other HkdfGuard packages and on third-party ones - are minimum
+versions, NuGet's default: an application can take a later one, as it needs to for a security fix
+in a dependency, and resolves the lowest that satisfies every package unless it asks for more. So
+an application decides what it runs: restore it with a lock file (`RestorePackagesWithLockFile`
+and `--locked-mode`, as this repository does), and keep the HkdfGuard packages it references at
+one version, since a newer package may need a newer sibling than an older one does.
 
 ### One-time setup
 

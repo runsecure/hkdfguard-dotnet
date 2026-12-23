@@ -55,6 +55,7 @@ public sealed partial class VaultClient : IDisposable
     private readonly X509Certificate2? _clientCertificate;
     private readonly bool _ownsHttp;
     private readonly string _baseAddress;
+    private readonly (string Host, int Port)[] _redirectServers;
     private readonly Func<HttpResponseMessage?, Exception?, bool> _checkRetry;
     private readonly Func<TimeSpan, TimeSpan, int, HttpResponseMessage?, TimeSpan> _backoff;
     private readonly ReplicationStateCache? _replicationStates;
@@ -79,6 +80,7 @@ public sealed partial class VaultClient : IDisposable
         ArgumentNullException.ThrowIfNull(tokenProtector);
         options = (options ?? new VaultClientOptions()).Clone();
         _baseAddress = BaseAddress(options);
+        _redirectServers = RedirectServers(options, new Uri(_baseAddress));
         if (options.RequestTimeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options), options.RequestTimeout, "The request timeout must not be negative.");
         if (options.MaxResponseBytes < 1)
@@ -132,6 +134,7 @@ public sealed partial class VaultClient : IDisposable
         _http = original._http;
         _ownsHttp = false;
         _baseAddress = original._baseAddress;
+        _redirectServers = original._redirectServers;
         _checkRetry = original._checkRetry;
         _backoff = original._backoff;
         _replicationStates = original._replicationStates?.Clone();
@@ -309,6 +312,10 @@ public sealed partial class VaultClient : IDisposable
         {
             if (value.AsSpan(range) is "." or "..")
                 throw new ArgumentException($"A path parameter can't hold a '.' or '..' segment: it would be resolved as a relative path.", paramName);
+            // "" would send kv-v2/data/ - the mount's list or root - and "a//b" a path Vault
+            // normalizes, neither the secret named.
+            if (range.Start.Equals(range.End))
+                throw new ArgumentException("A path parameter can't be empty, or hold an empty segment ('//', or a leading or trailing '/').", paramName);
         }
 
         return Uri.EscapeDataString(value);
@@ -327,6 +334,9 @@ public sealed partial class VaultClient : IDisposable
                 paramName);
         if (value is "." or "..")
             throw new ArgumentException($"'{value}' can't be a path parameter: it would be resolved as a relative path segment.", paramName);
+        // "" would send transit/keys//rotate or keys/ - another endpoint than the one named.
+        if (value.Length == 0)
+            throw new ArgumentException("A path parameter can't be empty: the request would reach another endpoint.", paramName);
         return Uri.EscapeDataString(value);
     }
 
@@ -346,6 +356,37 @@ public sealed partial class VaultClient : IDisposable
     {
         lock (_modifiersLock)
             _modifiers = change(_modifiers);
+    }
+
+    // The servers a followed redirect may lead to: the address's own, then each of RedirectHosts,
+    // as (host, port). An entry must be a bare host or host:port - nothing that could be read as
+    // more, since it decides where the token goes.
+    private static (string Host, int Port)[] RedirectServers(VaultClientOptions options, Uri baseAddress)
+    {
+        var hosts = options.RedirectHosts ?? [];
+        var servers = new (string Host, int Port)[hosts.Count + 1];
+        servers[0] = (baseAddress.IdnHost, baseAddress.Port);
+        for (var i = 0; i < hosts.Count; i++)
+        {
+            var entry = hosts[i];
+            if (string.IsNullOrWhiteSpace(entry) || entry.AsSpan().ContainsAny("/\\@?#") || entry.Any(char.IsWhiteSpace)
+                || !Uri.TryCreate(baseAddress.Scheme + "://" + entry, UriKind.Absolute, out var parsed) || parsed.AbsolutePath != "/")
+                throw new ArgumentException($"RedirectHosts[{i}] must be a host or host:port, e.g. vault-2.example.com:8200.", nameof(options));
+            // It parsed, so a ':' outside an IPv6 literal's brackets is the port's.
+            var hasPort = entry.LastIndexOf(':') > entry.LastIndexOf(']');
+            servers[i + 1] = (parsed.IdnHost, hasPort ? parsed.Port : baseAddress.Port);
+        }
+        return servers;
+    }
+
+    private bool IsRedirectServer(Uri location)
+    {
+        foreach (var (host, port) in _redirectServers)
+        {
+            if (location.Port == port && string.Equals(location.IdnHost, host, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     // scheme://host[:port][/prefix] with no trailing '/', to put /v1/... after; http://localhost for a

@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.SecureFile.Test.TestHelpers;
+using HkdfGuard.Test.TestHelpers;
 using Microsoft.Extensions.Options;
 
 namespace HkdfGuard.Options.Certificate.Test;
@@ -212,6 +213,29 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         var noSource = new CertificateOptionsLoader(timeProvider: _time, fileTrust: _dir.Trust);
         Assert.Throws<InvalidOperationException>(() => noSource.Load(Pfx(path)));
         await Assert.ThrowsAsync<InvalidOperationException>(() => noSource.LoadAsync(Pfx(path)));
+    }
+
+    // .NET loads a PKCS#12 file with no MAC whatever password it is given, so a file that was never
+    // protected - or one swapped for such - would pass for one that is.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APfxItsPasswordDoesntProtect_IsRefused_UnlessAllowed(bool withMac)
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var path = Write("tls.pfx", HandMadePfx.Build(original, key, withMac));
+
+        var e = Assert.Throws<CryptographicException>(() => Loader().Load(Pfx(path)));
+        var async = await Assert.ThrowsAsync<CryptographicException>(() => Loader().LoadAsync(Pfx(path)));
+        Assert.Contains("isn't protected by its password", e.Message, StringComparison.Ordinal);
+        Assert.Contains(withMac ? "keyBag" : "no MAC", async.Message, StringComparison.Ordinal);
+
+        if (withMac)
+            return; // its placeholder MAC is wrong, so it opens with no password
+        using var loaded = Loader().Load(Pfx(path, allowUnprotected: true));
+        Assert.Equal(original.Thumbprint, loaded.Thumbprint);
+        AssertSigns(loaded);
     }
 
     [Fact]

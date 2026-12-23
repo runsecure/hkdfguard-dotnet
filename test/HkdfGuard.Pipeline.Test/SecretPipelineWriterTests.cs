@@ -180,6 +180,57 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
         Assert.True(File.GetUnixFileMode(Path.Join(folder, "api-key")).HasFlag(UnixFileMode.OtherRead));
     }
 
+    // An output folder that leads elsewhere, or that others can write, would let them replace,
+    // remove or redirect what is written.
+    [Fact]
+    public async Task AnOutputFolderThatIsALink_IsRefused_AndNothingIsWritten()
+    {
+        SetText("api-key", "value");
+        using var writer = CreateWriter("api-key");
+        await writer.PullSecretsAsync();
+        var target = Path.Join(Folder, "real");
+        Directory.CreateDirectory(target);
+        var link = Path.Join(Folder, "link");
+        try
+        {
+            Directory.CreateSymbolicLink(link, target);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return; // Windows without the right to create links
+        }
+
+        var ex = Assert.Throws<IOException>(() => writer.WriteProtectedSecretFiles(link));
+        Assert.Throws<IOException>(() => writer.WriteJsonSecrets(Path.Join(link, "secrets.json")));
+
+        Assert.Contains("symbolic link", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+    }
+
+    [Theory]
+    [InlineData(UnixFileMode.GroupWrite)]
+    [InlineData(UnixFileMode.OtherWrite)]
+    [InlineData(UnixFileMode.OtherWrite | UnixFileMode.StickyBit)]
+    public async Task OnLinuxAndMacOs_AnOutputFolderOthersCanWrite_IsRefused_AndNothingIsWritten(UnixFileMode extra)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        SetText("api-key", "value");
+        using var writer = CreateWriter("api-key");
+        await writer.PullSecretsAsync();
+        var folder = Path.Join(Folder, "shared");
+        Directory.CreateDirectory(folder);
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute | extra);
+
+        var ex = Assert.Throws<IOException>(() => writer.WriteProtectedSecretFiles(folder));
+        Assert.Throws<IOException>(() => writer.WriteJsonSecrets(Path.Join(folder, "secrets.json")));
+
+        Assert.Contains("group or others", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(folder));
+    }
+
     protected override IEnumerable<string> Reads => _store.Reads;
 
     [Fact]

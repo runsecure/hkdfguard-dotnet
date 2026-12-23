@@ -153,7 +153,12 @@ retire() {
         note "${svc}: retired KEK ${fingerprint}"
         return
     fi
-    [[ -e ${KEY_DIR}/${svc}.tpmauth ]] && shred -u -- "${KEY_DIR}/${svc}.tpmauth"
+    # shred follows a symbolic link, so would overwrite whatever one points at: a link is only unlinked.
+    if [[ -L ${KEY_DIR}/${svc}.tpmauth ]]; then
+        rm -f -- "${KEY_DIR}/${svc}.tpmauth"
+    elif [[ -f ${KEY_DIR}/${svc}.tpmauth ]]; then
+        shred -u -- "${KEY_DIR}/${svc}.tpmauth"
+    fi
     rm -f -- "${KEY_DIR}/${svc}.tpmkey"
     note "${svc}: its key wouldn't load to be retired, so its key file and authValue file were deleted"
 }
@@ -218,6 +223,12 @@ in_group "${TEST_USER}" tss \
     || die "${TEST_USER} is not in the tss group, so it can't open ${TPM_DEVICE}: sudo usermod -aG tss ${TEST_USER}, then sign out and in"
 
 [[ -d ${KEY_DIR} ]] || die "${KEY_DIR} is missing; the hkdfguard package creates it - reinstall the package"
+# Everything below writes, deletes and changes the group of files in it as root, so it must be the
+# package's own folder: a real one, root's, that others can't write.
+[[ ! -L ${KEY_DIR} ]] || die "${KEY_DIR} is a symbolic link; the hkdfguard package creates it as a folder - reinstall the package"
+read -r key_dir_uid key_dir_mode < <(stat -c '%u %a' -- "${KEY_DIR}")
+[[ ${key_dir_uid} == 0 ]] || die "${KEY_DIR} isn't owned by root; the hkdfguard package creates it so - reinstall the package"
+(( (8#${key_dir_mode} & 8#002) == 0 )) || die "${KEY_DIR} can be written by every account; the hkdfguard package creates it so only root can - reinstall the package"
 key_group="$(stat -c '%G' -- "${KEY_DIR}")"
 in_group "${TEST_USER}" "${key_group}" \
     || die "${TEST_USER} is not in ${key_group}, the group that may read ${KEY_DIR}: sudo usermod -aG ${key_group} ${TEST_USER}, then sign out and in"
@@ -311,8 +322,10 @@ echo "         the library, not only the tests. Keep this host for development; 
 # unless that is the group policy names.
 for svc in "${SERVICES[@]}"; do
     auth="${KEY_DIR}/${svc}.tpmauth"
+    # Never through a link: chgrp would change the group of whatever it points at.
+    [[ ! -L ${auth} ]] || die "${auth} is a symbolic link, which the library refuses as an authValue file; remove it and run again"
     if [[ -e ${auth} && $(stat -c '%G' -- "${auth}") != "${GROUP}" ]]; then
-        chgrp -- "${GROUP}" "${auth}"
+        chgrp -h -- "${GROUP}" "${auth}"
         note "${svc}: its authValue file is now readable by ${GROUP}"
     fi
 done

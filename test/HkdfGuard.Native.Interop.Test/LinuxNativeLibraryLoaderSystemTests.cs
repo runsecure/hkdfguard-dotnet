@@ -78,6 +78,17 @@ public partial class LinuxNativeLibraryLoaderSystemTests
     }
 
     [LinuxFact]
+    public void ThisProcesssExecutable_HasASearchPathThatCanBeRead_AndChecked()
+    {
+        // The test host is dotnet from the SDK, installed where only root writes in the images
+        // this runs in; its search path, if it has one, must pass as the loader would check it.
+        var searchPaths = LinuxNativeLibraryLoader.ReadExecutableSearchPaths();
+        var executable = new FileInfo("/proc/self/exe").LinkTarget!;
+
+        LinuxNativeLibraryLoader.VerifyExecutableSearchPath(executable, searchPaths, (p, type) => Resolve(p, type, allowMissing: true));
+    }
+
+    [LinuxFact]
     public void ThisProcesssLibc_PassesTheLoadedImageAndDependencyChecks()
     {
         // The post-load checks (dladdr, DT_NEEDED parsing, dlopen(RTLD_NOLOAD) + dlinfo, the path

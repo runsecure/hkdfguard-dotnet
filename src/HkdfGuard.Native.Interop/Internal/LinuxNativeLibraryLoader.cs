@@ -32,7 +32,10 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// path-named LD_PRELOAD or LD_AUDIT object must pass the same path checks, and none may be
 /// relative, empty (the working directory) or use $ORIGIN-style substitutions. Both the
 /// environment the process started with (/proc/self/environ, what the dynamic linker read) and
-/// the current one are checked.</item>
+/// the current one are checked. So is the executable's own DT_RPATH, which the linker searches
+/// before LD_LIBRARY_PATH for a dlopen'ed library's dependencies when the executable has no
+/// DT_RUNPATH: every folder on it must pass the same checks ($ORIGIN taken as the executable's
+/// folder).</item>
 /// <item><b>What would be loaded.</b> Before dlopen, the process's own dynamic linker (its
 /// PT_INTERP, which must itself pass the path checks) is asked, in list mode (ld.so --list, the
 /// mechanism ldd uses), where it would find every object the library pulls in, under the
@@ -109,6 +112,9 @@ internal static class LinuxNativeLibraryLoader
             var initialEnvironment = RequireInitialEnvironment(LinuxNative.ReadInitialEnvironment());
             var environment = ReadEnvironment(Environment.GetEnvironmentVariable, initialEnvironment);
             VerifyEnvironment(environment, (p, type) => ResolveTrusted(p, type, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink, allowMissing: true));
+
+            VerifyExecutableSearchPath(ExecutablePath, ReadExecutableSearchPaths(),
+                (p, type) => ResolveTrusted(p, type, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink, allowMissing: true));
 
             string Trusted(string p) => ResolveTrusted(p, UnixFileType.RegularFile, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink)!;
             VerifyBeforeLoading(path, initialEnvironment, Trusted);
@@ -396,6 +402,73 @@ internal static class LinuxNativeLibraryLoader
         {
             throw new SecurityException(
                 $"{variable} ('{value}') names '{entry}', which the dynamic linker could load the HkdfGuard native library's dependencies from: {e.Message} Remove it from {variable}, or make it a location only root can modify.", e);
+        }
+    }
+
+    // The running executable, as the dynamic linker finds its $ORIGIN: /proc/self/exe's target.
+    [SupportedOSPlatform("linux")]
+    [ExcludeFromCodeCoverage(Justification = "Reads /proc/self/exe; exercised by the Linux-only tests.")]
+    private static string ExecutablePath
+        => LinuxNative.ReadLink("/proc/self/exe") ?? throw new SecurityException("Could not read which executable this process runs (/proc/self/exe).");
+
+    [SupportedOSPlatform("linux")]
+    [ExcludeFromCodeCoverage(Justification = "Reads /proc/self/exe; exercised by the Linux-only tests.")]
+    internal static (string? RPath, string? RunPath) ReadExecutableSearchPaths()
+    {
+        try
+        {
+            return ElfDependencies.ReadSearchPaths("/proc/self/exe");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new SecurityException($"Could not read this process's executable's library search path: {e.Message}", e);
+        }
+    }
+
+    /// <summary>
+    /// Requires every folder on the executable's DT_RPATH to pass the path checks. When it has no
+    /// DT_RUNPATH, the dynamic linker searches its DT_RPATH for the dependencies of every object
+    /// without a DT_RUNPATH of its own - a library dlopen loads, and what that pulls in, included -
+    /// before LD_LIBRARY_PATH; list mode, which runs the library as its own program, never sees it.
+    /// $ORIGIN is the executable's folder; any other token, a relative folder or an empty entry
+    /// (the working directory) is refused.
+    /// </summary>
+    /// <param name="executable">The executable's real path (/proc/self/exe).</param>
+    /// <param name="searchPaths">Its DT_RPATH and DT_RUNPATH.</param>
+    /// <param name="resolveTrusted">
+    /// <see cref="ResolveTrusted"/> with missing paths allowed: throws if the path is untrusted,
+    /// returns null if nothing is there.
+    /// </param>
+    /// <exception cref="SecurityException">A folder on it isn't trusted.</exception>
+    internal static void VerifyExecutableSearchPath(string executable, (string? RPath, string? RunPath) searchPaths,
+        Func<string, UnixFileType, string?> resolveTrusted)
+    {
+        // A DT_RUNPATH makes the linker ignore the object's DT_RPATH, for everything it loads.
+        if (searchPaths.RunPath is not null || string.IsNullOrEmpty(searchPaths.RPath))
+            return;
+
+        var rpath = searchPaths.RPath;
+        var origin = Path.GetDirectoryName(executable) ?? "/";
+        foreach (var raw in rpath.Split(':'))
+        {
+            var entry = raw.Replace("${ORIGIN}", origin, StringComparison.Ordinal).Replace("$ORIGIN", origin, StringComparison.Ordinal);
+            string? problem = entry.Length == 0 ? "an empty entry, which means the working directory"
+                : entry.Contains('$') ? $"'{raw}', which uses a dynamic string token ($LIB or $PLATFORM) that can't be checked in advance"
+                : !entry.StartsWith('/') ? $"'{raw}', which is relative to the working directory"
+                : null;
+            if (problem is not null)
+                throw new SecurityException(
+                    $"The executable '{executable}' has a library search path (DT_RPATH '{rpath}') with {problem}; the dynamic linker could load the HkdfGuard native library's dependencies from there. Refusing to load it.");
+
+            try
+            {
+                resolveTrusted(entry, UnixFileType.Directory);
+            }
+            catch (Exception e) when (e is SecurityException or IOException)
+            {
+                throw new SecurityException(
+                    $"The executable '{executable}' has a library search path (DT_RPATH '{rpath}') naming '{entry}', which the dynamic linker could load the HkdfGuard native library's dependencies from: {e.Message} Make it a location only root can modify.", e);
+            }
         }
     }
 

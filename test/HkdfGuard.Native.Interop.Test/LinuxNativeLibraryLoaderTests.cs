@@ -415,6 +415,48 @@ public class LinuxNativeLibraryLoaderTests
         Assert.Contains(reason, ex.Message);
     }
 
+    // --- The executable's DT_RPATH ----------------------------------------------------------------
+
+    private static void VerifyExecutable(string executable, string? rpath, string? runpath = null)
+        => LinuxNativeLibraryLoader.VerifyExecutableSearchPath(executable, (rpath, runpath),
+            (p, type) => StandardHost().Resolve(p, type, allowMissing: true));
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("/usr/lib:/opt/missing", null)]                 // missing, but only root could create it
+    [InlineData("$ORIGIN/netcoredeps", null)]                   // the dotnet host's, beside it in /usr/lib
+    [InlineData("${ORIGIN}/../lib64", null)]
+    [InlineData("/home/dev/lib", "/usr/lib")]                    // a DT_RUNPATH makes the linker ignore it
+    public void AnExecutableSearchPathOfRootControlledFolders_Passes(string? rpath, string? runpath)
+        => VerifyExecutable("/usr/lib/dotnet", rpath, runpath);
+
+    [Theory]
+    [InlineData("/usr/lib/dotnet", "/home/dev/lib", "/home/dev/lib")]
+    [InlineData("/usr/lib/dotnet", "/usr/lib:/tmp", "/tmp")]
+    [InlineData("/home/dev/app", "$ORIGIN", "/home/dev")]         // an app built with its own folder on it
+    [InlineData("/home/dev/app", "$ORIGIN/lib", "/home/dev/lib")]
+    public void AnExecutableSearchPathWithAFolderOthersCanWrite_IsRefused(string executable, string rpath, string named)
+    {
+        var ex = Assert.Throws<SecurityException>(() => VerifyExecutable(executable, rpath));
+
+        Assert.Contains("DT_RPATH", ex.Message);
+        Assert.Contains($"'{named}'", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(":/usr/lib", "working directory")]
+    [InlineData("/usr/lib::/usr/lib64", "working directory")]
+    [InlineData("lib", "relative")]
+    [InlineData("/usr/$LIB", "dynamic string token")]
+    [InlineData("/usr/${PLATFORM}/lib", "dynamic string token")]
+    public void AnExecutableSearchPathThatCantBeCheckedInAdvance_IsRefused(string rpath, string reason)
+    {
+        var ex = Assert.Throws<SecurityException>(() => VerifyExecutable("/usr/lib/dotnet", rpath));
+
+        Assert.Contains(reason, ex.Message);
+    }
+
     [Fact]
     public void EveryValueTheVariableHasHad_IsChecked()
     {
@@ -716,7 +758,7 @@ public class ElfDependenciesTests
     /// A minimal 64-bit little-endian ELF image: one PT_LOAD mapping the whole file at
     /// <see cref="LoadAddress"/>, one PT_DYNAMIC, and a string table holding the given names.
     /// </summary>
-    private static byte[] Elf(string[] needed, bool withDynamic = true, bool withStringTable = true, ulong? stringTableAddressOverride = null, ulong? neededOffsetOverride = null, int stringTableSizeAdjustment = 0, bool withStringTableSize = true)
+    private static byte[] Elf(string[] needed, bool withDynamic = true, bool withStringTable = true, ulong? stringTableAddressOverride = null, ulong? neededOffsetOverride = null, int stringTableSizeAdjustment = 0, bool withStringTableSize = true, byte[]? rpath = null, byte[]? runpath = null)
     {
         const int header = 64, phdrs = 2 * 56;
         var strings = new List<byte> { 0 };
@@ -730,7 +772,15 @@ public class ElfDependenciesTests
 
         var dynamicEntries = new List<(long Tag, ulong Value)>();
         dynamicEntries.AddRange(offsets.Select(o => (1L, o)));
-        var stringTableOffset = header + phdrs + (needed.Length + 3) * 16;
+        foreach (var (tag, value) in new[] { (15L, rpath), (29L, runpath) })
+        {
+            if (value is null)
+                continue;
+            dynamicEntries.Add((tag, (ulong)strings.Count));
+            strings.AddRange(value);
+            strings.Add(0);
+        }
+        var stringTableOffset = header + phdrs + (dynamicEntries.Count + 3) * 16;
         if (withStringTable)
         {
             dynamicEntries.Add((5, stringTableAddressOverride ?? LoadAddress + (ulong)stringTableOffset));
@@ -774,6 +824,30 @@ public class ElfDependenciesTests
     [Fact]
     public void ReadsEveryNeededName_InOrder()
         => Assert.Equal(["libtss2-esys.so.0", "libc.so.6"], Parse(Elf(["libtss2-esys.so.0", "libc.so.6"])));
+
+    private static (string? RPath, string? RunPath) SearchPaths(byte[] image)
+        => ElfDependencies.ReadSearchPaths("test.so", (offset, count) => offset + count <= image.Length ? image.AsSpan((int)offset, count).ToArray() : null);
+
+    [Fact]
+    public void ReadsTheSearchPaths()
+    {
+        Assert.Equal(("$ORIGIN/netcoredeps:/opt/lib", null), SearchPaths(Elf(["libc.so.6"], rpath: "$ORIGIN/netcoredeps:/opt/lib"u8.ToArray())));
+        Assert.Equal((null, "/opt/run"), SearchPaths(Elf([], runpath: "/opt/run"u8.ToArray())));
+        Assert.Equal(("/a", "/b"), SearchPaths(Elf([], rpath: "/a"u8.ToArray(), runpath: "/b"u8.ToArray())));
+        Assert.Equal((null, null), SearchPaths(Elf(["libc.so.6"])));
+        Assert.Equal((null, null), SearchPaths(Elf([], withDynamic: false, rpath: "/a"u8.ToArray())));
+        Assert.Equal(["libc.so.6"], Parse(Elf(["libc.so.6"], rpath: "/a"u8.ToArray())));
+    }
+
+    [Fact]
+    public void ASearchPathThatIsntUtf8_OrHasNoStringTable_IsRefused()
+    {
+        var ex = Assert.Throws<SecurityException>(() => SearchPaths(Elf([], rpath: [(byte)'/', 0xFF, (byte)'a'])));
+        Assert.Contains("isn't valid UTF-8", ex.Message);
+
+        ex = Assert.Throws<SecurityException>(() => SearchPaths(Elf([], withStringTable: false, rpath: "/a"u8.ToArray())));
+        Assert.Contains("no string table", ex.Message);
+    }
 
     [Fact]
     public void AnObjectWithNoDependencies_HasNone()
@@ -824,6 +898,31 @@ public class ElfDependenciesTests
 
         Assert.Contains("test.so", ex.Message);
         Assert.Contains(reason, ex.Message);
+    }
+
+    // FileStream's own open takes a shared flock on Unix, which any reader holding an exclusive one
+    // would make fail; the loaders' reads mustn't.
+    [Fact]
+    public void ReadsAFileAnotherReaderHoldsAnExclusiveLockOn()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // sharing modes are the system's there
+        var path = Path.GetTempFileName();
+        try
+        {
+            var image = Elf(["libc.so.6"], rpath: "/a"u8.ToArray());
+            File.WriteAllBytes(path, image);
+            using var locker = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+            Assert.Equal(["libc.so.6"], ElfDependencies.ReadNeeded(path));
+            Assert.Equal(("/a", null), ElfDependencies.ReadSearchPaths(path));
+            Assert.Null(ElfDependencies.ReadInterpreter(path));
+            Assert.Equal(image, MacOsNativeLibraryLoader.ReadHead(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]

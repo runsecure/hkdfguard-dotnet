@@ -266,17 +266,22 @@ replace a version's key file in place, values the old DEK wrote stop decrypting.
 > counted exactly, in the one process that holds it. See the README's *Key concepts*.
 
 On Windows, the native library locks each open key's memory into RAM, 28 KiB per key file or
-in-memory key, plus 4 KiB once per process. Windows limits how much a process may lock by its
-minimum working set. The default fits about six keys, and the library leaves raising it to your
-application. If the process holds more than two or three keys at once, raise it once at startup,
-before building the key ring:
+wrapped (in-memory) key, plus 4 KiB once per process. Windows limits how much a process may lock
+by its minimum working set. The default fits about six keys, and the library leaves raising it to
+your application. If the process holds more than two or three keys at once, raise it once at
+startup, before building the key ring, for the most it can hold: the policy's `max_sessions` key
+files (8 by default) and `max_wrapped_sessions` wrapped keys (16 by default), or the values you
+set. Count both: a ring with ephemeral keys holds wrapped-key sessions as well as key files.
 
 ```csharp
-using var self = System.Diagnostics.Process.GetCurrentProcess();
-nint more = 4096 + 28 * 1024 * 8;          // 8 sessions: the default SessionMaxSessions
-self.MaxWorkingSet = self.MaxWorkingSet + more;   // the maximum first: the minimum can't exceed it
-self.MinWorkingSet = self.MinWorkingSet + more;
+using HkdfGuard.Native;
+
+// 8 key files and 16 wrapped keys: 4 KiB + 24 x 28 KiB. Does nothing off Windows.
+NativeLockedMemory.Reserve(keyFileSessions: 8, wrappedKeySessions: 16);
 ```
+
+`Reserve` raises the maximum working set and then the minimum (the minimum can't exceed the
+maximum), adding only what an earlier call hasn't, and keeps both limits soft.
 
 How old a DEK may get before it stops encrypting is the native library's policy, not your code's:
 its `encrypt_max_age_seconds` and `max_age_seconds` limits, which are unset by default. Past the

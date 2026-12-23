@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 using HkdfGuard.SecureFile;
 using Microsoft.Extensions.Options;
 
@@ -255,7 +256,14 @@ public sealed class CertificateOptionsLoader
         if (file.Format == CertificateFileFormat.Pkcs12)
         {
             return await TrustedFile.ReadAsync(file.Path!, _fileTrust, MaxFileBytes,
-                data => X509CertificateLoader.LoadPkcs12(data, Password(password, passwordLength), KeyStorage),
+                data =>
+                {
+                    // Without a MAC, or with a key in a plain keyBag, the password protects nothing.
+                    if (!file.AllowUnprotectedPrivateKey && Pkcs12Protection.Unprotected(data) is { } reason)
+                        throw new CryptographicException(
+                            $"File.Path isn't protected by its password: {reason}. Set File.AllowUnprotectedPrivateKey to accept it, for development only.");
+                    return X509CertificateLoader.LoadPkcs12(data, Password(password, passwordLength), KeyStorage);
+                },
                 cancellationToken).ConfigureAwait(false);
         }
 

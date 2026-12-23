@@ -9,7 +9,8 @@ namespace HkdfGuard.Options.Certificate;
 /// It carries no behavior and never a password: a file's password is named here, and read at load
 /// time from a protected secret source, so it is never plaintext on disk or in configuration.
 /// Validate it with <see cref="CertificateOptionsValidator"/>; for several certificates, bind one
-/// instance per name (named options).
+/// instance per name (named options). Bind it with BinderOptions.ErrorOnUnknownConfiguration set:
+/// the binder otherwise drops a key it doesn't know, so a misspelled "Thumbprint" would remove the pin.
 /// <code>
 /// "Certificate": { "Windows": { "StoreLocation": "LocalMachine", "StoreName": "My", "Subject": "CN=api.example.com" } }
 /// "Certificate": { "Thumbprint": "3A1F...C9", "Windows": { "StoreLocation": "LocalMachine", "StoreName": "My" } }
@@ -128,7 +129,9 @@ public enum CertificateFileFormat
 /// A certificate and its key read from files, absolute paths. The key must be protected by a
 /// password - a password-protected PKCS#12 file, or an encrypted PKCS#8 PEM key - and the password
 /// comes from the secret <see cref="PasswordSecretName"/> names, never from configuration. An
-/// unprotected key file is refused unless <see cref="AllowUnprotectedPrivateKey"/> is set.
+/// unprotected key file is refused unless <see cref="AllowUnprotectedPrivateKey"/> is set. A PKCS#12
+/// file is unprotected, whatever password is configured, when it has no MAC or holds its key in a
+/// plain keyBag: .NET opens such a file with any password.
 /// <para>
 /// Each file is read as every other secret file is (TrustedFile): refused unless only the operating
 /// system's administrators, and the principals the loader is given to trust, could have written or
@@ -155,7 +158,8 @@ public sealed class CertificateFileOptions
     public string? PasswordSecretName { get; set; }
 
     /// <summary>
-    /// Accepts a key file with no password - a PKCS#12 file without one, or a plain PEM key - whose
+    /// Accepts a key file with no password - a PKCS#12 file without one (no MAC, or its key in a plain
+    /// keyBag), or a plain PEM key - whose
     /// private key is then plaintext on disk, protected only by file permissions. Default false;
     /// set it only for development.
     /// </summary>

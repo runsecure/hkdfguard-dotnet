@@ -79,8 +79,18 @@ public sealed class VaultClientOptions
     /// Follows one redirect (301, 302 or 307) per request, never from https to http. Off: a redirect
     /// fails with <see cref="VaultRedirectException"/>, since it would carry the token wherever it
     /// points. Some calls need it - raft operations sent to a standby are redirected to the active node.
+    /// Only to <see cref="Address"/>'s server or one in <see cref="RedirectHosts"/>.
     /// </summary>
     public bool FollowRedirects { get; set; }
+
+    /// <summary>
+    /// The servers besides <see cref="Address"/>'s that a followed redirect may lead to, each "host"
+    /// or "host:port" - a cluster's other nodes, for a standby that redirects to the active one. A
+    /// host without a port is taken on <see cref="Address"/>'s port. A redirect anywhere else fails
+    /// with <see cref="VaultRedirectException"/>: the followed request carries the token. Empty by
+    /// default; it matters only with <see cref="FollowRedirects"/>.
+    /// </summary>
+    public IReadOnlyList<string> RedirectHosts { get; set; } = [];
 
     /// <summary>
     /// The token every request is made with unless the request sets its own; null for none until
@@ -170,6 +180,7 @@ public sealed class VaultClientOptions
         var clone = (VaultClientOptions)MemberwiseClone();
         clone.Tls = Tls.Clone();
         clone.Retry = Retry.Clone();
+        clone.RedirectHosts = RedirectHosts is null ? [] : [.. RedirectHosts];
         return clone;
     }
 

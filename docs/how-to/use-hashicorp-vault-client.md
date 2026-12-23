@@ -200,7 +200,10 @@ can't use it as it is.
 Vault's refusals throw `VaultResponseException`, with Vault's status and error messages. A redirect
 the client won't follow throws `VaultRedirectException`: a 301, 302, 307 or 308 unless
 `FollowRedirects` is set, and any other redirect status (303, say) always, since nothing was read
-or written. Both derive from `HttpRequestException`.
+or written. A followed redirect carries the token, so it may lead only to `Address`'s own server or
+to one listed in `RedirectHosts` ("host" or "host:port"; a bare host is taken on `Address`'s port).
+List a cluster's other nodes there when a standby redirects to the active node. Both derive from
+`HttpRequestException`.
 A request that outlives `RequestTimeout` (60 seconds by default) throws `TimeoutException`.
 
 ```csharp
@@ -221,7 +224,7 @@ catch (VaultResponseException e) when (VaultClient.IsErrorStatus(e, HttpStatusCo
 | Tokens | Plain strings (`SetToken(string)`) | Protected by the token protector; decrypted only into the request's header, zeroed once it's sent |
 | Login and wrapping tokens in responses | Strings | Protected as they're read (`StaticVaultToken`) |
 | Address | Any scheme | `https`, or `http` on loopback, or `unix://`; any other `http` needs `AllowUnencryptedHttp` |
-| Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go, plus 308. Never counted as a success |
+| Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go, plus 308, but only to `Address`'s server or one in `RedirectHosts`. Never counted as a success |
 | Path parameters | Escaped, `/` included | The same for a mount or secret path; a `/` in any other parameter is refused |
 | Proxy | `HTTP_PROXY` and friends | The same, except that a loopback address is always direct |
 | Token lookup | Returns the token (`id`) | `id` overwritten with `*` |

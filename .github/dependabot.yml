@@ -1,0 +1,24 @@
+# Proposes updates as pull requests; nothing is merged without review. Package versions are
+# central (Directory.Packages.props) and restored in locked mode, so an update also updates the
+# packages.lock.json files; the actions stay pinned to full commit SHAs, which Dependabot keeps.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      microsoft-extensions:
+        patterns:
+          - "Microsoft.Extensions.*"
+      test-tools:
+        patterns:
+          - "coverlet.collector"
+          - "Microsoft.NET.Test.Sdk"
+          - "xunit*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

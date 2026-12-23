@@ -100,6 +100,24 @@ public class TrustedFileTests
         Assert.Equal(contents, TrustedFile.Read(path, folder.Trust, Limit, span => span.ToArray()));
     }
 
+    // On Unix, .NET takes a shared flock for FileShare.Read, which fails while anyone - any reader
+    // of the file, not just a writer - holds an exclusive one. Opening it with FileShare.None takes
+    // that lock here, as another process could.
+    [Fact]
+    public async Task Read_AFileAnotherReaderHoldsAnExclusiveLockOn_IsStillRead_OnUnix()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // Windows sharing modes are enforced for every open, and other rules apply
+        using var folder = new TrustedTempDirectory();
+        var contents = RandomNumberGenerator.GetBytes(40);
+        var path = folder.Write("secret.enc", contents);
+
+        using var locker = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        Assert.Equal(contents, TrustedFile.Read(path, folder.Trust, Limit));
+        Assert.Equal(contents, await TrustedFile.ReadAsync(path, folder.Trust, Limit));
+    }
+
     [Fact]
     public void Read_AFileWhoseAclLetsEveryoneWrite_IsRefused_OnMacOs()
     {

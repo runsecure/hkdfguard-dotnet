@@ -13,7 +13,11 @@ namespace HkdfGuard.Native.Interop.Test.TestHelpers;
 /// </summary>
 internal static class WindowsLockedMemory
 {
-    /// <summary>Room for the policy ceilings: 64 key file sessions and 64 wrapped-key sessions.</summary>
+    /// <summary>
+    /// Room for 64 key file sessions and 64 wrapped-key sessions: more than the tests hold at once.
+    /// Not the policy's ceilings - SessionMaxWrappedSessions goes up to 256 - which a process holding
+    /// that many would size for itself (NativeLockedMemory.Reserve).
+    /// </summary>
     internal const long ExtraBytes = 4096 + (28 * 1024 * (64 + 64));
 
 #pragma warning disable CA2255 // A module initializer is the point: before any test opens a session.

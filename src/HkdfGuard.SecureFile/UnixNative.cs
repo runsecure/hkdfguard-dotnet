@@ -39,6 +39,7 @@ internal static unsafe partial class UnixNative
     // Before any import here is resolved: libc.so.6 and libSystem are loaded only from the system.
     static UnixNative() => SystemLibraryResolver.EnsureRegistered();
 
+    private const int EPERM = 1;
     private const int ENOENT = 2;
     private const int EACCES = 13;
     private const int ENOTDIR = 20;
@@ -61,6 +62,42 @@ internal static unsafe partial class UnixNative
             ENOENT or ENOTDIR => null,
             EACCES => throw new UnauthorizedAccessException($"This account may not look up '{path}' (EACCES)."),
             _ => throw new IOException($"Could not look up '{path}' (errno {errno})."),
+        };
+    }
+
+    // O_RDONLY is 0 on both; O_CLOEXEC differs.
+    private const int LinuxOpenCloseOnExec = 0x80000;
+    private const int MacOsOpenCloseOnExec = 0x1000000;
+    private const int EINTR = 4;
+
+    /// <summary>
+    /// <paramref name="path"/> opened read-only with open(2), close-on-exec, as a handle .NET takes
+    /// no lock through. FileStream's own open takes a shared flock (LOCK_SH | LOCK_NB) that fails
+    /// while anyone else who can open the file holds an exclusive one, so any reader could stop it
+    /// being read.
+    /// </summary>
+    /// <exception cref="FileNotFoundException">Nothing is there.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read it.</exception>
+    /// <exception cref="IOException">It could not be opened.</exception>
+    public static Microsoft.Win32.SafeHandles.SafeFileHandle OpenForReading(string path)
+    {
+        var flags = OperatingSystem.IsLinux() ? LinuxOpenCloseOnExec : MacOsOpenCloseOnExec;
+        int fd;
+        do
+        {
+            fd = OperatingSystem.IsLinux() ? LinuxOpen(path, flags) : MacOsOpen(path, flags);
+        }
+        while (fd < 0 && Marshal.GetLastPInvokeError() == EINTR);
+
+        if (fd >= 0)
+            return new Microsoft.Win32.SafeHandles.SafeFileHandle(fd, ownsHandle: true);
+
+        var errno = Marshal.GetLastPInvokeError();
+        throw errno switch
+        {
+            ENOENT or ENOTDIR => new FileNotFoundException($"Could not find file '{path}'.", path),
+            EACCES or EPERM => new UnauthorizedAccessException($"Access to the path '{path}' is denied."),
+            _ => new IOException($"Could not open '{path}' (errno {errno})."),
         };
     }
 
@@ -151,6 +188,14 @@ internal static unsafe partial class UnixNative
     [LibraryImport(LinuxLibC, EntryPoint = "lgetxattr", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static partial nint lgetxattr(string path, string name, byte* value, nuint size);
+
+    // open is variadic; without O_CREAT its mode argument is never read, so none is passed.
+    [LibraryImport(LinuxLibC, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial int LinuxOpen(string path, int flags);
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MacOsOpen(string path, int flags);
 
     [LibraryImport(MacOsLibSystem, EntryPoint = "lstat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int lstat(string path, byte* buffer);

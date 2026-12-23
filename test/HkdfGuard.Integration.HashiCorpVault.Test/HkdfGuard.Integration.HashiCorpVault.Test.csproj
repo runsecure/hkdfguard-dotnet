@@ -19,6 +19,7 @@
     <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\WindowsTempDirectory.cs" Link="TestHelpers\WindowsTempDirectory.cs" />
     <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\TrustedTempDirectory.cs" Link="TestHelpers\TrustedTempDirectory.cs" />
     <Compile Include="..\HkdfGuard.SecureFile.Test\TestHelpers\NotRootFactAttribute.cs" Link="TestHelpers\NotRootFactAttribute.cs" />
+    <Compile Include="..\HkdfGuard.Options.Certificate.Test\TestHelpers\HandMadePfx.cs" Link="TestHelpers\HandMadePfx.cs" />
   </ItemGroup>
 
 </Project>

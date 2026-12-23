@@ -118,7 +118,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// </summary>
     /// <param name="cancellationToken">Cancels the reads</param>
     /// <exception cref="KeyNotFoundException">A secret doesn't exist, or has no such key, or its value
-    /// there is empty or isn't a value; every other secret is kept</exception>
+    /// there is empty or isn't a value; every other secret is kept, so a caller that catches it and
+    /// writes anyway writes a partial set - deliberately, for a store being filled in stages</exception>
     /// <remarks>Any other failure <see cref="ReadSecretAsync"/> throws propagates, and nothing is kept.</remarks>
     public async Task PullSecretsAsync(CancellationToken cancellationToken = default)
     {
@@ -177,7 +178,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <exception cref="ArgumentNullException">folderPath is null</exception>
     /// <exception cref="ArgumentException">folderPath is empty</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
-    /// <exception cref="IOException">replaceExisting is false and a file is already there</exception>
+    /// <exception cref="IOException">replaceExisting is false and a file is already there, or the
+    /// folder is a symbolic link or reparse point, or on Unix its group or others can write it</exception>
     public void WriteProtectedSecretFiles(string folderPath, bool replaceExisting = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(folderPath);
@@ -211,6 +213,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <param name="filePath">The file to write, absolute or relative to the working directory</param>
     /// <exception cref="ArgumentNullException">filePath is null</exception>
     /// <exception cref="ArgumentException">filePath is empty</exception>
+    /// <exception cref="IOException">The file's folder is a symbolic link or reparse point, or on
+    /// Unix its group or others can write it</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
     public void WriteJsonSecrets(string filePath)
     {
@@ -230,13 +234,23 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     private const UnixFileMode SecretFolderMode = SecretFileMode
         | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
-    // Creates folder (and any missing parents) if it doesn't exist; an existing one is left as it is.
-    private static void CreateFolder(string folder)
+    // Creates folder (and any missing parents) if it doesn't exist; an existing one is used only if
+    // it is a real folder - not a symbolic link, junction or other reparse point, which would send
+    // the files wherever it points - and, on Unix, one its group and others can't write, since
+    // whoever can write there can replace or remove what is written.
+    internal static void CreateFolder(string folder)
     {
         if (OperatingSystem.IsWindows())
             Directory.CreateDirectory(folder);
         else
             Directory.CreateDirectory(folder, SecretFolderMode);
+
+        var info = new DirectoryInfo(folder);
+        if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException($"'{folder}' is a symbolic link, junction or other reparse point: nothing was written. Write to the folder itself.");
+        if (!OperatingSystem.IsWindows()
+            && (File.GetUnixFileMode(folder) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            throw new IOException($"'{folder}' can be written by its group or others, who could replace or remove the files written there: nothing was written. Use a folder only its owner can write (chmod go-w).");
     }
 
     /// <summary>

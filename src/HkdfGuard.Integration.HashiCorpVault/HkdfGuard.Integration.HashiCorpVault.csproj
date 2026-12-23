@@ -5,6 +5,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\Pkcs12Protection.cs" Link="Internal\Pkcs12Protection.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.Integration.HashiCorpVault.Test" />
   </ItemGroup>
 

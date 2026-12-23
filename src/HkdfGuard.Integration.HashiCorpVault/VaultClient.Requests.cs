@@ -331,6 +331,8 @@ public sealed partial class VaultClient
         if (location.Scheme != Uri.UriSchemeHttps
             && !(location.Scheme == Uri.UriSchemeHttp && (_options.AllowUnencryptedHttp || VaultHttp.IsLoopback(location))))
             throw new VaultRedirectException(status, "the redirect would send the token over unencrypted http", location, request.Method, from);
+        if (!IsRedirectServer(location))
+            throw new VaultRedirectException(status, "the redirect leads to a server that is neither Vault's address nor one of RedirectHosts", location, request.Method, from);
 
         return location;
     }

@@ -233,6 +233,37 @@ public class VaultRequestSafetyTests
         Assert.Empty(t.Vault.Requests);
     }
 
+    // "" would read kv-v2/data/ - the mount itself - and an empty segment a path Vault
+    // normalizes into another secret's.
+    [Theory]
+    [InlineData("")]
+    [InlineData("a//b")]
+    [InlineData("a/")]
+    [InlineData("/a")]
+    public async Task TypedMethods_RefuseAnEmptySecretPathOrSegment_AndSendNothing(string path)
+    {
+        using var t = await TestClient.CreateAsync();
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV2ReadAsync(path));
+        if (path.Contains("//"))
+            await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV2ReadAsync("x", new VaultRequestOptions { MountPath = path }));
+
+        Assert.Equal("path", e.ParamName);
+        Assert.Empty(t.Vault.Requests);
+    }
+
+    [Fact]
+    public async Task TypedMethods_RefuseAnEmptyName_AndSendNothing()
+    {
+        using var t = await TestClient.CreateAsync();
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.TransitBackUpKeyAsync(""));
+        await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.TransitExportKeyAsync("key", ""));
+
+        Assert.Equal("name", e.ParamName);
+        Assert.Empty(t.Vault.Requests);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.MultipleChoices, false)]
     [InlineData(HttpStatusCode.SeeOther, false)]
@@ -266,7 +297,11 @@ public class VaultRequestSafetyTests
     [Fact]
     public async Task A308_IsFollowedLikeA307_WithTheSameMethodAndBody()
     {
-        using var t = await TestClient.CreateAsync(o => o.FollowRedirects = true);
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = ["active.test:8200"];
+        });
         t.Vault.Then(HttpStatusCode.PermanentRedirect, null, ("Location", "https://active.test:8200/v1/a"))
             .Then(HttpStatusCode.OK, """{"data":{"done":true}}""");
 

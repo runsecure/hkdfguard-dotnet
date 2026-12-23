@@ -381,6 +381,12 @@ if ($Remove) {
         Assert-TrustedKeyRoot $keyRoots[0]
         Assert-NoReparsePoint $testFolder
         if ($PSCmdlet.ShouldProcess($testFolder, 'Remove the test key file folder and everything in it')) {
+            # First take the test account's access away - its full control, inherited by everything
+            # in the folder - so it can't swap the folder or what is in it between the check above
+            # and the delete; then check again. icacls acts on the folder named (/L), never through a link.
+            Invoke-Icacls $testFolder /L /setowner '*S-1-5-32-544'
+            Invoke-Icacls $testFolder /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+            Assert-NoReparsePoint $testFolder
             Remove-TreeWithoutFollowingLinks $testFolder
             Write-Host "Removed $testFolder."
         }

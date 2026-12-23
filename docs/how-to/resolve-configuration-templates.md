@@ -152,7 +152,10 @@ var written = await secrets.DecryptAsync("ConnectionStrings:Orders", connectionS
 ```
 
 The async members look up the template and every value it names through each source's async
-members, so a remote source doesn't block a thread. Items can also come from value providers that
+members, so a remote source doesn't block a thread. Each value is then decrypted from what the
+source already holds, which is local work. A source that dropped the value in between - an
+expiry at that instant - fetches it again through its synchronous member, which blocks the thread
+for that one fetch. Items can also come from value providers that
 are asked after every source, such as environment variables for values that aren't secret:
 
 ```csharp

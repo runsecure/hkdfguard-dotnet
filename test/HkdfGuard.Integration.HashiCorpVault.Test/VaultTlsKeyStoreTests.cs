@@ -5,6 +5,7 @@ using HkdfGuard.Abstractions;
 using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
 using HkdfGuard.SecureFile;
 using HkdfGuard.SecureFile.Test.TestHelpers;
+using HkdfGuard.Test.TestHelpers;
 
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
 
@@ -88,6 +89,24 @@ public sealed class VaultTlsKeyStoreTests : IDisposable
         AssertRefused(withCaPem);
         AssertRefused(TrustStore(Store("no-ca.p12", client)));
         Apply(TrustStore(keys));
+    }
+
+    // .NET opens a key store with no MAC whatever password it is given: its password protects nothing.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AKeyStoreItsPasswordDoesntProtect_IsRefused(bool withMac)
+    {
+        var (protector, password) = await PasswordsAsync();
+        using var key = RSA.Create(2048);
+        using var client = new CertificateRequest("CN=client", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        var file = Path.Combine(_folder.Path, "unprotected.p12");
+        File.WriteAllBytes(file, HandMadePfx.Build(client, key, withMac));
+
+        var e = AssertRefused(new VaultTlsOptions { ClientKeyStoreFile = file, ClientKeyStorePassword = password, PasswordProtector = protector });
+
+        Assert.Contains("isn't protected by its password", e.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -47,7 +47,10 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// and refused. The second check is the authority; the first only stops an impostor's
 /// initializers from running at all in the plain-misconfiguration case. The same refusal covers the
 /// libraries this one loads itself: dyld looks for their leaf names on DYLD_LIBRARY_PATH too
-/// (<see cref="RefuseShadowedDependencies"/>).</item>
+/// (<see cref="RefuseShadowedDependencies"/>), and after dlopen none of them may have been mapped
+/// from anywhere but the path the library names (<see cref="VerifyLoadedDependencies"/>). The
+/// fallback paths (DYLD_FALLBACK_LIBRARY_PATH, DYLD_FALLBACK_FRAMEWORK_PATH) are refused outright,
+/// with the other variables that substitute code.</item>
 /// <item><b>Unchanged.</b> Each check above, and dlopen, looks the path up afresh, so the file
 /// verified need not be the file mapped. A system install can only be changed by root. A per-user
 /// install can be changed by anything running as the user, which could put an impostor in place
@@ -180,6 +183,7 @@ internal static class MacOsNativeLibraryLoader
             {
                 var loaded = NativeLibrary.TryGetExport(handle, ProbeExport, out var export) ? MacOsNative.GetImagePath(export) : null;
                 VerifyLoadedImage(path, loaded);
+                VerifyLoadedDependencies(ReadDependencies(head)!, MacOsNative.GetLoadedImagePaths());
                 VerifyUnchanged(verified, Snapshot(path, MacOsNative.GetIdentity), loaded: true);
                 VerifySignature(path, MacOsNative.CheckCodeSignature);
             }
@@ -268,9 +272,10 @@ internal static class MacOsNativeLibraryLoader
 
     /// <summary>The first <see cref="VersionReadLimit"/> bytes of the file (fewer if it's shorter).</summary>
     [ExcludeFromCodeCoverage(Justification = "File I/O feeding VerifyVersion, which is covered.")]
-    private static byte[] ReadHead(string path)
+    internal static byte[] ReadHead(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var handle = UnlockedFile.OpenForReading(path);
+        using var stream = new FileStream(handle, FileAccess.Read);
         var buffer = new byte[VersionReadLimit];
         var total = 0;
         int read;
@@ -386,7 +391,8 @@ internal static class MacOsNativeLibraryLoader
     /// the HkdfGuard native library calls with every DEK. None is set on a production host.
     /// </summary>
     internal static readonly string[] RefusedDyldVariables =
-        ["DYLD_INSERT_LIBRARIES", "DYLD_FRAMEWORK_PATH", "DYLD_VERSIONED_LIBRARY_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH", "DYLD_IMAGE_SUFFIX"];
+        ["DYLD_INSERT_LIBRARIES", "DYLD_FRAMEWORK_PATH", "DYLD_VERSIONED_LIBRARY_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH", "DYLD_IMAGE_SUFFIX",
+         "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FALLBACK_FRAMEWORK_PATH"];
 
     /// <summary>
     /// Refuses, before anything is loaded, if one of <see cref="RefusedDyldVariables"/> is set, or a
@@ -504,6 +510,33 @@ internal static class MacOsNativeLibraryLoader
     /// itself runs in. Keep in step with MacOsNative's library paths.
     /// </summary>
     internal static readonly string[] ShadowableLeafNames = [FileName, "libSystem.B.dylib", "CoreFoundation", "Security"];
+
+    /// <summary>
+    /// Requires that no library the HkdfGuard native library names by absolute path was mapped from
+    /// anywhere else: no loaded image has one's leaf name at another path. dyld can satisfy a
+    /// dependency from elsewhere - DYLD_LIBRARY_PATH, the fallback paths - without a word, and
+    /// <see cref="RefuseShadowedDependencies"/> only looks before the load, and on one variable. The
+    /// names come from the library's own load commands, under its signature. A name dyld resolves
+    /// itself (@rpath/, @loader_path/) has no one path to compare, so isn't checked here.
+    /// </summary>
+    /// <param name="dependencies">The library's dependencies, as its load commands name them.</param>
+    /// <param name="loadedImages">Every image dyld has mapped (<see cref="MacOsNative.GetLoadedImagePaths"/>).</param>
+    /// <exception cref="SecurityException">A dependency's leaf name was mapped from another path.</exception>
+    internal static void VerifyLoadedDependencies(IReadOnlyList<string> dependencies, IReadOnlyList<string> loadedImages)
+    {
+        foreach (var dependency in dependencies)
+        {
+            if (!dependency.StartsWith('/'))
+                continue;
+            var leaf = dependency[(dependency.LastIndexOf('/') + 1)..];
+            foreach (var image in loadedImages)
+            {
+                if (image.EndsWith("/" + leaf, StringComparison.Ordinal) && image != dependency)
+                    throw new SecurityException(
+                        $"dyld mapped '{image}' in this process, where the HkdfGuard native library loads '{dependency}'; it may be answering in that library's place, so the HkdfGuard native library has been unloaded. Look for DYLD_* variables in the process's environment.");
+            }
+        }
+    }
 
     /// <summary>
     /// Requires that the file dyld reports having loaded is the one that was verified.

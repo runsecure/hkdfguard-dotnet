@@ -7,7 +7,7 @@ namespace HkdfGuard.Native.Interop.Internal;
 
 /// <summary>
 /// Reads the DT_NEEDED entries - the shared libraries an ELF object asks the dynamic linker to load
-/// - and the PT_INTERP path - the dynamic linker an executable names - from a 64-bit little-endian
+/// - its DT_RPATH and DT_RUNPATH search paths, and the PT_INTERP path - the dynamic linker an executable names - from a 64-bit little-endian
 /// ELF file (x86-64 and arm64 Linux). Only the ELF header, the program headers, the interpreter
 /// path, the dynamic segment and its string table are read, each bounded. Anything malformed is
 /// refused: the caller is deciding whether to trust what the file pulled into the process.
@@ -31,13 +31,27 @@ internal static class ElfDependencies
     private const long DtNeeded = 1;
     private const long DtStrTab = 5;
     private const long DtStrSz = 10;
+    private const long DtRPath = 15;
+    private const long DtRunPath = 29;
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>The DT_NEEDED names of the ELF file at <paramref name="path"/>, in file order.</summary>
     /// <exception cref="SecurityException">The file is not a well-formed 64-bit little-endian ELF object.</exception>
     public static IReadOnlyList<string> ReadNeeded(string path)
     {
-        using var file = File.OpenHandle(path);
+        using var file = UnlockedFile.OpenForReading(path);
         return ReadNeeded(path, Reader(file));
+    }
+
+    /// <summary>
+    /// The DT_RPATH and DT_RUNPATH of the ELF file at <paramref name="path"/>, each null if it has none.
+    /// </summary>
+    /// <exception cref="SecurityException">The file is not a well-formed 64-bit little-endian ELF object.</exception>
+    public static (string? RPath, string? RunPath) ReadSearchPaths(string path)
+    {
+        using var file = UnlockedFile.OpenForReading(path);
+        return ReadSearchPaths(path, Reader(file));
     }
 
     /// <summary>
@@ -47,7 +61,7 @@ internal static class ElfDependencies
     /// <exception cref="SecurityException">The file is not a well-formed 64-bit little-endian ELF object.</exception>
     public static string? ReadInterpreter(string path)
     {
-        using var file = File.OpenHandle(path);
+        using var file = UnlockedFile.OpenForReading(path);
         return ReadInterpreter(path, Reader(file));
     }
 
@@ -97,6 +111,18 @@ internal static class ElfDependencies
     /// <param name="path">The file's name, for messages.</param>
     /// <param name="read">Reads exactly count bytes at offset, or returns null if the file is shorter.</param>
     internal static IReadOnlyList<string> ReadNeeded(string path, Func<long, int, byte[]?> read)
+        => ReadDynamic(path, read).Needed;
+
+    /// <param name="path">The file's name, for messages.</param>
+    /// <param name="read">Reads exactly count bytes at offset, or returns null if the file is shorter.</param>
+    internal static (string? RPath, string? RunPath) ReadSearchPaths(string path, Func<long, int, byte[]?> read)
+    {
+        var dynamic = ReadDynamic(path, read);
+        return (dynamic.RPath, dynamic.RunPath);
+    }
+
+    // The dynamic segment's DT_NEEDED names, in file order, and its DT_RPATH and DT_RUNPATH.
+    private static (IReadOnlyList<string> Needed, string? RPath, string? RunPath) ReadDynamic(string path, Func<long, int, byte[]?> read)
     {
         var (programHeaders, programHeaderSize, programHeaderCount) = ReadProgramHeaders(path, read);
         var loads = new List<(ulong VirtualAddress, ulong FileSize, long Offset)>();
@@ -116,9 +142,11 @@ internal static class ElfDependencies
         }
 
         if (dynamic is not { } segment)
-            return [];
+            return ([], null, null);
 
         var neededOffsets = new List<ulong>();
+        ulong? rpathOffset = null;
+        ulong? runpathOffset = null;
         ulong? stringTableAddress = null;
         ulong? stringTableSize = null;
         var entries = Read(path, read, segment.Offset, segment.Size - segment.Size % DynamicEntrySize, "dynamic segment");
@@ -130,16 +158,20 @@ internal static class ElfDependencies
                 break;
             if (tag == DtNeeded)
                 neededOffsets.Add(value);
+            else if (tag == DtRPath)
+                rpathOffset = value;
+            else if (tag == DtRunPath)
+                runpathOffset = value;
             else if (tag == DtStrTab)
                 stringTableAddress = value;
             else if (tag == DtStrSz)
                 stringTableSize = value;
         }
 
-        if (neededOffsets.Count == 0)
-            return [];
+        if (neededOffsets.Count == 0 && rpathOffset is null && runpathOffset is null)
+            return ([], null, null);
         if (stringTableAddress is not { } address || stringTableSize is not { } size)
-            throw Malformed(path, "it names dependencies but has no string table");
+            throw Malformed(path, "it names dependencies or search paths but has no string table");
 
         // DT_STRTAB is a virtual address; the PT_LOAD segment containing it maps it to the file.
         var containing = loads.FirstOrDefault(l => address >= l.VirtualAddress && address - l.VirtualAddress < l.FileSize);
@@ -147,17 +179,29 @@ internal static class ElfDependencies
             throw Malformed(path, "its string table lies outside every loaded segment");
 
         var strings = Read(path, read, checked(containing.Offset + (long)(address - containing.VirtualAddress)), ToSize(path, size, "string table"), "string table");
-        var names = new List<string>(neededOffsets.Count);
-        foreach (var offset in neededOffsets)
+        string String(ulong offset, string what)
         {
             var end = offset < (ulong)strings.Length ? Array.IndexOf(strings, (byte)0, (int)offset) : -1;
             if (end < 0)
-                throw Malformed(path, "a dependency name runs past its string table");
-
-            names.Add(Encoding.UTF8.GetString(strings, (int)offset, end - (int)offset));
+                throw Malformed(path, $"{what} runs past its string table");
+            // Strictly: a lossy decoding would name some other file or folder than the linker reads.
+            try
+            {
+                return StrictUtf8.GetString(strings, (int)offset, end - (int)offset);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw Malformed(path, $"{what} isn't valid UTF-8");
+            }
         }
 
-        return names;
+        var names = new List<string>(neededOffsets.Count);
+        foreach (var offset in neededOffsets)
+            names.Add(String(offset, "a dependency name"));
+
+        return (names,
+            rpathOffset is { } r ? String(r, "its DT_RPATH") : null,
+            runpathOffset is { } u ? String(u, "its DT_RUNPATH") : null);
     }
 
     // Validates the ELF header and returns the program header table, the size of one entry and the

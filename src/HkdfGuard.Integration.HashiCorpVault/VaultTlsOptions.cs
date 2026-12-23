@@ -2,6 +2,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 using HkdfGuard.SecureFile;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
@@ -389,7 +390,13 @@ public sealed class VaultTlsOptions
         var password = DecryptPassword(PasswordProtector, protectedPassword, what, out var length);
         try
         {
-            return ReadTrusted(file, MaxKeyStoreBytes, bytes => X509CertificateLoader.LoadPkcs12Collection(bytes, password.AsSpan(0, length)));
+            return ReadTrusted(file, MaxKeyStoreBytes, bytes =>
+            {
+                // Without a MAC, or with a key in a plain keyBag, the password protects nothing.
+                if (Pkcs12Protection.Unprotected(bytes) is { } reason)
+                    throw new CryptographicException($"it isn't protected by its password: {reason}");
+                return X509CertificateLoader.LoadPkcs12Collection(bytes, password.AsSpan(0, length));
+            });
         }
         catch (CryptographicException e)
         {

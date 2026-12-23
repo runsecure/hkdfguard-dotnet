@@ -339,7 +339,7 @@ Full .NET run: all 24 test projects pass.
 
 **Order.** X1-X4 first (a value in a log, a trust check skipped, a disposed key still working, a store silently empty), then X5-X10, then the rest.
 
-**Status (2026-12-22, uncommitted in .NET):** X1-X10 done, each test failing without its fix; X11-X26 open.
+**Status (2026-12-22, uncommitted in .NET):** X1-X26 done. Each code fix has tests that fail without it, except X16 and X17, whose tests are Windows-only and haven't run here; X14, X25 and part of X20 and X24 are documentation.
 
 | Item | State in .NET |
 |---|---|
@@ -353,7 +353,22 @@ Full .NET run: all 24 test projects pass.
 | X8 | Done. `src/Shared/KeyVaultClientChecks.cs` refuses `DisableChallengeResourceVerification`, content logging, and a vault address that isn't https or has a path, query, fragment or credentials, in both constructors. |
 | X9 | Done. A module initializer reads `/proc/self/environ` when the interop assembly loads; the loader uses a fresh read, else that copy, and refuses with `SecurityException` if neither exists. `/proc/self/environ` can still be overwritten by the process itself (Ruby L7's `setproctitle` case), which this doesn't detect. |
 | X10 | Done. `VaultHttp.QuoteErrors` quotes at most 8 errors of 512 characters, control characters replaced, in the cache, writer and `VaultResponseException`; the full list stays on the exception. `Redacted` quotes nothing for an address containing `@`. |
-| X11-X26 | Open. |
+| X11 | Done. `EscapePathSegment` refuses an empty value or empty segment (`a//b`, a leading or trailing `/`); `EscapeNameSegment` refuses `""`. Tests: `KvV2ReadAsync` with each, a mount path with `//`, and `Transit*` with an empty name send nothing. |
+| X12 | Done. A followed redirect must lead to the address's own server (host and port) or one listed in the new `VaultClientOptions.RedirectHosts` ("host" or "host:port"; a bare host takes the address's port); anything else throws `VaultRedirectException` before the token is sent. Entries are validated at construction. The existing redirect tests now name their target; 6 refusal and 4 follow cases added. |
+| X13 | Done. `src/Shared/Pkcs12Protection.cs`, linked into Options.Certificate and the Vault client, reads the PFX before it is loaded and refuses one with no MAC, or a private key in a plain keyBag outside an encrypted safe (BER constructed strings handled, copies zeroed). Options.Certificate skips it only with `AllowUnprotectedPrivateKey`; Vault key stores always check. Tests show .NET opening a MAC-less file under any password without the check. |
+| X14 | Done (docs). README, `CertificateOptions` and the DEK how-to bind with `ErrorOnUnknownConfiguration`, saying why: a misspelled `Thumbprint` is otherwise dropped and the pin with it. |
+| X15 | Done. `TRUST_E_EXPLICIT_DISTRUST` (0x800B0111), a signer in an Untrusted Certificates store, refuses the load with its own message. Tested on every platform (the policy makes no Windows calls). |
+| X16 | Done, untested here. `FILE_WRITE_ATTRIBUTES` is a guarded right, and S-1-5-13, S-1-5-64-10, S-1-18-1 and S-1-5-80-0 are never trusted. Windows-only tests added. |
+| X17 | Done, untested here. `VerifyNotRemote` refuses a path starting with two separators of either kind, or a relative one whose current directory is UNC, before `Path.GetFullPath` can contact a server. Windows-only tests added. |
+| X18 | Done. `ElfDependencies` reads `DT_RPATH` and `DT_RUNPATH` (strict UTF-8). With no `DT_RUNPATH`, every folder on the executable's `DT_RPATH` must pass the path checks before list mode or dlopen (`$ORIGIN` expanded; other tokens, relative and empty entries refused). The SDK's `dotnet` has neither, so nothing changes for it; a Linux system test checks the real executable. |
+| X19 | Done. `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FALLBACK_FRAMEWORK_PATH` are refused with the other substituting variables. After dlopen, no image dyld mapped may carry an absolute dependency's leaf name from another path (`_dyld_image_count`/`_dyld_get_image_name`). The installed library passes against the real image list on this Mac. |
+| X20 | Done. `TrustedFile` on Unix, `ElfDependencies` and the macOS loader's header read open with `open(2)` (`UnlockedFile`, `UnixNative.OpenForReading`): .NET's own open takes a shared `flock` that any reader's exclusive one made fail (tested: the read failed before). Network and FUSE file systems are documented, not refused. |
+| X21 | Done. The pipeline writer refuses an output folder that is a symbolic link or reparse point, or on Unix one its group or others can write; nothing is written. |
+| X22 | Done (scripts, parsed but not run). Linux: `KEY_DIR` must be a real root-owned folder not world-writable, a linked `.tpmauth` is unlinked rather than shredded, and `chgrp -h` refuses links. Windows `-Remove`: takes the test account's access away and checks again before deleting. |
+| X23 | Done. The generator refuses an `info.version` that isn't 1-32 letters, digits, `.`, `+` or `-`. |
+| X24 | Done. `global.json` pins SDK 10.0.405 (`latestPatch`) and the workflows install from it; `.github/dependabot.yml` covers NuGet and Actions. The nuget job no longer uses `--skip-duplicate`: a version already there is compared entry by entry, `.signature.p7s` aside, and the job fails on a difference. Open lower bounds are documented as deliberate. |
+| X25 | Done (docs). Items resolve one level deep (already documented, so no nesting warning is needed); the resolver doc says when an async lookup can still fetch synchronously; the pull's exception doc says what catching it writes. |
+| X26 | Done. New `NativeLockedMemory.Reserve(keyFileSessions, wrappedKeySessions)` raises the maximum and then the minimum working set, soft limits as before, adding only what earlier calls haven't. Getting-started sizes for both kinds of session; the error message names the helper; the test helper's comment no longer calls 64 the ceiling. |
 
 Full .NET run: all 24 test projects pass on macOS and, in Docker, on Linux arm64.
 

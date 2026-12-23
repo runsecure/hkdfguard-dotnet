@@ -904,6 +904,63 @@ public class MacOsNativeLibraryLoaderTests
         MacOsNativeLibraryLoader.VerifyNotRevoked(MacOsTestEnvironment.InstalledLibrary!.Value.Path, MacOsNative.CheckCodeSignatureRevocation);
     }
 
+    // --- What dyld mapped for the library's dependencies ----------------------------------------
+
+    private static readonly string[] Dependencies =
+    [
+        "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+        "/usr/lib/libSystem.B.dylib",
+        "@rpath/libswiftCore.dylib",
+    ];
+
+    [Fact]
+    public void VerifyLoadedDependencies_Passes_WhenEachIsMappedFromItsOwnPath()
+        => MacOsNativeLibraryLoader.VerifyLoadedDependencies(Dependencies,
+        [
+            "/usr/local/share/dotnet/dotnet",
+            "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+            "/usr/lib/libSystem.B.dylib",
+            "/usr/lib/swift/libswiftSecurity.dylib", // another leaf that merely ends the same
+            "/tmp/elsewhere/libswiftCore.dylib",     // an @rpath name has no one path to compare
+        ]);
+
+    [Theory]
+    [InlineData("/tmp/fallback/libSystem.B.dylib", "/usr/lib/libSystem.B.dylib")]
+    [InlineData("/Users/dev/Frameworks/Security.framework/Versions/A/Security", "/System/Library/Frameworks/Security.framework/Versions/A/Security")]
+    [InlineData("/usr/local/lib/Security", "/System/Library/Frameworks/Security.framework/Versions/A/Security")]
+    public void VerifyLoadedDependencies_Refuses_ALeafNameMappedFromAnotherPath(string impostor, string dependency)
+    {
+        var ex = Assert.Throws<SecurityException>(() => MacOsNativeLibraryLoader.VerifyLoadedDependencies(Dependencies,
+            ["/System/Library/Frameworks/Security.framework/Versions/A/Security", "/usr/lib/libSystem.B.dylib", impostor]));
+
+        Assert.Contains($"'{impostor}'", ex.Message);
+        Assert.Contains($"'{dependency}'", ex.Message);
+    }
+
+    [InstalledMacOsLibraryFact]
+    public void TheInstalledLibrarysDependencies_AreMappedFromTheirOwnPaths()
+    {
+        // The real list dyld keeps, once the installed library is loaded: its own load commands'
+        // names and the images' must agree, or every load would be refused.
+        if (!OperatingSystem.IsMacOS())
+            return; // the attribute skips it; this tells the analyzer
+        var path = MacOsTestEnvironment.InstalledLibrary!.Value.Path;
+        var handle = NativeLibrary.Load(path);
+        try
+        {
+            var dependencies = MacOsNativeLibraryLoader.ReadDependencies(MacOsNativeLibraryLoader.ReadHead(path))!;
+            var loaded = MacOsNative.GetLoadedImagePaths();
+
+            Assert.Contains(loaded, image => image == "/usr/lib/libSystem.B.dylib");
+            Assert.All(dependencies.Where(d => d.StartsWith('/')), d => Assert.Contains(d, loaded));
+            MacOsNativeLibraryLoader.VerifyLoadedDependencies(dependencies, loaded);
+        }
+        finally
+        {
+            NativeLibrary.Free(handle);
+        }
+    }
+
     // --- What dyld loads ------------------------------------------------------------------------
     // dlopen("/abs/path/libX.dylib") first looks for libX.dylib in each DYLD_LIBRARY_PATH directory.
 
@@ -922,6 +979,8 @@ public class MacOsNativeLibraryLoaderTests
     [InlineData("DYLD_VERSIONED_LIBRARY_PATH")]
     [InlineData("DYLD_VERSIONED_FRAMEWORK_PATH")]
     [InlineData("DYLD_IMAGE_SUFFIX")]
+    [InlineData("DYLD_FALLBACK_LIBRARY_PATH")]     // where dyld looks when a dependency isn't at its path
+    [InlineData("DYLD_FALLBACK_FRAMEWORK_PATH")]
     public void RefuseShadowing_Refuses_WhenADyldVariableThatInjectsOrSubstitutesCodeIsSet(string variable)
     {
         var ex = Assert.Throws<SecurityException>(() =>

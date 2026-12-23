@@ -221,6 +221,28 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **The Secrets Manager / Key Vault other-case guard reads escaped names.** A property name written
   wholly in `\uXXXX` escapes was longer than the guard looked at, and passed.
 
+- **Vault paths can't be empty or hold an empty segment.** `KvV2ReadAsync("")` read the mount
+  itself; such a path or name now throws `ArgumentException` before anything is sent.
+- **A followed Vault redirect goes only where you said Vault is.** It must lead to the address's
+  own server or one in the new `VaultClientOptions.RedirectHosts`; anywhere else throws
+  `VaultRedirectException`, and the token isn't sent. List a cluster's other nodes there if you set
+  `FollowRedirects`.
+- **A PKCS#12 file its password doesn't protect is refused.** .NET opens a file with no MAC, or
+  with its key in a plain keyBag, whatever password it is given. Such a file now needs
+  `AllowUnprotectedPrivateKey` (Options.Certificate) and is always refused as a Vault key store.
+- **Windows: an explicitly distrusted signer refuses the native library**, as a revoked one does.
+- **Windows: more is guarded on a trusted file's path.** Write-attributes rights, and four more
+  broad groups (Terminal Server Users, NTLM Authentication, asserted identities, All Services), now
+  refuse it; so does a UNC path, before the server it names is contacted.
+- **Linux: the executable's `DT_RPATH` is checked** before the native library loads, as
+  `LD_LIBRARY_PATH` is.
+- **macOS: the dyld fallback paths are refused,** and after loading, each of the library's
+  dependencies must have been mapped from its own path.
+- **Another reader's lock can't stop a trusted file, or the native library, being read** on Linux
+  and macOS.
+- **The pipeline writer refuses an output folder that is a link,** or on Unix one others can write.
+- **`NativeLockedMemory.Reserve`** sizes a Windows process's working set for the sessions it holds.
+- **The Vault client generator refuses a spec version that isn't a plain version.**
 - **TLS options for a handler that has already sent a request are refused.** The runtime copies a
   `SocketsHttpHandler`'s TLS settings at its first request, so a CA set on a used handler was
   silently ignored, and the operating system's trust decided instead. `VaultClient` and

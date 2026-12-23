@@ -30,7 +30,7 @@ internal static class NativeErrors
     /// process's minimum working set limits, and leaves raising it to the host.
     /// </summary>
     internal const string WindowsWorkingSetAdvice =
-        " On Windows this usually means the process's minimum working set is too small for the sessions it holds: before the first session, raise Process.MaxWorkingSet and then Process.MinWorkingSet by 4 KiB plus 28 KiB per session (SessionMaxSessions plus the wrapped-key sessions held at once).";
+        " On Windows this usually means the process's minimum working set is too small for the sessions it holds: before the first session, call NativeLockedMemory.Reserve with the most key-file and wrapped-key sessions held at once (SessionMaxSessions and SessionMaxWrappedSessions at most), or raise Process.MaxWorkingSet and then Process.MinWorkingSet by 4 KiB plus 28 KiB per session.";
 
     /// <summary>
     /// A native policy setting as this platform's policy spells it: Linux's policy.toml

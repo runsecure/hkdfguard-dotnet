@@ -282,7 +282,9 @@ using HkdfGuard.Native;
 using HkdfGuard.Options;
 
 builder.Configuration.AddJsonFile("appsettings.KeyFiles.json", optional: false);
-var options = builder.Configuration.GetSection("HkdfGuard").Get<HkdfGuardOptions>()!;
+// A misspelled key fails the bind rather than being dropped.
+var options = builder.Configuration.GetSection("HkdfGuard")
+    .Get<HkdfGuardOptions>(binder => binder.ErrorOnUnknownConfiguration = true)!;
 options.ServiceName = "com.company.orders";
 
 await builder.Services.AddKeyRingAsync(ring => options.ApplyTo(ring)

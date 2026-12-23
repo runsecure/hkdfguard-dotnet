@@ -27,6 +27,17 @@ public class WindowsRevocationPolicyTests
         Assert.Contains("revoked", ex.Message);
     }
 
+    // An administrator who puts the signer in an Untrusted Certificates store has revoked it locally.
+    [Fact]
+    public void AnExplicitlyDistrustedCertificate_RefusesTheLoad()
+    {
+        Assert.True(WindowsRevocationPolicy.Refuses(unchecked((int)0x800B0111))); // TRUST_E_EXPLICIT_DISTRUST
+
+        var ex = Assert.Throws<SecurityException>(() => WindowsRevocationPolicy.Verify(Path, unchecked((int)0x800B0111)));
+        Assert.Contains("explicitly distrusts", ex.Message);
+        Assert.Contains(Path, ex.Message);
+    }
+
     [Theory]
     [InlineData(0)]                                // success: checked, not revoked
     [InlineData(unchecked((int)0x80092013))]       // CRYPT_E_REVOCATION_OFFLINE: servers unreachable

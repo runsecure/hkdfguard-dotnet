@@ -65,6 +65,10 @@ public class WindowsKeyFileChecksTests
     [InlineData("S-1-5-6")]      // Service
     [InlineData("S-1-5-14")]     // Remote Interactive Logon
     [InlineData("S-1-5-15")]     // This Organization
+    [InlineData("S-1-5-13")]     // Terminal Server Users
+    [InlineData("S-1-5-64-10")]  // NTLM Authentication
+    [InlineData("S-1-18-1")]     // Authentication authority asserted identity
+    [InlineData("S-1-5-80-0")]   // All Services
     [InlineData("S-1-5-21-1111111111-2222222222-3333333333-513")] // Domain Users (or a workstation's "None")
     [InlineData("S-1-5-21-1111111111-2222222222-3333333333-514")] // Domain Guests
     [InlineData("S-1-5-21-4444444444-5555555555-6666666666-515")] // Domain Computers, in another domain
@@ -103,6 +107,28 @@ public class WindowsKeyFileChecksTests
         var ex = Assert.Throws<UnauthorizedAccessException>(() => WindowsKeyFileChecks.VerifyPathForm(path, DriveType.Fixed));
         Assert.Contains("UNC or device path", ex.Message);
     }
+
+    // Before Path.GetFullPath, which would contact the server to expand a short name.
+    [WindowsTheory]
+    [InlineData(@"\\server\share\KEYFIL~1.KEY", @"C:\app")]
+    [InlineData(@"//server/share/v1.key", @"C:\app")]
+    [InlineData(@"\/server/share/v1.key", @"C:\app")]
+    [InlineData(@"/\server\share\v1.key", @"C:\app")]
+    [InlineData(@"\\?\UNC\server\share\v1.key", @"C:\app")]
+    [InlineData(@"keys\v1.key", @"\\server\share\app")]
+    [InlineData(@"\keys\v1.key", @"\\server\share\app")]
+    public void VerifyNotRemote_AUncPathOrOneRelativeToAUncFolder_IsRefused(string path, string currentDirectory)
+    {
+        var ex = Assert.Throws<UnauthorizedAccessException>(() => WindowsKeyFileChecks.VerifyNotRemote(path, currentDirectory));
+        Assert.Contains("UNC or device path", ex.Message);
+    }
+
+    [WindowsTheory]
+    [InlineData(@"C:\HkdfGuardKeys\v1.key", @"\\server\share\app")]
+    [InlineData(@"keys\v1.key", @"C:\app")]
+    [InlineData(@"C:/HkdfGuardKeys/v1.key", @"C:\app")]
+    public void VerifyNotRemote_ALocalPath_Passes(string path, string currentDirectory)
+        => WindowsKeyFileChecks.VerifyNotRemote(path, currentDirectory);
 
     [WindowsTheory]
     [InlineData(DriveType.Network)]
@@ -176,6 +202,7 @@ public class WindowsKeyFileChecksTests
     [InlineData(FileSystemRights.WriteData)]
     [InlineData(FileSystemRights.AppendData)]
     [InlineData(FileSystemRights.WriteExtendedAttributes)]
+    [InlineData(FileSystemRights.WriteAttributes)]
     [InlineData(FileSystemRights.DeleteSubdirectoriesAndFiles)]
     [InlineData(FileSystemRights.Delete)]
     [InlineData(FileSystemRights.ChangePermissions)]

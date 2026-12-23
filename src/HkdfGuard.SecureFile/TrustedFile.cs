@@ -16,6 +16,12 @@ namespace HkdfGuard.SecureFile;
 /// file reports as its length, so a wrong path (a log, a device) can't make it read without end;
 /// the buffer is allocated at that size up front, so keep it close to the largest file expected.
 /// </para>
+/// <para>
+/// On Linux and macOS the checks trust what the file system reports. A network file system (NFS,
+/// SMB) or a FUSE mount reports owners and modes its server or daemon chooses, so keep trusted
+/// files on a local disk; Windows refuses anything but a local fixed drive itself. A read takes no
+/// lock on Unix, so no other reader of the file can stop it being read.
+/// </para>
 /// </summary>
 public static class TrustedFile
 {
@@ -240,6 +246,7 @@ public static class TrustedFile
     private static FileStream OpenWindows(string path, KeyFileTrust trust)
     {
         var trusted = WindowsKeyFileChecks.TrustedPrincipals(trust);
+        WindowsKeyFileChecks.VerifyNotRemote(path, Environment.CurrentDirectory);
         var fullPath = Path.GetFullPath(path);
         WindowsKeyFileChecks.VerifyPathForm(fullPath,
             fullPath.StartsWith(@"\\", StringComparison.Ordinal) ? DriveType.Network : new DriveInfo(Path.GetPathRoot(fullPath)!).DriveType);
@@ -281,7 +288,20 @@ public static class TrustedFile
     {
         // The working directory is already a resolved path; ResolveTrusted handles ".." itself.
         var absolute = path.StartsWith('/') ? path : Path.Join(Directory.GetCurrentDirectory(), path);
-        return Open(UnixKeyFileChecks.ResolveTrusted(absolute, trust, UnixNative.GetStatusOrNull, UnixNative.ReadLink));
+        var resolved = UnixKeyFileChecks.ResolveTrusted(absolute, trust, UnixNative.GetStatusOrNull, UnixNative.ReadLink);
+        // Through open(2), not FileStream's own open, which takes a shared flock that any reader
+        // holding an exclusive one would make fail. Sharing is only advisory on Unix in any case:
+        // only the principals the path checks trust can write the file.
+        var handle = UnixNative.OpenForReading(resolved);
+        try
+        {
+            return new FileStream(handle, FileAccess.Read, bufferSize: 4096);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
     }
 
     // FileShare.Read: refused if another process has it open for writing, and no one can open it
