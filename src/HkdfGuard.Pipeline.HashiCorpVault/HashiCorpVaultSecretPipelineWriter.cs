@@ -13,13 +13,17 @@ namespace HkdfGuard.Pipeline.HashiCorpVault;
 /// runtime. It is independent of HkdfGuard.Cache.HashiCorpVault's runtime cache, and of any key
 /// ring. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var token = new StaticVaultTokenSource(vaultToken);
 /// using var writer = new HashiCorpVaultSecretPipelineWriter(address, token, protector,
 ///     ["myapp/db#username", "myapp/db#password", "myapp/api"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a path within the engine, with the key to read after '#': "myapp/db#password"
@@ -49,6 +53,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     private readonly string? _namespace;
     private readonly string _readPrefix;
     private readonly string[] _dataPath;
+    private readonly string[] _envelopePath;
 
     /// <param name="address">Vault's address, e.g. https://vault.example.com:8200 - the same value
     /// as VAULT_ADDR. Must be https, except on a loopback address.</param>
@@ -87,9 +92,9 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
         _retryCount = options.RetryCount;
         _retryDelay = options.RetryDelay;
         _namespace = options.Namespace;
-        (_readPrefix, _dataPath) = options.KvVersion == VaultKvVersion.V2
-            ? ($"{options.MountPath}/data/", new[] { "data", "data" })
-            : ($"{options.MountPath}/", new[] { "data" });
+        (_readPrefix, _dataPath, _envelopePath) = options.KvVersion == VaultKvVersion.V2
+            ? ($"{options.MountPath}/data/", new[] { "data", "data" }, new[] { "data", "metadata" })
+            : ($"{options.MountPath}/", new[] { "data" }, new[] { "data" });
 
         // Follows no redirects: one would carry X-Vault-Token wherever it points.
         _http = VaultHttp.CreateHttpClient(apiBase, options.HttpMessageHandler, options.Tls, logger);
@@ -173,7 +178,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
         if (response.StatusCode == HttpStatusCode.NotFound && errors is { Length: 0 })
             return [];
 
-        var detail = errors is { Length: > 0 } ? ": " + string.Join("; ", errors) : "";
+        var detail = errors is { Length: > 0 } ? ": " + VaultHttp.QuoteErrors(errors, "; ") : "";
         throw new HttpRequestException($"Vault refused to read '{path}': {(int)response.StatusCode} {response.StatusCode}{detail}",
             null, response.StatusCode);
     }
@@ -187,6 +192,12 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
         {
             if (!StartsObject(ref reader))
                 throw new InvalidDataException("Vault's response isn't a JSON object.");
+            // Vault answers 200 only with its envelope: a data object, which for KV version 2 holds
+            // the secret's metadata (and data.data, unless the latest version is deleted). A body
+            // without it ({}, {"data":null}, a proxy's own JSON) is no secret, not one without keys.
+            var envelope = new Utf8JsonReader(json);
+            if (!StartsObject(ref envelope) || !MoveToObject(ref envelope, _envelopePath))
+                throw new InvalidDataException($"Vault's response has no '{string.Join('.', _envelopePath)}' object.");
             if (MoveToObject(ref reader, _dataPath))
                 ProtectKeys(ref reader, requests, values);
 

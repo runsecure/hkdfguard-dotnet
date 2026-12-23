@@ -13,8 +13,9 @@ namespace HkdfGuard.Integration.HashiCorpVault.Test;
 /// </code>
 /// or with vault.runsettings. Without HKDFGUARD_TEST_VAULT_TOKEN, or with an address that isn't
 /// loopback, every test here is reported as skipped - never as passed. HKDFGUARD_TEST_VAULT_CACERT,
-/// read through <see cref="VaultTlsOptions.ServerCertificateFile"/>, is needed only for a server
-/// certificate the operating system doesn't trust.
+/// given as <see cref="VaultTlsOptions.ServerCertificatePem"/>, is needed only for a server
+/// certificate the operating system doesn't trust. (Not as ServerCertificateFile: a dev server
+/// writes it to a folder of the user's, which TrustedFile refuses by default.)
 /// </summary>
 public class VaultClientIntegrationTests
 {
@@ -28,7 +29,7 @@ public class VaultClientIntegrationTests
         {
             Address = Address,
             Token = StaticVaultToken.Protect(protector, Environment.GetEnvironmentVariable("HKDFGUARD_TEST_VAULT_TOKEN")),
-            Tls = { ServerCertificateFile = Environment.GetEnvironmentVariable("HKDFGUARD_TEST_VAULT_CACERT") is { Length: > 0 } ca ? ca : null },
+            Tls = { ServerCertificatePem = Environment.GetEnvironmentVariable("HKDFGUARD_TEST_VAULT_CACERT") is { Length: > 0 } ca ? File.ReadAllBytes(ca) : null },
         });
     }
 

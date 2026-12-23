@@ -562,6 +562,12 @@ public class HashiCorpVaultSecretCacheTests
     [InlineData(HttpStatusCode.OK, "not json")]
     [InlineData(HttpStatusCode.OK, """["value"]""")]
     [InlineData(HttpStatusCode.OK, """{"data":{"data":{"value":"a","value":"b"}}}""")]
+    // Y11: Vault never answers 200 without its envelope; such a body is no secret, not an empty one.
+    [InlineData(HttpStatusCode.OK, "{}")]
+    [InlineData(HttpStatusCode.OK, """{"message":"ok"}""")]
+    [InlineData(HttpStatusCode.OK, """{"data":null}""")]
+    [InlineData(HttpStatusCode.OK, """{"data":{}}""")]
+    [InlineData(HttpStatusCode.OK, """{"data":{"data":{"value":"a"}}}""")]
     public async Task AResponseThatCantBeTrusted_IsRefused(HttpStatusCode status, string body)
     {
         var (cache, vault) = await CreateAsync();
@@ -570,9 +576,33 @@ public class HashiCorpVaultSecretCacheTests
         Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
     }
 
+    // A deleted latest version, at 200 as well as at 404: the envelope, without data.data.
+    [Fact]
+    public async Task AKvV2EnvelopeWithoutData_IsMissing()
+    {
+        var (cache, vault) = await CreateAsync();
+        vault.Answer = (HttpStatusCode.OK, """{"data":{"data":null,"metadata":{"version":3}}}""");
+
+        Assert.Equal(0, cache.Decrypt("item", new byte[16]));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"data":null}""")]
+    public async Task KvV1_ASuccessWithoutData_IsRefused(string body)
+    {
+        var vault = new FakeVault { KvVersion = VaultKvVersion.V1, MountPath = "kv" };
+        var (cache, _) = await CreateAsync(vault, h => new() { HttpMessageHandler = h, KvVersion = VaultKvVersion.V1, MountPath = "kv" });
+        vault.Answer = (HttpStatusCode.OK, body);
+
+        Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NotFound, """{"errors":["no handler for route \"nope/data/item\". route entry not found."]}""", "no handler for route")]
     [InlineData(HttpStatusCode.NotFound, "<html>Not Found</html>", "404 NotFound")]
+    [InlineData(HttpStatusCode.NotFound, "{}", "404 NotFound")]
+    [InlineData(HttpStatusCode.NotFound, """{"message":"no Route matched with those values"}""", "404 NotFound")]
     [InlineData(HttpStatusCode.ServiceUnavailable, """{"errors":["Vault is sealed"]}""", "Vault is sealed")]
     [InlineData(HttpStatusCode.InternalServerError, """["internal"]""", "500 InternalServerError")]
     [InlineData(HttpStatusCode.InternalServerError, """{"errors":"internal"}""", "500 InternalServerError")]
@@ -651,6 +681,26 @@ public class HashiCorpVaultSecretCacheTests
 
         Assert.All(await Task.WhenAll(lookups), value => Assert.Equal("value", value));
         Assert.Single(vault.Reads);
+    }
+
+    // Y1: the token was protected once, under version 1. Without the cache keeping it current, the
+    // fetch after version 1 retires (the refetch M3's fix makes) fails: the token won't decrypt.
+    [Fact]
+    public async Task AStaticToken_StillDecrypts_AfterTheKeyItWasProtectedUnderRetires()
+    {
+        var vault = new FakeVault();
+        await using var ring = new RetiringRing();
+        var protector = ring.CreateProtector(HashiCorpVaultSecretCache.TokenPurpose);
+        using var cache = new HashiCorpVaultSecretCache(FakeVault.Address, StaticVaultToken.Protect(protector, FakeVault.Token),
+            protector, ring, new HashiCorpVaultSecretCacheOptions { HttpMessageHandler = vault, RetryDelay = TimeSpan.Zero });
+        vault.Set("app", "value");
+        Assert.Equal("value", DecryptString(cache, "app"));
+
+        ring.Rotate();
+        ring.RetireSuperseded();
+
+        Assert.Equal("value", DecryptString(cache, "app"));
+        Assert.Equal([FakeVault.Token, FakeVault.Token], vault.Tokens);
     }
 
     [Fact]

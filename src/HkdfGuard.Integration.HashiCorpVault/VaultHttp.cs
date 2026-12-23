@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
@@ -11,7 +12,7 @@ namespace HkdfGuard.Integration.HashiCorpVault;
 /// <summary>
 /// The rules every HkdfGuard request to Vault follows, for code that makes its own requests rather
 /// than going through <see cref="VaultClient"/> - HashiCorpVaultSecretCache and
-/// HashiCorpVaultTransitKeyWrapper, which read secrets and keys into pinned memory themselves:
+/// HashiCorpVaultSecretPipelineWriter, which read secrets into pinned memory themselves:
 /// where requests may go, which tokens and paths can be sent, how a token is put on a request and
 /// wiped once it has gone, which failures are worth retrying and how long to wait, and what Vault's
 /// error responses say.
@@ -24,10 +25,10 @@ public static class VaultHttp
     /// <summary>The longest wait <see cref="RetryDelay"/> returns, jitter aside.</summary>
     public static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(10);
 
-    /// <summary>The fewest retries the secret cache and the transit key wrapper allow.</summary>
+    /// <summary>The fewest retries the secret cache and the pipeline writer allow.</summary>
     public const int MinRetryCount = 3;
 
-    /// <summary>The most retries the secret cache and the transit key wrapper allow.</summary>
+    /// <summary>The most retries the secret cache and the pipeline writer allow.</summary>
     public const int MaxRetryCount = 10;
 
     private const string TokenHeader = "X-Vault-Token";
@@ -70,7 +71,7 @@ public static class VaultHttp
         ArgumentNullException.ThrowIfNull(address);
         if (!address.IsAbsoluteUri)
             throw new ArgumentException($"Vault's address {Redacted(address)} isn't absolute, e.g. https://vault.example.com:8200.", nameof(address));
-        if (address.Scheme != Uri.UriSchemeHttps && !(address.Scheme == Uri.UriSchemeHttp && address.IsLoopback))
+        if (address.Scheme != Uri.UriSchemeHttps && !(address.Scheme == Uri.UriSchemeHttp && IsLoopback(address)))
             throw new ArgumentException(
                 $"Vault's address {Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), since every request carries a token.",
                 nameof(address));
@@ -86,11 +87,91 @@ public static class VaultHttp
     // scheme, whose path can be anything: "admin:password@host" reads as the scheme "admin".
     internal static string Redacted(Uri address)
     {
+        // (See WithoutQuery for the URIs exceptions keep.)
         if (!address.IsAbsoluteUri)
             return "(not shown: it can't be read as scheme://host)";
         if (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp && address.Scheme != "unix")
             return $"(not shown beyond its scheme, '{address.Scheme}')";
+        // "https://admin:1234?x@host" parses as host "admin", port 1234 and a query: the user name and
+        // the start of the password would be quoted as the server. Anything with an '@' may be that.
+        if (address.OriginalString.Contains('@'))
+            return "(not shown: it holds an '@', so part of it may be credentials)";
         return $"'{address.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped)}'";
+    }
+
+    /// <summary>The most of Vault's errors an exception message quotes; the rest stay on the exception's list.</summary>
+    public const int MaxQuotedErrors = 8;
+
+    /// <summary>The most characters of each error an exception message quotes.</summary>
+    public const int MaxQuotedErrorLength = 512;
+
+    /// <summary>
+    /// Vault's errors as an exception message quotes them, joined by separator: at most
+    /// <see cref="MaxQuotedErrors"/>, each cut to <see cref="MaxQuotedErrorLength"/> characters and
+    /// made safe to log (<see cref="QuoteServerText"/>).
+    /// </summary>
+    public static string QuoteErrors(IReadOnlyCollection<string> errors, string separator)
+    {
+        ArgumentNullException.ThrowIfNull(errors);
+        var quoted = errors.Take(MaxQuotedErrors).Select(e => QuoteServerText(e, MaxQuotedErrorLength));
+        var joined = string.Join(separator, quoted);
+        return errors.Count > MaxQuotedErrors ? $"{joined}{separator}(and {errors.Count - MaxQuotedErrors} more)" : joined;
+    }
+
+    /// <summary>
+    /// Text a server sent, as a message may quote it: cut to maxLength characters, and every
+    /// character that could forge or disguise a log entry replaced with U+FFFD - control characters
+    /// (line breaks, escape sequences, NEL), the line and paragraph separators, and format
+    /// characters (bidi overrides such as U+202E, zero-width characters).
+    /// </summary>
+    internal static string QuoteServerText(string text, int maxLength)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var cut = text.Length > maxLength ? text[..maxLength] + "..." : text;
+        return string.Create(cut.Length, cut, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+                span[i] = IsUnsafeToLog(source[i]) ? '\uFFFD' : source[i];
+        });
+    }
+
+    private static bool IsUnsafeToLog(char c)
+        => char.IsControl(c) || char.GetUnicodeCategory(c) is UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Format;
+
+    /// <summary>uri without its user info, query or fragment, any of which can hold a secret: for the URIs exceptions keep.</summary>
+    internal static Uri WithoutQuery(Uri uri)
+        => uri.IsAbsoluteUri && (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            ? new Uri(uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped))
+            : uri;
+
+    /// <summary>
+    /// Whether address is on this machine, so plain http may carry a token to it: a loopback IP
+    /// address (127.0.0.0/8, ::1), or a name Uri counts as loopback ("localhost"; Uri reads
+    /// "loopback" as it) that resolves only to loopback addresses. Uri.IsLoopback goes by the name
+    /// alone, and a resolver - a hosts file entry, or DNS where the name isn't in it - could send it
+    /// anywhere. Only those names, so that LoopbackDirectProxy, which goes by Uri.IsLoopback, keeps
+    /// every such request off a proxy.
+    /// </summary>
+    /// <param name="address">The address to check.</param>
+    /// <param name="resolve">Resolves a host name; Dns.GetHostAddresses, but for tests.</param>
+    internal static bool IsLoopback(Uri address, Func<string, IPAddress[]>? resolve = null)
+    {
+        if (!address.IsAbsoluteUri || !address.IsLoopback)
+            return false;
+        var host = address.IdnHost.Trim('[', ']');
+        if (IPAddress.TryParse(host, out var literal))
+            return IPAddress.IsLoopback(literal);
+
+        try
+        {
+            var resolved = (resolve ?? Dns.GetHostAddresses)(host);
+            return resolved.Length > 0 && resolved.All(IPAddress.IsLoopback);
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -131,10 +212,10 @@ public static class VaultHttp
         Microsoft.Extensions.Logging.ILogger? logger = null)
     {
         var handler = supplied ?? CreateHandler();
+        System.Security.Cryptography.X509Certificates.X509Certificate2? clientCertificate;
         try
         {
-            if (tls is { IsEmpty: false })
-                tls.ApplyTo(SocketsHandler(handler, "TLS options"), supplied is not null, logger);
+            clientCertificate = tls is { IsEmpty: false } ? tls.ApplyTo(SocketsHandler(handler, "TLS options"), supplied is not null, logger) : null;
         }
         catch when (supplied is null)
         {
@@ -142,11 +223,31 @@ public static class VaultHttp
             throw;
         }
 
-        return new HttpClient(handler, disposeHandler: supplied is null)
+        // A client certificate is disposed with the HttpClient: on Windows and macOS its key is held
+        // in a temporary key container or keychain file that nothing else deletes.
+        HttpMessageHandler outer = clientCertificate is null ? handler : new CertificateOwner(handler, clientCertificate, ownsInner: supplied is null);
+        return new HttpClient(outer, disposeHandler: supplied is null || clientCertificate is not null)
         {
             BaseAddress = baseAddress,
             Timeout = System.Threading.Timeout.InfiniteTimeSpan,
         };
+    }
+
+    /// <summary>
+    /// Passes requests to its inner handler, and disposes the client certificate that handler
+    /// presents when it is disposed - and the inner handler too, unless the caller supplied it.
+    /// </summary>
+    internal sealed class CertificateOwner(HttpMessageHandler inner, System.Security.Cryptography.X509Certificates.X509Certificate2 certificate, bool ownsInner)
+        : DelegatingHandler(inner)
+    {
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                certificate.Dispose();
+            // DelegatingHandler's Dispose disposes the inner handler, which a supplied one must outlive.
+            if (ownsInner)
+                base.Dispose(disposing);
+        }
     }
 
     /// <summary>The SocketsHttpHandler at the bottom of handler's DelegatingHandler chain, which what needs.</summary>
@@ -162,7 +263,7 @@ public static class VaultHttp
     }
 
     /// <summary>
-    /// Checks the settings the secret cache and the transit key wrapper share: where the engine is
+    /// Checks the settings the secret cache and the pipeline writer share: where the engine is
     /// mounted, the namespace, each attempt's timeout, and how often and how soon to retry.
     /// </summary>
     /// <param name="paramName">The options' parameter name, which the exceptions carry.</param>
@@ -369,7 +470,11 @@ public static class VaultHttp
             {
                 length = tokenProtector.Decrypt(protectedToken, chars);
             }
-            catch (Exception e) when (e is FormatException or CryptographicException or KeyNotFoundException)
+            catch (KeyNotFoundException)
+            {
+                throw KeyRetired();
+            }
+            catch (Exception e) when (e is FormatException or CryptographicException)
             {
                 throw NotProtected();
             }
@@ -440,7 +545,9 @@ public static class VaultHttp
 
     /// <summary>
     /// The errors Vault listed in an error response body: its "errors" array, each as text; empty if
-    /// it has none; null if the body isn't Vault's JSON - a proxy's page, say.
+    /// the array is, or if there is none and the body is a KV version 2 answer for a deleted version
+    /// (a "data" object holding "metadata"); null for anything else - a proxy's page or its JSON
+    /// (<c>{}</c>, <c>{"message":"no route"}</c>), which must not read as Vault's "nothing here".
     /// </summary>
     public static string[]? ReadErrors(ReadOnlySpan<byte> body)
     {
@@ -452,7 +559,7 @@ public static class VaultHttp
             if (root.ValueKind != JsonValueKind.Object)
                 return null;
             if (!root.TryGetProperty("errors", out var errors))
-                return [];
+                return IsKvV2Version(root) ? [] : null;
 
             return errors.ValueKind == JsonValueKind.Array ? errors.EnumerateArray().Select(e => e.ToString()).ToArray() : null;
         }
@@ -461,6 +568,16 @@ public static class VaultHttp
             return null;
         }
     }
+
+    // KV version 2's answer for a deleted or destroyed latest version: {"data":{"data":null,"metadata":{...}}}.
+    private static bool IsKvV2Version(JsonElement root)
+        => root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+           && data.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object;
+
+    // Usually a token protected once, under a key the ring has since retired; it can also be a key
+    // version from another ring. Like NotProtected, it never quotes the token.
+    private static InvalidOperationException KeyRetired()
+        => new("The Vault token provider returned a token protected under a key version the key ring no longer holds: retired since the token was protected, or from another ring. Protect it with StaticVaultToken.Protect(tokenProtector, keyRing, token), or call KeepCurrent, so it is encrypted again as the ring rotates.");
 
     private static InvalidOperationException NotProtected()
         => new("The Vault token provider returned a token that isn't protected by the token protector it was given: hand over tokenProtector.Encrypt(token), never the token itself.");

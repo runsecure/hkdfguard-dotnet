@@ -73,7 +73,9 @@ public sealed class HashiCorpVaultSecretCacheOptions
     /// .NET follows a redirect it drops only the Authorization header, so X-Vault-Token would go
     /// wherever the redirect points. Set AllowAutoRedirect to false on a SocketsHttpHandler or
     /// HttpClientHandler - both default to true. The handler at the bottom of a chain of
-    /// DelegatingHandlers is the one checked; one of another type can't be, and is accepted.
+    /// DelegatingHandlers is the one checked. One of another type is asked through a public bool
+    /// AllowAutoRedirect or AutomaticRedirection property (WinHttpHandler's, say); one with neither
+    /// can't be told, so is refused too unless AllowRedirects is set.
     /// </para>
     /// </summary>
     public HttpMessageHandler? HttpMessageHandler { get; init; }

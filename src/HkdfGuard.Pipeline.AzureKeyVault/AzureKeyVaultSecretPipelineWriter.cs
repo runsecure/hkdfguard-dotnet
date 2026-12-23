@@ -1,8 +1,10 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Azure;
 using Azure.Core;
 using Azure.Security.KeyVault.Secrets;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 using HkdfGuard.Cache;
 
 namespace HkdfGuard.Pipeline.AzureKeyVault;
@@ -14,12 +16,16 @@ namespace HkdfGuard.Pipeline.AzureKeyVault;
 /// independent of HkdfGuard.Cache.AzureKeyVault's runtime cache, and of any key ring, with its own
 /// SecretClient. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var writer = new AzureKeyVaultSecretPipelineWriter(vaultUri, new DefaultAzureCredential(), protector,
 ///     ["Db-Login#username", "Db-Login#password", "Api-Key"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a Key Vault secret name - 1-127 ASCII letters, digits and hyphens - optionally
@@ -59,17 +65,17 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
     /// <exception cref="ArgumentNullException">vaultUri, credential, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name Key Vault
     /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or two with
-    /// the same file name, in any case; or options log response content, which would log every
-    /// secret's value</exception>
+    /// the same file name, in any case; vaultUri isn't an https vault address alone (no path, query
+    /// or credentials); or options log response content (which would log every secret's value) or
+    /// set DisableChallengeResourceVerification (which would hand the bearer token to whatever the
+    /// server's challenge names)</exception>
     public AzureKeyVaultSecretPipelineWriter(Uri vaultUri, TokenCredential credential, IPipelineDataProtector protector,
         IList<string> secretNames, SecretClientOptions? options = null)
         : base(protector, secretNames, IsValidSecretName)
     {
-        ArgumentNullException.ThrowIfNull(vaultUri);
         ArgumentNullException.ThrowIfNull(credential);
         options ??= new SecretClientOptions();
-        if (options.Diagnostics.IsLoggingContentEnabled)
-            throw new ArgumentException("Logging response content would log every secret's value; turn it off for this client.", nameof(options));
+        KeyVaultClientChecks.Check(vaultUri, options);
 
         options.AddPolicy(PipelineSecretCapturePolicy.Instance, HttpPipelinePosition.PerRetry);
         _client = new SecretClient(vaultUri, credential, options);
@@ -96,7 +102,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
         using (PipelineSecretCapturePolicy.Scope(body =>
                {
                    read.Clear();
-                   ProtectValues(body, requests, read);
+                   ProtectValues(body, name, requests, read);
                }))
         {
             try
@@ -114,10 +120,12 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
             values.Add(fileName, value);
     }
 
-    // Encrypts the top-level value of a Get Secret body, and each requested key it holds.
-    private void ProtectValues(ReadOnlySpan<byte> body, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
+    // Encrypts the top-level value of a Get Secret body, and each requested key it holds, once the
+    // body's id shows it answers the request for name.
+    private void ProtectValues(ReadOnlySpan<byte> body, string name, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
     {
         var reader = new Utf8JsonReader(body);
+        string? id = null;
         try
         {
             if (!StartsObject(ref reader))
@@ -125,6 +133,14 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
 
             while (NextProperty(ref reader))
             {
+                if (reader.ValueTextEquals("id"))
+                {
+                    reader.Read();
+                    id = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    reader.Skip();
+                    continue;
+                }
+
                 var isValue = reader.ValueTextEquals("value");
                 reader.Read();
                 if (!isValue || reader.TokenType != JsonTokenType.String)
@@ -144,11 +160,39 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
                     ArrayUtility.ZeroMemory(text);
                 }
             }
+
+            // The values are encrypted already; dropping them keeps them from being handed over
+            // under name.
+            var answered = SecretNameOf(id);
+            if (!string.Equals(answered, name, StringComparison.OrdinalIgnoreCase))
+            {
+                values.Clear();
+                throw new CryptographicException($"Key Vault answered a request for secret '{name}' with another secret.");
+            }
         }
         catch (JsonException e)
         {
             // Not chained: the reader's message quotes the byte it rejected, which may be in the secret.
             throw new InvalidDataException($"The response body isn't valid JSON (at byte {e.BytePositionInLine} of line {e.LineNumber}).");
+        }
+    }
+
+    // The secret's name in a Get Secret id, as SecretClient reads it; null if there's no id or it isn't
+    // a secret's. Key Vault's names ignore case, so the answer may differ from the request in case only.
+    private static string? SecretNameOf(string? id)
+    {
+        // KeyVaultSecretIdentifier takes any collection's id: a key's or a certificate's included.
+        if (id is null || !Uri.TryCreate(id, UriKind.Absolute, out var uri)
+            || uri.Segments.Length < 3 || !string.Equals(uri.Segments[1], "secrets/", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        try
+        {
+            return new KeyVaultSecretIdentifier(uri).Name;
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 }

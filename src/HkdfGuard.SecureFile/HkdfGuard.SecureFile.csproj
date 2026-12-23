@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Reads key files, secret files and certificates only from trusted locations. A file is refused unless it, and every folder above it, can be modified only by the administrators of the operating system and the principals you add.</Description>
+    <Description>Reads secrets files and certificates only from trusted locations (key files are read only by the native HkdfGuard library). A file is refused unless it, and every folder above it, can be modified only by the administrators of the operating system and the principals you add.</Description>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -10,6 +10,13 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="HkdfGuard.SecureFile.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The system-library rule its DllImport resolver follows, shared with the other assembly that has one. -->
+    <Compile Include="..\Shared\SystemLibraries.cs" Link="Internal\SystemLibraries.cs" />
+    <!-- The macOS extended-ACL reader its Unix trust checks use, shared likewise. -->
+    <Compile Include="..\Shared\MacOsAcl.cs" Link="Internal\MacOsAcl.cs" />
   </ItemGroup>
 
   <ItemGroup>

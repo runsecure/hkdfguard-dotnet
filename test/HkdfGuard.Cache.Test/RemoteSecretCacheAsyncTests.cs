@@ -1,7 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Cache.Test;
 
@@ -9,8 +10,7 @@ namespace HkdfGuard.Cache.Test;
 public class RemoteSecretCacheAsyncTests
 {
     private static async Task<FakeRemoteSecretCache> CreateAsync(SecretNameMatching matching = SecretNameMatching.Exact, TimeProvider? clock = null)
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))), matching) { TimeProvider = clock ?? TimeProvider.System };
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))), matching) { TimeProvider = clock ?? TimeProvider.System };
 
     private static async Task<string> DecryptStringAsync(FakeRemoteSecretCache cache, string name, CancellationToken cancellationToken = default)
     {
@@ -273,8 +273,7 @@ public class RemoteSecretCacheAsyncTests
             await Task.Yield();
             sink.SetText("remote value");
         };
-        var local = new ProtectedCache(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))));
+        var local = new ProtectedCache(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))));
         local.Add("local", "local value"u8.ToArray());
         var collection = new ProtectedCacheCollection().Add(local).Add(remote);
 

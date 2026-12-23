@@ -258,26 +258,18 @@ public class VaultClientOptionsTests
     {
         using var ca = CreateCa("Test CA");
         using var leaf = CreateLeaf(ca, "vault.test");
-        var directory = Directory.CreateTempSubdirectory("hkdfguard-ca");
-        try
-        {
-            var file = Path.Combine(directory.FullName, "ca.pem");
-            File.WriteAllText(file, ca.ExportCertificatePem());
+        using var directory = new HkdfGuard.SecureFile.Test.TestHelpers.TrustedTempDirectory();
+        var file = directory.Write("ca.pem", ca.ExportCertificatePem());
 
-            foreach (var tls in new[]
-                     {
-                         new VaultTlsOptions { ServerCertificateFile = file, ServerCertificatePem = "junk"u8.ToArray() },
-                         new VaultTlsOptions { ServerCertificateDirectory = directory.FullName },
-                     })
-                Assert.True(Apply(tls).SslOptions.RemoteCertificateValidationCallback!(this, leaf, null, SslPolicyErrors.RemoteCertificateChainErrors));
+        foreach (var tls in new[]
+                 {
+                     new VaultTlsOptions { ServerCertificateFile = file, ServerCertificatePem = "junk"u8.ToArray(), FileTrust = directory.Trust },
+                     new VaultTlsOptions { ServerCertificateDirectory = directory.Path, FileTrust = directory.Trust },
+                 })
+            Assert.True(Apply(tls).SslOptions.RemoteCertificateValidationCallback!(this, leaf, null, SslPolicyErrors.RemoteCertificateChainErrors));
 
-            File.WriteAllText(Path.Combine(directory.FullName, "notes.txt"), "not a certificate");
-            Assert.Throws<ArgumentException>(() => Apply(new VaultTlsOptions { ServerCertificateDirectory = directory.FullName }));
-        }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
+        directory.Write("notes.txt", "not a certificate");
+        Assert.Throws<ArgumentException>(() => Apply(new VaultTlsOptions { ServerCertificateDirectory = directory.Path, FileTrust = directory.Trust }));
     }
 
     [Fact]
@@ -315,27 +307,20 @@ public class VaultClientOptionsTests
         using var leaf = CreateLeaf(ca, "client", out var key);
         var certificatePem = leaf.ExportCertificatePem();
         var keyPem = key.ExportPkcs8PrivateKeyPem();
-        var directory = Directory.CreateTempSubdirectory("hkdfguard-client");
-        try
-        {
-            File.WriteAllText(Path.Combine(directory.FullName, "cert.pem"), certificatePem);
-            File.WriteAllText(Path.Combine(directory.FullName, "key.pem"), keyPem);
+        using var directory = new HkdfGuard.SecureFile.Test.TestHelpers.TrustedTempDirectory();
+        var certificateFile = directory.Write("cert.pem", certificatePem);
+        var keyFile = directory.Write("key.pem", keyPem);
 
-            foreach (var tls in new[]
-                     {
-                         new VaultTlsOptions { ClientCertificatePem = Encoding.UTF8.GetBytes(certificatePem), ClientCertificateKeyPem = Encoding.UTF8.GetBytes(keyPem) },
-                         new VaultTlsOptions { ClientCertificateFile = Path.Combine(directory.FullName, "cert.pem"), ClientCertificateKeyFile = Path.Combine(directory.FullName, "key.pem") },
-                     })
-            {
-                var presented = Apply(tls).SslOptions.LocalCertificateSelectionCallback!(this, "vault.test", [], null, []);
-                var certificate = Assert.IsType<X509Certificate2>(presented);
-                Assert.Equal(leaf.Thumbprint, certificate.Thumbprint);
-                Assert.True(certificate.HasPrivateKey);
-            }
-        }
-        finally
+        foreach (var tls in new[]
+                 {
+                     new VaultTlsOptions { ClientCertificatePem = Encoding.UTF8.GetBytes(certificatePem), ClientCertificateKeyPem = Encoding.UTF8.GetBytes(keyPem) },
+                     new VaultTlsOptions { ClientCertificateFile = certificateFile, ClientCertificateKeyFile = keyFile, FileTrust = directory.Trust },
+                 })
         {
-            directory.Delete(recursive: true);
+            var presented = Apply(tls).SslOptions.LocalCertificateSelectionCallback!(this, "vault.test", [], null, []);
+            var certificate = Assert.IsType<X509Certificate2>(presented);
+            Assert.Equal(leaf.Thumbprint, certificate.Thumbprint);
+            Assert.True(certificate.HasPrivateKey);
         }
     }
 
@@ -417,6 +402,19 @@ public class VaultClientOptionsTests
 
         Assert.Equal("hvs.from-env", t.Decrypt(token));
         Assert.Null(VaultClientOptions.FromEnvironment(variables, null).Token);
+    }
+
+    [Fact]
+    public void FromEnvironment_AnAddressItCantRead_IsNamed_NeverQuoted()
+    {
+        // Credentials in VAULT_ADDR's user info, and a host that can't be parsed.
+        const string address = "https://admin:hunter2@vault test:8200";
+
+        var refused = Assert.Throws<FormatException>(() => VaultClientOptions.FromEnvironment(n => n == "VAULT_ADDR" ? address : null, null));
+
+        Assert.Contains("VAULT_ADDR", refused.Message);
+        Assert.DoesNotContain("hunter2", refused.ToString());
+        Assert.DoesNotContain("admin", refused.ToString());
     }
 
     [Theory]

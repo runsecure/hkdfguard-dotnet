@@ -15,11 +15,4 @@ public static class EventNames
     /// carries <see cref="AttributeNames.EncryptionCount"/> and <see cref="AttributeNames.EncryptionLimit"/>.
     /// </summary>
     public const string EncryptionBudgetWarning = "hkdfguard.encryption_budget_warning";
-
-    /// <summary>
-    /// Raised on the background-refresh span whose failure reached the configured consecutive-
-    /// failure limit: the provider has disposed its sessions (zeroing the DEK) and suspended
-    /// Encrypt/Decrypt until a refresh succeeds. Carries <see cref="AttributeNames.ConsecutiveFailures"/>.
-    /// </summary>
-    public const string KeyAccessSuspended = "hkdfguard.key_access_suspended";
 }

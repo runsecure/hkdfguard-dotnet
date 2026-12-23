@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Security.Cryptography;
 using Amazon;
 using Amazon.Runtime;
 using Amazon.Runtime.Internal.Transform;
@@ -89,6 +90,21 @@ public sealed class AwsSecretsManagerSecretPipelineWriterTests : SecretPipelineW
         using var writer = Create(Protector, ["empty"]);
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() => writer.PullSecretsAsync());
+    }
+
+    [Theory]
+    [InlineData(""","Name":"other" """)]
+    [InlineData(""","Name":"ITEM" """)]
+    [InlineData(""","Name":5 """)]
+    [InlineData("")]
+    public async Task AResponseForAnotherSecret_IsRefused_AndNothingIsHandedOver(string name)
+    {
+        _aws.RawBody = $$"""{"SecretString":"s3cret"{{name.TrimEnd()}}}""";
+        using var writer = Create(Protector, ["item"]);
+
+        var e = await Assert.ThrowsAsync<CryptographicException>(() => writer.PullSecretsAsync());
+        Assert.DoesNotContain("s3cret", e.Message);
+        Assert.Empty(writer.ProtectedSecrets);
     }
 
     [Fact]

@@ -4,6 +4,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
+using HkdfGuard.SecureFile;
 
 namespace HkdfGuard.Pipeline;
 
@@ -26,6 +27,21 @@ namespace HkdfGuard.Pipeline;
 /// whose file name FilePerSecretCache couldn't read is refused. Each value is encrypted bound to its
 /// file name - Encrypt(value, fileName) - which is the name FilePerSecretCache decrypts it under, so
 /// a renamed file fails authentication.
+/// </para>
+/// <para>
+/// So that a file name comes from only one secret name, a name is also refused if it:
+/// <list type="number">
+/// <item>holds "__" ("a__b" would be a__b, as "a/b" is);</item>
+/// <item>has '_' beside '/' or '#' ("a_/b" and "a/_b" would both be a___b);</item>
+/// <item>has an empty part: starts or ends with '/', or holds "//" ("a//b" would be a____b, and
+/// "a/" a__);</item>
+/// <item>has '/' or '#' in its key ("a#b/c" would be a__b__c, as "a/b#c" is).</item>
+/// </list>
+/// A run of one '_' in a file name is then the name's own and a run of two is a '/' or '#'. The one
+/// pair left is "a/b" (the secret at a/b) and "a#b" (key b of the secret a), which both write a__b:
+/// one writer refuses the two together, as it does any two names whose file names differ only in
+/// case, and <see cref="WriteProtectedSecretFiles(string, bool)"/> with replaceExisting false keeps
+/// runs sharing a folder from replacing each other's files.
 /// </para>
 /// <para>
 /// A secret's plaintext never becomes a string: <see cref="Protect"/> takes it as UTF-8 bytes,
@@ -64,8 +80,9 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// sets of keys (HashiCorp Vault's KV); null when such a name reads the secret's whole value.</param>
     /// <exception cref="ArgumentNullException">protector, secretNames or isValidSecretName is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name the store
-    /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or two with
-    /// the same file name, in any case; or defaultKey is empty or holds '#'</exception>
+    /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, one whose
+    /// file name another name could also make (see the class remarks), or two with the same file
+    /// name, in any case; or defaultKey is empty or holds '#'</exception>
     protected SecretPipelineWriter(IPipelineDataProtector protector, IList<string> secretNames, Func<string, bool> isValidSecretName,
         string? defaultKey = null)
     {
@@ -102,7 +119,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// </summary>
     /// <param name="cancellationToken">Cancels the reads</param>
     /// <exception cref="KeyNotFoundException">A secret doesn't exist, or has no such key, or its value
-    /// there is empty or isn't a value; every other secret is kept</exception>
+    /// there is empty or isn't a value; every other secret is kept, so a caller that catches it and
+    /// writes anyway writes a partial set - deliberately, for a store being filled in stages</exception>
     /// <remarks>Any other failure <see cref="ReadSecretAsync"/> throws propagates, and nothing is kept.</remarks>
     public async Task PullSecretsAsync(CancellationToken cancellationToken = default)
     {
@@ -134,7 +152,13 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// Writes every secret in <see cref="ProtectedSecrets"/> as a file in
     /// <paramref name="folderPath"/>, creating the folder if it doesn't exist: the file named for it,
     /// holding its encrypted, formatted value as UTF-8. A file already there by that name is
-    /// replaced; any other file is left as it is.
+    /// replaced, unless <paramref name="replaceExisting"/> is false; any other file is left as it is.
+    /// <para>
+    /// Pass false for a folder that more than one run, or more than one writer, writes into. Then
+    /// nothing is written if any of the files is already there (or one differing from it only in
+    /// case), so one run can't replace another's value: "a/b" and "a#b" (key b of secret a) both
+    /// write a__b. Clear the folder before writing the next release into it.
+    /// </para>
     /// <para>
     /// Each file is replaced atomically: written whole to a hidden temporary file in the same folder,
     /// flushed to disk, then renamed over the old one, so a reader - or a deployment interrupted
@@ -150,18 +174,33 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// </para>
     /// </summary>
     /// <param name="folderPath">The folder to write to, absolute or relative to the working directory</param>
+    /// <param name="replaceExisting">Whether a file already there by a secret's name is replaced
+    /// (the default) or refused</param>
     /// <exception cref="ArgumentNullException">folderPath is null</exception>
     /// <exception cref="ArgumentException">folderPath is empty</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
-    public void WriteProtectedSecretFiles(string folderPath)
+    /// <exception cref="IOException">replaceExisting is false and a file is already there, or the
+    /// folder is a symbolic link or reparse point, or on Unix it, or a folder above it, can be
+    /// changed by someone other than this user and root (see SecureFileSystem.VerifyPrivateFolder)</exception>
+    public void WriteProtectedSecretFiles(string folderPath, bool replaceExisting = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(folderPath);
         RequirePulled();
 
         var folder = Path.GetFullPath(folderPath);
         CreateFolder(folder);
+        if (!replaceExisting)
+        {
+            // Checked first, so a refused run writes nothing; the rename below refuses one that
+            // appears in the meantime.
+            var existing = Directory.EnumerateFileSystemEntries(folder).Select(Path.GetFileName)
+                .Where(name => _protectedSecrets.ContainsKey(name!)).Order(StringComparer.Ordinal).ToList();
+            if (existing.Count > 0)
+                throw new IOException($"'{folder}' already holds {string.Join(", ", existing)}: nothing was written, since replacing a file isn't allowed.");
+        }
+
         foreach (var (fileName, value) in _protectedSecrets)
-            ReplaceFile(Path.Join(folder, fileName), stream => stream.Write(Encoding.UTF8.GetBytes(value)));
+            ReplaceFile(Path.Join(folder, fileName), stream => stream.Write(Encoding.UTF8.GetBytes(value)), replaceExisting);
     }
 
     /// <summary>
@@ -176,6 +215,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <param name="filePath">The file to write, absolute or relative to the working directory</param>
     /// <exception cref="ArgumentNullException">filePath is null</exception>
     /// <exception cref="ArgumentException">filePath is empty</exception>
+    /// <exception cref="IOException">The file's folder is a symbolic link or reparse point, or on
+    /// Unix it, or a folder above it, can be changed by someone other than this user and root</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
     public void WriteJsonSecrets(string filePath)
     {
@@ -195,13 +236,19 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     private const UnixFileMode SecretFolderMode = SecretFileMode
         | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
-    // Creates folder (and any missing parents) if it doesn't exist; an existing one is left as it is.
-    private static void CreateFolder(string folder)
+    // Creates folder (and any missing parents) if it doesn't exist; an existing one is used only if
+    // it is a real folder - not a symbolic link, junction or other reparse point, which would send
+    // the files wherever it points - and, on Unix, one only this user (or root) can change, all the
+    // way up (SecureFileSystem.VerifyPrivateFolder): whoever can write it, or a folder above it, can
+    // replace or remove what is written, or swap the folder for another after this check.
+    internal static void CreateFolder(string folder)
     {
         if (OperatingSystem.IsWindows())
             Directory.CreateDirectory(folder);
         else
             Directory.CreateDirectory(folder, SecretFolderMode);
+
+        SecureFileSystem.VerifyPrivateFolder(folder);
     }
 
     /// <summary>
@@ -209,9 +256,9 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// - created exclusively, so nothing already there, a planted symbolic link included, is opened -
     /// flushed to disk, then renamed over path. rename replaces a link at path rather than following
     /// it. The temporary name starts with '.', which FilePerSecretCache never reads, and is removed if
-    /// anything fails before the rename.
+    /// anything fails before the rename. With replace false, the rename fails if anything is at path.
     /// </summary>
-    internal static void ReplaceFile(string path, Action<Stream> write)
+    internal static void ReplaceFile(string path, Action<Stream> write, bool replace = true)
     {
         // Not built from the file's own name: at up to 255 characters that would leave no room for
         // the rest, and a name that passed validation would fail here, partway through a run.
@@ -228,7 +275,12 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temporary, path, overwrite: true);
+            // With replace false, never File.Move(overwrite: false): on Unix it checks and then
+            // renames, replacing whatever arrived in between.
+            if (replace)
+                File.Move(temporary, path, overwrite: true);
+            else
+                SecureFileSystem.MoveWithoutReplacing(temporary, path);
         }
         catch
         {
@@ -256,6 +308,11 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// regular file per secret, in file-name order, mode 0644 - the values are encrypted, and only
     /// who may write them matters to FilePerSecretCache; with --no-same-owner they belong to
     /// whoever unpacks them. destination is flushed and left open: close it afterwards.
+    /// <para>
+    /// The remote tar replaces any file already there, as <see cref="WriteProtectedSecretFiles"/>
+    /// does by default. Where runs share a folder, unpack into one just emptied, or add GNU tar's
+    /// --keep-old-files, which refuses a file already there.
+    /// </para>
     /// </summary>
     /// <param name="destination">Where to write the archive: a process's standard input</param>
     /// <param name="cancellationToken">Cancels the write</param>
@@ -515,8 +572,10 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
             var fileName = GetFileName(secretName);
             if (name.Length == 0 || !isValidSecretName(name) || key is { Length: 0 })
                 throw new ArgumentException($"'{secretName}' isn't a secret name this store can hold, with a key after '{KeySeparator}' if any.", nameof(secretNames));
+            if (AmbiguousFileNameReason(secretName, name, separator < 0 ? null : key) is { } reason)
+                throw new ArgumentException($"'{secretName}' {reason}, so its file name '{fileName}' could also be another secret's.", nameof(secretNames));
             if (!FilePerSecretCache.IsValidName(fileName))
-                throw new ArgumentException($"'{secretName}' can't be written as a file: its file name '{fileName}' must be 1-{FilePerSecretCache.MaxNameLength} ASCII letters, digits, '-', '_' and '.', not starting with '.'.", nameof(secretNames));
+                throw new ArgumentException($"'{secretName}' can't be written as a file: its file name '{fileName}' must be 1-{FilePerSecretCache.MaxNameLength} ASCII letters, digits, '-', '_' and '.', neither starting nor ending with '.', and not a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, alone or before a '.').", nameof(secretNames));
             if (!fileNames.Add(fileName))
                 throw new ArgumentException($"'{secretName}' would be written as '{fileName}', as another secret named is.", nameof(secretNames));
 
@@ -524,6 +583,25 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
                 _requests.Add(name, requests = []);
             requests.Add(new SecretRequest(secretName, key, fileName));
         }
+    }
+
+    // Why secretName's file name couldn't be read back as only that name, or null if it can. Each '/'
+    // and '#' becomes FileNameSeparator ("__"), so with these refused a run of one '_' in a file name
+    // is the name's own and a run of two is a separator. key is null when the name lists none.
+    private static string? AmbiguousFileNameReason(string secretName, string name, string? key)
+    {
+        if (secretName.Contains(FileNameSeparator, StringComparison.Ordinal))
+            return $"holds '{FileNameSeparator}', which is what '/' and '{KeySeparator}' become";
+        foreach (var pair in (ReadOnlySpan<string>)["_/", "/_", "_#", "#_"])
+        {
+            if (secretName.Contains(pair, StringComparison.Ordinal))
+                return $"has '_' beside '/' or '{KeySeparator}' ('{pair}')";
+        }
+        if (name.StartsWith('/') || name.EndsWith('/') || name.Contains("//", StringComparison.Ordinal))
+            return "has an empty part: it starts or ends with '/', or holds '//'";
+        if (key is not null && key.AsSpan().IndexOfAny('/', KeySeparator) >= 0)
+            return $"has '/' or '{KeySeparator}' in its key";
+        return null;
     }
 
     // One JSON object and nothing after it but whitespace.

@@ -14,4 +14,8 @@
     <PackageReference Include="Microsoft.Extensions.Configuration" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\Utf8Plaintext.cs" Link="Internal\Utf8Plaintext.cs" />
+  </ItemGroup>
+
 </Project>

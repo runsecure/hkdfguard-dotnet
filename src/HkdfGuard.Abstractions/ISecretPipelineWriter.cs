@@ -32,13 +32,18 @@ public interface ISecretPipelineWriter : IDisposable
     /// <summary>
     /// Writes every secret in <see cref="ProtectedSecrets"/> as a file in
     /// <paramref name="folderPath"/>, creating the folder if it doesn't exist: the file named for it,
-    /// holding its encrypted, formatted value as UTF-8.
+    /// holding its encrypted, formatted value as UTF-8. A file already there by that name is
+    /// replaced, unless <paramref name="replaceExisting"/> is false: then nothing is written if any
+    /// of them is there, so runs sharing a folder can't replace each other's values.
     /// </summary>
     /// <param name="folderPath">The folder to write to, absolute or relative to the working directory</param>
+    /// <param name="replaceExisting">Whether a file already there by a secret's name is replaced
+    /// (the default) or refused</param>
     /// <exception cref="ArgumentNullException">folderPath is null</exception>
     /// <exception cref="ArgumentException">folderPath is empty</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
-    public void WriteProtectedSecretFiles(string folderPath);
+    /// <exception cref="IOException">replaceExisting is false and a file is already there</exception>
+    public void WriteProtectedSecretFiles(string folderPath, bool replaceExisting = true);
 
     /// <summary>
     /// Writes every secret in <see cref="ProtectedSecrets"/> to one JSON file at

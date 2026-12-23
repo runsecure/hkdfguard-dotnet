@@ -1,8 +1,10 @@
+using System.Security.Cryptography;
 using Amazon.Runtime;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
 using HkdfGuard.Abstractions;
 using Microsoft.Extensions.Logging;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Cache.AwsSecretsManager;
 
@@ -58,11 +60,15 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
     /// <param name="credentials">Authorizes every call; null for the SDK's default credential chain.</param>
     /// <param name="logger">Optional; see RemoteSecretCache.</param>
     /// <exception cref="ArgumentNullException">keyRing is null</exception>
+    /// <exception cref="ArgumentException">config logs responses (LogResponse)</exception>
+    /// <exception cref="InvalidOperationException">AWSConfigs.LoggingConfig.LogResponses isn't Never:
+    /// either would log an error response's body, which can hold a secret's value</exception>
     public AwsSecretsManagerSecretCache(IKeyRing keyRing, AmazonSecretsManagerConfig? config = null, AWSCredentials? credentials = null,
         ILogger<AwsSecretsManagerSecretCache>? logger = null)
         : base(keyRing, SecretNameMatching.Exact, logger)
     {
         config ??= new AmazonSecretsManagerConfig();
+        AwsClientChecks.Check(config);
         _client = credentials is null
             ? new CapturingSecretsManagerClient(config)
             : new CapturingSecretsManagerClient(credentials, config);
@@ -87,15 +93,24 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
     {
         // The value reaches the sink through the client's SecretCaptureHandler; the response holds
         // it blanked, so it isn't read here.
+        AwsClientChecks.CheckProcessWide();
         var request = new CapturingGetSecretValueRequest(value) { SecretId = name };
+        GetSecretValueResponse response;
         try
         {
-            (await _client.GetSecretValueAsync(request, cancellationToken).ConfigureAwait(false)).SecretBinary?.Dispose();
+            response = await _client.GetSecretValueAsync(request, cancellationToken).ConfigureAwait(false);
         }
         catch (ResourceNotFoundException)
         {
             // Missing: nothing handed over.
+            return;
         }
+
+        response.SecretBinary?.Dispose();
+        // The value is already in the sink; throwing here discards it, since a fetch's values are
+        // kept only once it returns. Names are exact in Secrets Manager, and this cache asks by name.
+        if (!string.Equals(response.Name, name, StringComparison.Ordinal))
+            throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with another secret.");
     }
 
     /// <summary>The cache's own client, for tests to observe.</summary>

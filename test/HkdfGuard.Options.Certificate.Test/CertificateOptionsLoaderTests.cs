@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.SecureFile.Test.TestHelpers;
+using HkdfGuard.Test.TestHelpers;
 using Microsoft.Extensions.Options;
 
 namespace HkdfGuard.Options.Certificate.Test;
@@ -214,6 +215,29 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => noSource.LoadAsync(Pfx(path)));
     }
 
+    // .NET loads a PKCS#12 file with no MAC whatever password it is given, so a file that was never
+    // protected - or one swapped for such - would pass for one that is.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APfxItsPasswordDoesntProtect_IsRefused_UnlessAllowed(bool withMac)
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var path = Write("tls.pfx", HandMadePfx.Build(original, key, withMac));
+
+        var e = Assert.Throws<CryptographicException>(() => Loader().Load(Pfx(path)));
+        var async = await Assert.ThrowsAsync<CryptographicException>(() => Loader().LoadAsync(Pfx(path)));
+        Assert.Contains("isn't protected by its password", e.Message, StringComparison.Ordinal);
+        Assert.Contains(withMac ? "keyBag" : "no MAC", async.Message, StringComparison.Ordinal);
+
+        if (withMac)
+            return; // its placeholder MAC is wrong, so it opens with no password
+        using var loaded = Loader().Load(Pfx(path, allowUnprotected: true));
+        Assert.Equal(original.Thumbprint, loaded.Thumbprint);
+        AssertSigns(loaded);
+    }
+
     [Fact]
     public async Task AnUnprotectedPfx_IsOpened_WhenAllowed()
     {
@@ -302,6 +326,46 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         Assert.Equal(0, _passwords.Reads);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APemCertificateFile_HoldingAKey_IsRefused(bool requirePrivateKey)
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var combined = original.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem();
+        var options = new CertificateOptions
+        {
+            File = new CertificateFileOptions
+            {
+                Format = CertificateFileFormat.Pem,
+                Path = Write("tls.pem", combined),
+                KeyPath = Write("tls.key", key.ExportPkcs8PrivateKeyPem()),
+                AllowUnprotectedPrivateKey = true,
+            },
+            RequirePrivateKey = requirePrivateKey,
+        };
+
+        var e = Assert.Throws<CryptographicException>(() => Loader().Load(options));
+
+        Assert.Contains("File.Path holds a private key", e.Message);
+    }
+
+    [Theory]
+    [InlineData("PRIVATE KEY", true)]
+    [InlineData("ENCRYPTED PRIVATE KEY", true)]
+    [InlineData("RSA PRIVATE KEY", true)]
+    [InlineData("EC PRIVATE KEY", true)]
+    [InlineData("CERTIFICATE", false)]
+    [InlineData("PUBLIC KEY", false)]
+    public void HoldsPrivateKey_LooksAtEveryBlock(string label, bool expected)
+    {
+        var pem = PemEncoding.WriteString("CERTIFICATE", new byte[] { 1, 2, 3 }) + "\n" + PemEncoding.WriteString(label, new byte[] { 4, 5, 6 });
+
+        Assert.Equal(expected, CertificateOptionsLoader.HoldsPrivateKey(Encoding.ASCII.GetBytes(pem)));
+        Assert.False(CertificateOptionsLoader.HoldsPrivateKey([0x30, 0x03, 0x02, 0x01, 0x00]));
+    }
+
     [Fact]
     public void AFileCertificate_NotValidNow_OrWithoutItsKey_IsRefused()
     {
@@ -332,6 +396,59 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
                 Linux = new LinuxOpenSslProviderOptions { CertificateFile = path, KeyUri = "handle:0x81000001" },
             }));
         }
+    }
+
+    // A TPM key blob path is a Linux absolute path ('/'); elsewhere a temporary file's path isn't
+    // one, so the loader rightly takes it for a provider URI.
+    [LinuxFact]
+    public void ATpm2KeyPath_ThatHoldsAKeyInTheClear_IsRefused_BeforeTheProviderOpensIt()
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var certificate = Write("tls.crt", original.ExportCertificatePem());
+        var plain = Write("tls.key", key.ExportPkcs8PrivateKeyPem());
+        var loader = Loader(OSPlatform.Linux);
+
+        var ex = Assert.Throws<CryptographicException>(() => loader.Load(new CertificateOptions
+        {
+            Linux = new LinuxOpenSslProviderOptions { CertificateFile = certificate, KeyUri = plain },
+        }));
+        Assert.Contains("isn't a TPM key blob", ex.Message);
+    }
+
+    [LinuxFact]
+    public void ATpm2KeyPath_IsReadThroughTrustedFile()
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var certificate = Write("tls.crt", original.ExportCertificatePem());
+        var loader = Loader(OSPlatform.Linux);
+
+        Assert.Throws<FileNotFoundException>(() => loader.Load(new CertificateOptions
+        {
+            Linux = new LinuxOpenSslProviderOptions { CertificateFile = certificate, KeyUri = Path.Combine(_dir.Path, "missing.tss2") },
+        }));
+    }
+
+    [Theory]
+    [InlineData("2.23.133.10.1.3", true)]
+    [InlineData("2.23.133.10.1.4", true)]
+    [InlineData("2.23.133.10.1.5", true)]
+    [InlineData("1.2.840.113549.1.1.1", false)]
+    public void ATpmKeyBlob_IsKnownByItsType_InDerOrPem(string oid, bool expected)
+    {
+        var writer = new System.Formats.Asn1.AsnWriter(System.Formats.Asn1.AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            writer.WriteObjectIdentifier(oid);
+            writer.WriteOctetString([1, 2, 3]);
+        }
+
+        var der = writer.Encode();
+        Assert.Equal(expected, CertificateOptionsLoader.IsTpmKeyBlob(der));
+        Assert.Equal(expected, CertificateOptionsLoader.IsTpmKeyBlob(Encoding.ASCII.GetBytes(PemEncoding.WriteString("TSS2 PRIVATE KEY", der))));
+        Assert.False(CertificateOptionsLoader.IsTpmKeyBlob(Encoding.ASCII.GetBytes(PemEncoding.WriteString("PRIVATE KEY", der))));
+        Assert.False(CertificateOptionsLoader.IsTpmKeyBlob("not a key"u8));
     }
 
     [Fact]
@@ -414,7 +531,7 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         }
     }
 
-    [Fact]
+    [HkdfGuard.SecureFile.Test.TestHelpers.NotRootFact]
     public async Task CertificateAndKeyFiles_AreRefused_WhereOthersThanTheTrustedCouldHaveWrittenThem()
     {
         // The default trusts administrators only; these files belong to the user running the tests.

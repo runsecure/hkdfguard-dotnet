@@ -57,7 +57,7 @@ public class TelemetryOverheadBenchmarks
     private static void SetSensitiveLogging(bool enabled)
     {
         HkdfGuardTelemetry.Root.EnableSensitiveLogging = enabled;
-        HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = enabled;
+        HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging = enabled;
     }
 
     [Benchmark(Baseline = true)]

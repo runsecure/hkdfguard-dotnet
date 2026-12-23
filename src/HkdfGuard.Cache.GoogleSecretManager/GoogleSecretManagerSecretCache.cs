@@ -44,6 +44,9 @@ namespace HkdfGuard.Cache.GoogleSecretManager;
 /// cache's client also zeroes the pooled buffer gRPC received the message into (see
 /// ReceiveBufferScrubber), which gRPC would otherwise return to the shared ArrayPool uncleared. What
 /// can't be zeroed is below gRPC: the HTTP/2 stack's own buffers (TLS decryption, socket reads).
+/// Unlike the other caches' pinned buffers, both of those arrays are gRPC's and protobuf's ordinary
+/// managed arrays: a garbage collection in the moment between deserializing and zeroing can move
+/// one and leave its old copy in freed memory. Nothing above gRPC's deserializer can prevent that.
 /// DecryptAsync and GetMaxDecryptedLengthAsync fetch with AccessSecretVersionAsync, so a miss doesn't
 /// block a thread.
 /// </para>
@@ -187,7 +190,7 @@ public sealed class GoogleSecretManagerSecretCache : RemoteSecretCache, IDisposa
     private static void CheckResponse(AccessSecretVersionResponse response, string name, ByteString payload)
     {
         if (!SecretVersionName.TryParse(response.Name, out var version) || version.SecretId != name)
-            throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with '{response.Name}'.");
+            throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with another secret.");
 
         if (response.Payload is { HasDataCrc32C: true } && response.Payload.DataCrc32C != Crc32C(payload.Span))
             throw new CryptographicException($"The payload of secret '{name}' doesn't match its CRC32C: it was corrupted in transit.");

@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.Diagnostics;
@@ -34,9 +34,10 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
 
     public void Dispose() => _dir.Dispose();
 
-    private static async Task<IDataEncryptionKey> NewKeyAsync(byte[]? key = null)
-        => new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(key ?? RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60));
+    private static Task<IDataEncryptionKey> NewKeyAsync(byte[]? key = null)
+        => Task.FromResult<IDataEncryptionKey>(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(key is null
+            ? InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)
+            : InMemoryCryptoProvider.FromDek(AeadAlgorithm.Aes256Gcm, key)));
 
     private static async Task<KeyRing> NewRingAsync() => TestRing.For(await NewKeyAsync());
 
@@ -61,7 +62,7 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
     [Fact]
     public async Task WhatAPipelineWrites_DecryptsUnderTheKeyItWraps()
     {
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 1);
         using var writer = new InMemoryWriter(protector, new Dictionary<string, string> { ["db-password"] = "pässwörd", ["api-key"] = "key" });
         await writer.PullSecretsAsync();
         writer.WriteJsonSecrets(FilePath);
@@ -207,7 +208,7 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
         WriteRaw(JsonSerializer.Serialize(new Dictionary<string, string>
         {
             ["item"] = Encrypt(ring, "item", "fine"),
-            ["old"] = new DefaultFormatProvider().Format(new KeyTrackingValue { KeyVersion = 7, Value = RandomNumberGenerator.GetBytes(40) }),
+            ["old"] = new DefaultFormatProvider().Format(7, System.Text.Encoding.ASCII.GetBytes(Convert.ToBase64String(RandomNumberGenerator.GetBytes(40)))),
         }));
 
         Assert.Throws<KeyNotFoundException>(() => CreateCache(ring).Decrypt("item", new byte[16]));

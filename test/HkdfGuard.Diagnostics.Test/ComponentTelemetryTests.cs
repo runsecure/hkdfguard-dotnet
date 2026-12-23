@@ -10,8 +10,7 @@ public class ComponentTelemetryTests
         [HkdfGuardTelemetry.Cache],
         [HkdfGuardTelemetry.DataProtection],
         [HkdfGuardTelemetry.EncryptedConfiguration],
-        [HkdfGuardTelemetry.CryptoProviderAesGcm256],
-        [HkdfGuardTelemetry.KeyWrapping],
+        [HkdfGuardTelemetry.CryptoProviderManaged],
     ];
 
     [Theory]
@@ -143,28 +142,25 @@ public class ComponentTelemetryTests
     }
 
     [Fact]
-    public void EnableSensitiveLogging_CryptoProviderAesGcm256AndKeyWrapping_AreIndependentFromRootAndEachOther()
+    public void EnableSensitiveLogging_CryptoProviderManaged_IsIndependentFromRoot()
     {
         var originalRoot = HkdfGuardTelemetry.Root.EnableSensitiveLogging;
-        var originalCryptoProvider = HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging;
-        var originalKeyWrapping = HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging;
+        var originalCryptoProvider = HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging;
         try
         {
-            HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = false;
-            HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging = false;
+            HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging = false;
 
             HkdfGuardTelemetry.Root.EnableSensitiveLogging = true;
-            Assert.False(HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging);
-            Assert.False(HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging);
+            Assert.False(HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging);
 
-            HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = true;
-            Assert.False(HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging);
+            HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging = true;
+            HkdfGuardTelemetry.Root.EnableSensitiveLogging = false;
+            Assert.True(HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging);
         }
         finally
         {
             HkdfGuardTelemetry.Root.EnableSensitiveLogging = originalRoot;
-            HkdfGuardTelemetry.CryptoProviderAesGcm256.EnableSensitiveLogging = originalCryptoProvider;
-            HkdfGuardTelemetry.KeyWrapping.EnableSensitiveLogging = originalKeyWrapping;
+            HkdfGuardTelemetry.CryptoProviderManaged.EnableSensitiveLogging = originalCryptoProvider;
         }
     }
 }

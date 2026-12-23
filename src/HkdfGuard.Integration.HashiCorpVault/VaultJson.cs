@@ -126,7 +126,7 @@ internal static class VaultJson
 
         return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time)
             ? time
-            : throw new JsonException($"'{reader.GetString()}' isn't a date-time.");
+            : throw new JsonException("A date-time string isn't one."); // not quoted: it's the server's
     }
 
     // A token in a response, protected as it is read: unescaped into stack or pinned memory, encrypted

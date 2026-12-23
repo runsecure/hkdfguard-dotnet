@@ -54,13 +54,28 @@ $script:ArtifactSigningRootSha256 = "5367F20C7ADE0E2BCA790915056D086B720C33C1FA2
 $script:ArtifactSigningProfileEku = "1.3.6.1.4.1.311.97.492781510.305179978.413069662.611988563"
 $script:ArtifactSigningCodeSigningEku = "1.3.6.1.5.5.7.3.3"
 
-# Newest x64 signtool.exe from Windows SDK 10.0.22621 or later.
+# Fails unless a file carries a valid Authenticode signature from Microsoft.
+# signtool runs with the Azure sign-in and the plugin loaded into it, so
+# whichever copy is used, chosen or found, must be Microsoft's.
+function Assert-MicrosoftSigned {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$What, [Parameter(Mandatory)][string]$Remedy)
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+        throw "$What at $Path is not validly signed by Microsoft ($($signature.Status): $($signature.SignerCertificate.Subject)). $Remedy"
+    }
+}
+
+# Newest x64 signtool.exe from Windows SDK 10.0.22621 or later, or the one
+# named by -Path or HKDFGUARD_SIGNTOOL. Either way it must be signed by
+# Microsoft.
 function Get-ArtifactSigningSignTool {
     param([string]$Path)
     if (-not $Path) { $Path = $env:HKDFGUARD_SIGNTOOL }
     if ($Path) {
-        if (-not (Test-Path $Path)) { throw "signtool.exe not found at $Path" }
-        return (Resolve-Path $Path).Path
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "signtool.exe not found at $Path" }
+        $resolved = (Resolve-Path -LiteralPath $Path).Path
+        Assert-MicrosoftSigned -Path $resolved -What "signtool" -Remedy "Point HKDFGUARD_SIGNTOOL at the Windows SDK's signtool.exe, or unset it."
+        return $resolved
     }
     $candidates = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
         Where-Object {
@@ -72,7 +87,9 @@ function Get-ArtifactSigningSignTool {
     if (-not $candidates) {
         throw "No x64 signtool.exe from Windows SDK 10.0.22621 or newer was found under Windows Kits\10\bin. Install the Windows SDK signing tools."
     }
-    return $candidates[0].FullName
+    $found = $candidates[0].FullName
+    Assert-MicrosoftSigned -Path $found -What "signtool" -Remedy "Reinstall the Windows SDK signing tools."
+    return $found
 }
 
 # The x64 Artifact Signing plugin (Azure.CodeSigning.Dlib.dll). Must match
@@ -86,10 +103,7 @@ function Get-ArtifactSigningDlib {
     }
     # signtool loads this file into its own process, holding the Azure sign-in,
     # and the default location is writable by the user: it must be Microsoft's.
-    $signature = Get-AuthenticodeSignature -LiteralPath (Resolve-Path $Path).Path
-    if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
-        throw "The Artifact Signing plugin at $Path is not validly signed by Microsoft ($($signature.Status): $($signature.SignerCertificate.Subject)). Reinstall the client tools."
-    }
+    Assert-MicrosoftSigned -Path (Resolve-Path $Path).Path -What "The Artifact Signing plugin" -Remedy "Reinstall the client tools."
     $bytes = [IO.File]::ReadAllBytes((Resolve-Path $Path).Path)
     $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
     $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)

@@ -10,7 +10,7 @@ using ConfigurationResolver.Tokens;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 
 namespace HkdfGuard.Integration.ConfigurationResolver.Test;
@@ -19,8 +19,7 @@ public class ProtectedCacheValueProviderTests
 {
     private static async Task<KeyRing> CreateRingAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var key = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         return TestRing.For(key);
     }
 
@@ -127,6 +126,34 @@ public class ProtectedCacheValueProviderTests
         Assert.Throws<ArgumentException>(() => CreateResolver("${item}", cache).Resolve("${item}"u8, destination));
 
         Assert.All(destination, b => Assert.Equal(0, b));
+    }
+
+    // A cache whose bound says the value exists, but whose value is gone by the time it is decrypted:
+    // a ProtectedConfigurationRoot over a file being reloaded, say.
+    private sealed class VanishingCache(int bound) : IProtectedReadOnlyCache
+    {
+        public int Decrypt(string name, Span<byte> result) => 0;
+        public int Decrypt(string name, Span<char> result) => 0;
+
+        public bool TryGetMaxDecryptedLength(string name, out int maxLength)
+        {
+            maxLength = bound;
+            return true;
+        }
+    }
+
+    // Both branches: the bound fits the room left (8 < 64), or doesn't (8 < 100000).
+    [Theory]
+    [InlineData(8)]
+    [InlineData(100_000)]
+    public void AValueGoneSinceItsBoundWasRead_IsNotFound_NotEmpty(int bound)
+    {
+        var provider = new ProtectedCacheValueProvider(new VanishingCache(bound));
+
+        Assert.Equal(ValueStatus.NotFound, provider.TryGetBytes("item", new byte[64], out var bytes));
+        Assert.Equal(ValueStatus.NotFound, provider.TryGetChar("item", new char[64], out var chars));
+        Assert.Equal(0, bytes);
+        Assert.Equal(0, chars);
     }
 
     [Fact]

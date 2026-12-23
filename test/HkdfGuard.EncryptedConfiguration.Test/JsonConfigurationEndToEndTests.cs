@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.EncryptedConfiguration.Test.TestHelpers;
@@ -16,12 +16,14 @@ namespace HkdfGuard.EncryptedConfiguration.Test;
 /// End to end, from a deployment pipeline encrypting configuration through to the application
 /// decrypting it at runtime, with real files in between:
 /// <list type="number">
-/// <item>Pipeline: random secrets are encrypted with AesGcmPipelineDataProtector, each bound to its
+/// <item>Pipeline: random secrets are encrypted with PipelineDataProtector, each bound to its
 /// own full configuration path (passed as the secret identifier), and written to a nested JSON
-/// configuration file alongside some plain settings. The pipeline's key is then wrapped under the
-/// deployment's KEK (TestKekWrapper standing in for the native platform wrapper) into a key file.</item>
-/// <item>Runtime: KeyRingBuilder unwraps the key file, ConfigurationBuilder.AddJsonFile loads the
-/// JSON, and ProtectedConfigurationRoot decrypts every value by its configuration key.</item>
+/// configuration file alongside some plain settings. The pipeline's key is then handed to the host,
+/// which wraps it into a key file under the service's KEK - here RecordingCryptoProviderFactory
+/// stands in for the host's native library, holding the DEK for the key file's path.</item>
+/// <item>Runtime: KeyRingBuilder hands the key file's path to the factory (the native library opens
+/// it; .NET never reads it), ConfigurationBuilder.AddJsonFile loads the JSON, and
+/// ProtectedConfigurationRoot decrypts every value by its configuration key.</item>
 /// </list>
 /// Secrets are random per seed; the seeded theories are reproducible, and the unseeded fact logs
 /// its seed so any failure can be replayed.
@@ -85,7 +87,7 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public async Task TheConfigurationFile_HoldsOnlyCiphertextForSecrets()
     {
-        var deployment = await RunPipeline(seed: 7, new TestKekWrapper());
+        var deployment = await RunPipeline(seed: 7, new RecordingCryptoProviderFactory());
         var json = await File.ReadAllTextAsync(deployment.ConfigurationPath);
         var configuration = LoadJson(deployment.ConfigurationPath);
 
@@ -100,9 +102,9 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public async Task PlainSettings_PassThroughTheProtectedRootUnchanged()
     {
-        var kek = new TestKekWrapper();
-        var deployment = await RunPipeline(seed: 7, kek);
-        var root = await StartApplicationAsync(deployment, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var deployment = await RunPipeline(seed: 7, host);
+        var root = await StartApplicationAsync(deployment, host);
 
         foreach (var (path, value) in PlainSettings)
             Assert.Equal(value, root[path]);
@@ -112,9 +114,9 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public async Task Lookups_AreCaseInsensitive_LikeConfigurationItself()
     {
-        var kek = new TestKekWrapper();
-        var deployment = await RunPipeline(seed: 7, kek);
-        var root = await StartApplicationAsync(deployment, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var deployment = await RunPipeline(seed: 7, host);
+        var root = await StartApplicationAsync(deployment, host);
 
         foreach (var (path, secret) in deployment.Secrets)
         {
@@ -126,8 +128,8 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public async Task ASecretMovedToAnotherKeyInTheFile_FailsAuthentication()
     {
-        var kek = new TestKekWrapper();
-        var deployment = await RunPipeline(seed: 7, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var deployment = await RunPipeline(seed: 7, host);
         var (first, second) = (deployment.Secrets.Keys.First(), deployment.Secrets.Keys.Last());
 
         // An attacker with write access to the file but no key swaps two encrypted values.
@@ -137,7 +139,7 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
             SetValue(json, first, GetValue(json, second));
             SetValue(json, second, firstValue);
         });
-        var root = await StartApplicationAsync(deployment, kek);
+        var root = await StartApplicationAsync(deployment, host);
 
         Assert.Throws<AuthenticationTagMismatchException>(() => root.Decrypt(first, new char[8192]));
         Assert.Throws<AuthenticationTagMismatchException>(() => root.Decrypt(second, new char[8192]));
@@ -146,8 +148,8 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public async Task ATamperedCiphertextInTheFile_FailsAuthentication()
     {
-        var kek = new TestKekWrapper();
-        var deployment = await RunPipeline(seed: 7, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var deployment = await RunPipeline(seed: 7, host);
         var target = deployment.Secrets.Keys.First();
 
         RewriteJson(deployment.ConfigurationPath, json =>
@@ -156,28 +158,31 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
             var flipped = value[^4] == 'A' ? 'B' : 'A';
             SetValue(json, target, string.Concat(value.AsSpan(0, value.Length - 4), flipped.ToString(), value.AsSpan(value.Length - 3)));
         });
-        var root = await StartApplicationAsync(deployment, kek);
+        var root = await StartApplicationAsync(deployment, host);
 
         Assert.ThrowsAny<CryptographicException>(() => root.Decrypt(target, new char[8192]));
     }
 
     [Fact]
-    public async Task TheKeyFile_UnwrapsOnlyUnderTheDeploymentsKek()
+    public async Task OnAHostThatDoesNotHoldTheDeploymentsKey_NothingDecrypts()
     {
-        var deployment = await RunPipeline(seed: 7, new TestKekWrapper());
+        var deployment = await RunPipeline(seed: 7, new RecordingCryptoProviderFactory());
 
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => StartApplicationAsync(deployment, new TestKekWrapper()));
+        // Another host's library opens the same path to some other DEK.
+        var root = await StartApplicationAsync(deployment, new RecordingCryptoProviderFactory());
+
+        Assert.Throws<AuthenticationTagMismatchException>(() => root.Decrypt(deployment.Secrets.Keys.First(), new char[8192]));
     }
 
     [Fact]
     public async Task ANewDeploymentsKey_CannotReadThePreviousDeploymentsConfiguration()
     {
-        var kek = new TestKekWrapper();
-        var previous = await RunPipeline(seed: 7, kek);
-        var current = await RunPipeline(seed: 7, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var previous = await RunPipeline(seed: 7, host);
+        var current = await RunPipeline(seed: 7, host);
 
         // Same secrets and the same version number, but each pipeline run generated its own key.
-        var root = await StartApplicationAsync(previous with { KeyFilePath = current.KeyFilePath }, kek);
+        var root = await StartApplicationAsync(previous with { KeyFilePath = current.KeyFilePath }, host);
 
         Assert.Throws<AuthenticationTagMismatchException>(() => root.Decrypt(previous.Secrets.Keys.First(), new char[8192]));
     }
@@ -185,9 +190,9 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public async Task AMissingSecret_DecryptsToNothing_RatherThanThrowing()
     {
-        var kek = new TestKekWrapper();
-        var deployment = await RunPipeline(seed: 7, kek);
-        var root = await StartApplicationAsync(deployment, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var deployment = await RunPipeline(seed: 7, host);
+        var root = await StartApplicationAsync(deployment, host);
 
         Assert.Equal(0, root.Decrypt("Does:Not:Exist", new char[16]));
         Assert.False(root.TryGetMaxDecryptedLength("Does:Not:Exist", out _));
@@ -196,7 +201,7 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
     [Fact]
     public void APipelineSecretTooLargeForTheFormat_IsRefusedAtEncryptTime()
     {
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
 
         // ~4 KB of plaintext can't fit in a 4096-character formatted value.
         Assert.Throws<ArgumentException>(() => protector.Encrypt(new string('x', 4000), "Certificates:TooLarge"));
@@ -208,16 +213,17 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
 
     /// <summary>
     /// The deployment pipeline: encrypt every secret under one fresh key, each bound to its own
-    /// configuration path; write the JSON file; wrap the key under the KEK into a key file.
+    /// configuration path; write the JSON file; hand the key to the host, which keeps it as the
+    /// key file at its path.
     /// </summary>
-    private async Task<Deployment> RunPipeline(int seed, IKeyWrapper kek)
+    private async Task<Deployment> RunPipeline(int seed, RecordingCryptoProviderFactory host)
     {
         var secrets = GenerateSecrets(new Random(seed));
         var run = Guid.NewGuid().ToString("N");
         var configurationPath = Path.Combine(_directory, $"appsettings.{run}.json");
         var keyFilePath = Path.Combine(_directory, $"dek.{run}.bin");
 
-        using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
+        using var protector = new PipelineDataProtector(new DefaultFormatProvider(), KeyVersion);
 
         var json = new JsonObject();
         foreach (var (path, value) in PlainSettings)
@@ -226,31 +232,21 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
             SetValue(json, path, protector.Encrypt(secret, path));
         await File.WriteAllTextAsync(configurationPath, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
-        // Hand the key to the wrap step, as the pipeline does with the native platform's wrapper.
+        // Hand the key to the host, as the pipeline does with `hkdfguard protect`.
         var dek = new byte[32];
-        var wrapped = new byte[256];
-        try
-        {
-            Assert.True(Convert.TryFromBase64Chars(protector.GetKeyAsBase64(), dek, out var dekLength));
-            Assert.Equal(32, dekLength);
-            var wrappedLength = await kek.WrapAsync(dek, wrapped);
-            await File.WriteAllBytesAsync(keyFilePath, wrapped[..wrappedLength]);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(dek);
-        }
+        Assert.True(Convert.TryFromBase64Chars(protector.GetKeyAsBase64(), dek, out var dekLength));
+        Assert.Equal(32, dekLength);
+        host.KeyFileDeks[Path.GetFullPath(keyFilePath)] = dek;
 
         return new Deployment(configurationPath, keyFilePath, secrets);
     }
 
     /// <summary>The application at startup: build the KeyRing from the key file and load the JSON.</summary>
-    private async Task<ProtectedConfigurationRoot> StartApplicationAsync(Deployment deployment, IKeyWrapper kek)
+    private async Task<ProtectedConfigurationRoot> StartApplicationAsync(Deployment deployment, RecordingCryptoProviderFactory host)
     {
         var ring = await new KeyRingBuilder()
-            .WithKeyWrapper(kek)
-            .WithCryptoProviderFactory(new AesGcmCryptoProviderFactory())
-            .WithKeyRefreshInterval(60)
+            .WithServiceName("com.example.orders")
+            .WithCryptoProviderFactory(host)
             .WithKeyFile(KeyVersion, deployment.KeyFilePath)
             .BuildAsync();
         _rings.Add(ring);
@@ -260,9 +256,9 @@ public sealed class JsonConfigurationEndToEndTests : IDisposable
 
     private async Task AssertEverySecretRoundTrips(int seed)
     {
-        var kek = new TestKekWrapper();
-        var deployment = await RunPipeline(seed, kek);
-        var root = await StartApplicationAsync(deployment, kek);
+        var host = new RecordingCryptoProviderFactory();
+        var deployment = await RunPipeline(seed, host);
+        var root = await StartApplicationAsync(deployment, host);
 
         Assert.NotEmpty(deployment.Secrets);
         foreach (var (path, secret) in deployment.Secrets)

@@ -1,7 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 
 namespace HkdfGuard.Cache.Test;
 
@@ -9,8 +10,7 @@ namespace HkdfGuard.Cache.Test;
 public class SecretJsonBodyTests
 {
     private static async Task<FakeRemoteSecretCache> CreateCacheAsync()
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))), SecretNameMatching.Exact);
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))), SecretNameMatching.Exact);
 
     // Runs Capture inside a fetch, as a provider's pipeline does; returns the redacted body and the value cached.
     private static async Task<(string Redacted, byte[] Cached)> CaptureAsync(string body, string text = "value", string? base64 = null)
@@ -208,6 +208,44 @@ public class SecretJsonBodyTests
         cache.OnFetch = (_, sink) => SecretJsonBody.Capture(new MemoryStream(Encoding.UTF8.GetBytes(body)), sink, ["data"], "value");
 
         Assert.Equal(0, cache.Decrypt("item", new byte[16]));
+    }
+
+    [Theory]
+    [InlineData("""{"secretString":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"SECRETSTRING":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"secretBinary":"AAH+/w=="}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"Value":"s3cret"}""", "value", null)]
+    [InlineData("""{"SecretString":null,"secretString":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"\u0073\u0065\u0063\u0072\u0065\u0074\u0053\u0074\u0072\u0069\u006e\u0067":"s3cret"}""", "SecretString", "SecretBinary")]
+    [InlineData("""{"\u0056\u0061\u006c\u0075\u0065":"s3cret"}""", "value", null)]
+    public async Task ASecretPropertyInAnotherCase_IsRefused_RatherThanLeftForTheSdk(string body, string text, string? base64)
+    {
+        // Matched exactly, it was passed over - nothing captured, nothing blanked - and an SDK that
+        // ignores case would read the secret from it into a string.
+        var cache = await CreateCacheAsync();
+        cache.OnFetch = (_, sink) => SecretJsonBody.Capture(new MemoryStream(Encoding.UTF8.GetBytes(body)), sink, text, base64);
+
+        var ex = Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
+        Assert.Contains("only in case", ex.Message);
+    }
+
+    [Fact]
+    public async Task APathStepInAnotherCase_IsRefused()
+    {
+        var cache = await CreateCacheAsync();
+        cache.OnFetch = (_, sink) => SecretJsonBody.Capture(
+            new MemoryStream("""{"Data":{"value":"s3cret"}}"""u8.ToArray()), sink, ["data"], "value");
+
+        Assert.Throws<InvalidDataException>(() => cache.Decrypt("item", new byte[16]));
+    }
+
+    [Fact]
+    public async Task OtherPropertiesInAnyCase_AreLeftAlone()
+    {
+        var (redacted, cached) = await CaptureAsync("""{"Name":"n","ARN":"a","VersionId":"v","SecretString":"s3cret"}""", "SecretString", "SecretBinary");
+
+        Assert.Equal("s3cret"u8.ToArray(), cached);
+        Assert.Equal("""{"Name":"n","ARN":"a","VersionId":"v","SecretString":""}""", redacted);
     }
 
     [Fact]

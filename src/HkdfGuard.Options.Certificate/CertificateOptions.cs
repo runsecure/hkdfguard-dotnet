@@ -9,7 +9,8 @@ namespace HkdfGuard.Options.Certificate;
 /// It carries no behavior and never a password: a file's password is named here, and read at load
 /// time from a protected secret source, so it is never plaintext on disk or in configuration.
 /// Validate it with <see cref="CertificateOptionsValidator"/>; for several certificates, bind one
-/// instance per name (named options).
+/// instance per name (named options). Bind it with BinderOptions.ErrorOnUnknownConfiguration set:
+/// the binder otherwise drops a key it doesn't know, so a misspelled "Thumbprint" would remove the pin.
 /// <code>
 /// "Certificate": { "Windows": { "StoreLocation": "LocalMachine", "StoreName": "My", "Subject": "CN=api.example.com" } }
 /// "Certificate": { "Thumbprint": "3A1F...C9", "Windows": { "StoreLocation": "LocalMachine", "StoreName": "My" } }
@@ -94,12 +95,19 @@ public sealed class CertificateStoreOptions
 /// </summary>
 public sealed class LinuxOpenSslProviderOptions
 {
-    /// <summary>The OpenSSL provider that holds the key: "tpm2" (the default) or "pkcs11".</summary>
+    /// <summary>
+    /// The OpenSSL provider that holds the key: "tpm2" (the default), "pkcs11", or another that
+    /// holds keys. OpenSSL's own providers ("default", "base", "legacy", "fips", "null") are
+    /// refused: they hold no key, and would read one in the clear from any file.
+    /// </summary>
     public string Provider { get; set; } = "tpm2";
 
     /// <summary>
-    /// The key, as the provider names it: "handle:0x81000001" for a persistent TPM key, a path to a
-    /// TPM key blob, or a "pkcs11:" URI.
+    /// The key, as the provider names it: "handle:0x81000001" for a persistent TPM key, a
+    /// "pkcs11:" URI, or - for tpm2 only - the absolute path of a TPM key blob, which is read through
+    /// TrustedFile first and must be a TSS2 PRIVATE KEY. A file: URI is refused, and so is a pkcs11
+    /// URI holding the token's PIN (pin-value, anywhere in it): use pin-source, or the provider's
+    /// own configuration. Messages never quote it.
     /// </summary>
     public string? KeyUri { get; set; }
 
@@ -121,7 +129,9 @@ public enum CertificateFileFormat
 /// A certificate and its key read from files, absolute paths. The key must be protected by a
 /// password - a password-protected PKCS#12 file, or an encrypted PKCS#8 PEM key - and the password
 /// comes from the secret <see cref="PasswordSecretName"/> names, never from configuration. An
-/// unprotected key file is refused unless <see cref="AllowUnprotectedPrivateKey"/> is set.
+/// unprotected key file is refused unless <see cref="AllowUnprotectedPrivateKey"/> is set. A PKCS#12
+/// file is unprotected, whatever password is configured, when it has no MAC or holds its key in a
+/// plain keyBag: .NET opens such a file with any password.
 /// <para>
 /// Each file is read as every other secret file is (TrustedFile): refused unless only the operating
 /// system's administrators, and the principals the loader is given to trust, could have written or
@@ -148,7 +158,8 @@ public sealed class CertificateFileOptions
     public string? PasswordSecretName { get; set; }
 
     /// <summary>
-    /// Accepts a key file with no password - a PKCS#12 file without one, or a plain PEM key - whose
+    /// Accepts a key file with no password - a PKCS#12 file without one (no MAC, or its key in a plain
+    /// keyBag), or a plain PEM key - whose
     /// private key is then plaintext on disk, protected only by file permissions. Default false;
     /// set it only for development.
     /// </summary>

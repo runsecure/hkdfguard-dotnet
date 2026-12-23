@@ -1,13 +1,27 @@
-using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.Test.TestHelpers;
 
 namespace HkdfGuard.DataEncryptionKey.Test;
 
+/// <summary>
+/// KeyRingBuilder hands every key file to the factory by service name and full path, and never
+/// touches the file itself (spec D13): every key-file path here names a file that does not exist.
+/// </summary>
 public class KeyRingBuilderTests
 {
-    private static readonly ICryptoProviderFactory CryptoProviderFactory = new AesGcmCryptoProviderFactory();
+    private const string Service = "my.service";
+
+    // A path that is never created: the builder must not need the file to exist.
+    private static string AbsentKeyFile(string name = "v1.key")
+        => Path.Combine(Path.GetTempPath(), $"hkdfguard-absent-{Guid.NewGuid():N}", name);
+
+    private static KeyRingBuilder ConfiguredBuilder(ICryptoProviderFactory factory) => new KeyRingBuilder()
+        .WithServiceName(Service)
+        .WithCryptoProviderFactory(factory);
+
+    private static void AssertDisposed(ICryptoProvider provider)
+        => Assert.Throws<ObjectDisposedException>(() => provider.Encrypt(new byte[] { 1 }, default, new byte[64]));
 
     [Fact]
     public void WithServiceName_SetsServiceName()
@@ -17,44 +31,10 @@ public class KeyRingBuilderTests
         Assert.Equal("my.service", builder.ServiceName);
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(300)]
-    public void WithKeyRefreshInterval_WithinRange_SetsKeyRefreshInterval(int keyRefreshInterval)
-    {
-        var builder = new KeyRingBuilder().WithKeyRefreshInterval(keyRefreshInterval);
-
-        Assert.Equal(keyRefreshInterval, builder.KeyRefreshInterval);
-    }
-
-    [Theory]
-    [InlineData(-1)]
-    [InlineData(0)]
-    [InlineData(301)]
-    public void WithKeyRefreshInterval_OutOfRange_Throws(int keyRefreshInterval)
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new KeyRingBuilder().WithKeyRefreshInterval(keyRefreshInterval));
-    }
-
-    [Fact]
-    public async Task Build_WithoutKeyWrapper_Throws()
-    {
-        var builder = new KeyRingBuilder()
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithKeyRefreshInterval(60)
-            .WithEphemeralKey(1);
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
-        Assert.Equal("A key wrapper is required - call WithKeyWrapper first.", exception.Message);
-    }
-
     [Fact]
     public async Task Build_WithoutCryptoProviderFactory_Throws()
     {
-        var builder = new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithKeyRefreshInterval(60)
-            .WithEphemeralKey(1);
+        var builder = new KeyRingBuilder().WithEphemeralKey(1);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
         Assert.Equal("A crypto provider factory is required - call WithCryptoProviderFactory first.", exception.Message);
@@ -63,82 +43,30 @@ public class KeyRingBuilderTests
     [Fact]
     public async Task Build_WithoutKeyFilesOrEphemeralKeys_Throws()
     {
-        var builder = new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithKeyRefreshInterval(60);
+        var builder = new KeyRingBuilder().WithCryptoProviderFactory(new ManagedCryptoProviderFactory());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
     }
 
     [Fact]
-    public async Task Build_WithoutKeyRefreshInterval_Throws()
+    public async Task Build_WithAKeyFileButNoServiceName_ThrowsBeforeOpeningAnything()
     {
+        var factory = new RecordingCryptoProviderFactory();
         var builder = new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithEphemeralKey(1);
+            .WithCryptoProviderFactory(factory)
+            .WithKeyFile(1, AbsentKeyFile());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync());
+
+        Assert.Equal("A service name is required with key files - call WithServiceName first.", exception.Message);
+        Assert.Empty(factory.OpenKeyFileCalls);
     }
 
     [Fact]
-    public async Task Build_WithKeyFile_RegistersVersionFromFile()
+    public async Task Build_WithEphemeralKeysAlone_NeedsNoServiceName()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-
-            var ring = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(CryptoProviderFactory)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(1, path)
-                .BuildAsync();
-
-            Assert.Equal(1, ring.CurrentVersion);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public async Task Build_WithMultipleKeyFiles_HighestVersionBecomesCurrent()
-    {
-        var path1 = Path.GetTempFileName();
-        var path2 = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path1, "wrapped-v1"u8.ToArray());
-            File.WriteAllBytes(path2, "wrapped-v2"u8.ToArray());
-
-            var ring = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(CryptoProviderFactory)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(1, path1)
-                .WithKeyFile(2, path2)
-                .BuildAsync();
-
-            Assert.Equal(2, ring.CurrentVersion);
-        }
-        finally
-        {
-            File.Delete(path1);
-            File.Delete(path2);
-        }
-    }
-
-    [Fact]
-    public async Task Build_WithEphemeralKey_RegistersVersion()
-    {
-        var ring = await new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithKeyRefreshInterval(60)
+        await using var ring = await new KeyRingBuilder()
+            .WithCryptoProviderFactory(new ManagedCryptoProviderFactory())
             .WithEphemeralKey(1)
             .BuildAsync();
 
@@ -146,49 +74,131 @@ public class KeyRingBuilderTests
     }
 
     [Fact]
-    public async Task Build_WithEphemeralKey_ProducesAWorkingKey()
+    public async Task Build_HandsEachKeyFileToTheFactory_ByServiceNameAndFullPath_WithoutReadingIt()
     {
-        var ring = await new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithKeyRefreshInterval(60)
-            .WithEphemeralKey(1)
+        var factory = new RecordingCryptoProviderFactory();
+        var first = AbsentKeyFile("v1.key");
+        var second = AbsentKeyFile("v2.key");
+
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithKeyFile(2, second)
+            .WithKeyFile(1, first)
             .BuildAsync();
 
-        var key = ring.Get(1);
-        var plaintext = "top secret"u8.ToArray();
-        var expected = (byte[])plaintext.Clone();
+        Assert.Equal(
+            [(Service, first, AeadAlgorithm.Aes256Gcm), (Service, second, AeadAlgorithm.Aes256Gcm)],
+            factory.OpenKeyFileCalls);
+        Assert.Equal(2, ring.CurrentVersion);
+        Assert.False(File.Exists(first));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(first)));
+    }
 
-        var encrypted = key.Encrypt(plaintext);
-        var decrypted = new byte[expected.Length];
-        var written = key.Decrypt(encrypted, decrypted);
+    [Fact]
+    public async Task Build_HandsTheFactoryAKeyFileInAFolderNoOneCanRead_WithoutTouchingIt()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+            return; // a mode-000 folder still lets root in; Windows has no such mode
 
-        Assert.Equal(expected.Length, written);
-        Assert.Equal(expected, decrypted);
+        var directory = Directory.CreateTempSubdirectory("hkdfguard-unreadable-").FullName;
+        try
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.None);
+            var path = Path.Combine(directory, "v1.key");
+            var factory = new RecordingCryptoProviderFactory();
+
+            await using var ring = await ConfiguredBuilder(factory).WithKeyFile(1, path).BuildAsync();
+
+            Assert.Equal([(Service, path, AeadAlgorithm.Aes256Gcm)], factory.OpenKeyFileCalls);
+        }
+        finally
+        {
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Build_PassesARelativeKeyFilePathAsItsFullPath()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        var relative = Path.Combine("keys", "..", "keys", $"absent-{Guid.NewGuid():N}.key");
+
+        await using var _ = await ConfiguredBuilder(factory).WithKeyFile(1, relative).BuildAsync();
+
+        var call = Assert.Single(factory.OpenKeyFileCalls);
+        Assert.True(Path.IsPathFullyQualified(call.KeyFilePath));
+        Assert.Equal(Path.GetFullPath(relative), call.KeyFilePath);
+        Assert.DoesNotContain("..", call.KeyFilePath);
+    }
+
+    [Fact]
+    public async Task Build_WithTheSameKeyFileAtTwoVersions_ThrowsBeforeOpeningAnything()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        var path = AbsentKeyFile();
+        var sameFileOtherSpelling = Path.Combine(Path.GetDirectoryName(path)!, ".", Path.GetFileName(path));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => ConfiguredBuilder(factory)
+            .WithKeyFile(1, path)
+            .WithKeyFile(2, sameFileOtherSpelling)
+            .BuildAsync());
+
+        Assert.Equal($"Key file '{path}' is registered at versions 1 and 2; each key file holds one DEK and belongs at one version.", exception.Message);
+        Assert.Empty(factory.OpenKeyFileCalls);
+    }
+
+    [Fact]
+    public async Task Build_WithMultipleKeyFiles_HighestVersionBecomesCurrent()
+    {
+        await using var ring = await ConfiguredBuilder(new RecordingCryptoProviderFactory())
+            .WithKeyFile(1, AbsentKeyFile("v1.key"))
+            .WithKeyFile(2, AbsentKeyFile("v2.key"))
+            .BuildAsync();
+
+        Assert.Equal(2, ring.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task Build_AKeyFileOpensUnderItsDek_SoItReadsWhatThePipelineWrote()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        var path = AbsentKeyFile();
+        using var pipeline = new PipelineDataProtector(new FormatProvider.DefaultFormatProvider(), keyVersion: 1);
+        var formatted = pipeline.Encrypt("from-the-pipeline", "Database:Password");
+        factory.KeyFileDeks[path] = Convert.FromBase64String(new string(pipeline.GetKeyAsBase64()));
+
+        await using var ring = await ConfiguredBuilder(factory).WithKeyFile(1, path).BuildAsync();
+
+        var protector = ring.CreateProtector(ProtectedConfigurationPurpose.For("Database:Password"));
+        var result = new char[protector.GetMaxDecryptedLength(formatted)];
+        Assert.Equal("from-the-pipeline", new string(result, 0, protector.Decrypt(formatted, result)));
+    }
+
+    [Fact]
+    public async Task Build_WithEphemeralKey_RegistersAWorkingKeyFromCreateEphemeral()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+
+        await using var ring = await ConfiguredBuilder(factory).WithEphemeralKey(42).BuildAsync();
+
+        Assert.Equal(42, ring.CurrentVersion);
+        Assert.Equal([AeadAlgorithm.Aes256Gcm], factory.CreateEphemeralCalls);
+        Assert.Empty(factory.CreateNativeEphemeralCalls);
+        var key = ring.Get(42);
+        var value = key.Encrypt("top secret"u8.ToArray());
+        var result = new byte[AeadValue.GetMaxPlaintextLength(value.Length)];
+        Assert.Equal("top secret"u8.ToArray(), result[..key.Decrypt(value, result)]);
     }
 
     [Fact]
     public async Task Build_WithKeyFileAndHigherVersionEphemeralKey_EphemeralBecomesCurrent()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
+        await using var ring = await ConfiguredBuilder(new RecordingCryptoProviderFactory())
+            .WithKeyFile(1, AbsentKeyFile())
+            .WithEphemeralKey(2)
+            .BuildAsync();
 
-            var ring = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(CryptoProviderFactory)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(1, path)
-                .WithEphemeralKey(2)
-                .BuildAsync();
-
-            Assert.Equal(2, ring.CurrentVersion);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Equal(2, ring.CurrentVersion);
     }
 
     [Fact]
@@ -196,10 +206,7 @@ public class KeyRingBuilderTests
     {
         var recordingFormatProvider = new RecordingFormatProvider();
 
-        var ring = await new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithKeyRefreshInterval(60)
+        await using var ring = await ConfiguredBuilder(new ManagedCryptoProviderFactory())
             .WithEphemeralKey(1)
             .WithFormatProvider(recordingFormatProvider)
             .BuildAsync();
@@ -210,428 +217,228 @@ public class KeyRingBuilderTests
     }
 
     [Fact]
-    public async Task Build_WithKeyFile_PassesKeyRefreshIntervalToTheCryptoProviderFactory()
-    {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var recordingFactory = new RecordingCryptoProviderFactory();
-
-            _ = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(recordingFactory)
-                .WithKeyRefreshInterval(123)
-                .WithKeyFile(1, path)
-                .BuildAsync();
-
-            Assert.Equal([123], recordingFactory.CreateExpirySecondsCalls);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public async Task Build_WithEphemeralKey_PassesKeyRefreshIntervalRatherThanVersionToTheCryptoProviderFactory()
-    {
-        // Regression test: CreateEphemeral used to be called with the KeyRing version instead of
-        // KeyRefreshInterval - a version of 1 would silently become a 1-second session lifetime.
-        var recordingFactory = new RecordingCryptoProviderFactory();
-
-        _ = await new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(recordingFactory)
-            .WithKeyRefreshInterval(123)
-            .WithEphemeralKey(42)
-            .BuildAsync();
-
-        Assert.Equal([123], recordingFactory.CreateEphemeralExpirySecondsCalls);
-    }
-
-    [Fact]
     public async Task Build_WhenAVersionIsRegisteredTwice_DisposesEveryProviderItCreated()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var factory = new RecordingCryptoProviderFactory();
-            var builder = new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(factory)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(1, path)
-                .WithEphemeralKey(1);
-
-            await Assert.ThrowsAsync<ArgumentException>(() => builder.BuildAsync());
-
-            Assert.Equal(2, factory.CreatedProviders.Count);
-            Assert.All(factory.CreatedProviders, AssertDisposed);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public async Task Build_WhenAKeyFileCannotBeRead_DisposesTheProvidersAlreadyCreated()
-    {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var factory = new RecordingCryptoProviderFactory();
-            var builder = new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(factory)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(1, path)
-                .WithKeyFile(2, Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.bin"));
-
-            await Assert.ThrowsAsync<FileNotFoundException>(() => builder.BuildAsync());
-
-            var created = Assert.Single(factory.CreatedProviders);
-            AssertDisposed(created);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    /// <summary>A key wrapper that reads its own key files - as the native one does - recording each path.</summary>
-    private sealed class ReadingKeyWrapper(byte[] key, byte[] fileContents) : IKeyWrapper
-    {
-        private readonly FakeKeyWrapper _inner = new(key);
-
-        public List<string> PathsRead { get; } = [];
-
-        public ValueTask<int> WrapAsync(ReadOnlyMemory<byte> plaintext, Memory<byte> result, CancellationToken cancellationToken = default)
-            => _inner.WrapAsync(plaintext, result, cancellationToken);
-
-        public ValueTask<int> UnwrapAsync(ReadOnlyMemory<byte> wrapped, Memory<byte> result, CancellationToken cancellationToken = default)
-            => _inner.UnwrapAsync(wrapped, result, cancellationToken);
-
-        public ValueTask<int> GenerateAndWrapAsync(Memory<byte> result, CancellationToken cancellationToken = default)
-            => _inner.GenerateAndWrapAsync(result, cancellationToken);
-
-        public ValueTask<byte[]> ReadKeyFileAsync(string path, CancellationToken cancellationToken = default)
-        {
-            PathsRead.Add(path);
-            return ValueTask.FromResult(fileContents);
-        }
-    }
-
-    [Fact]
-    public async Task Build_ReadsEveryKeyFileThroughItsKeyWrapper_NotItself()
-    {
-        // Both files exist - Build takes each one's last write time as its age - but hold nothing
-        // usable: only the key wrapper is asked to read them.
-        var wrapper = new ReadingKeyWrapper(RandomNumberGenerator.GetBytes(32), "wrapped"u8.ToArray());
-        var first = Path.GetTempFileName();
-        var second = Path.GetTempFileName();
-        try
-        {
-            await using var ring = await new KeyRingBuilder()
-                .WithKeyWrapper(wrapper)
-                .WithCryptoProviderFactory(CryptoProviderFactory)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(2, second)
-                .WithKeyFile(1, first)
-                .BuildAsync();
-
-            Assert.Equal([first, second], wrapper.PathsRead);
-            Assert.Equal(2, ring.CurrentVersion);
-        }
-        finally
-        {
-            File.Delete(first);
-            File.Delete(second);
-        }
-    }
-
-    [Fact]
-    public async Task Build_WhenAKeyFileTheWrapperReadIsMissing_FailsRatherThanDatingIt()
-    {
-        // A key wrapper that reads from elsewhere: there is no file to take the age from.
-        var wrapper = new ReadingKeyWrapper(RandomNumberGenerator.GetBytes(32), "wrapped"u8.ToArray());
         var factory = new RecordingCryptoProviderFactory();
-        var absent = Path.Combine(Path.GetTempPath(), $"absent-{Guid.NewGuid():N}.bin");
+        var builder = ConfiguredBuilder(factory)
+            .WithKeyFile(1, AbsentKeyFile())
+            .WithEphemeralKey(1);
 
-        var thrown = await Assert.ThrowsAsync<FileNotFoundException>(() => new KeyRingBuilder()
-            .WithKeyWrapper(wrapper)
-            .WithCryptoProviderFactory(factory)
-            .WithKeyRefreshInterval(60)
-            .WithKeyFile(1, absent)
+        await Assert.ThrowsAsync<ArgumentException>(() => builder.BuildAsync());
+
+        Assert.Equal(2, factory.CreatedProviders.Count);
+        Assert.All(factory.CreatedProviders, AssertDisposed);
+    }
+
+    [Fact]
+    public async Task Build_WhenTheFactoryRefusesAKeyFile_FailsWithItsReason_AndDisposesTheProvidersAlreadyCreated()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        var refused = AbsentKeyFile("v2.key");
+        var refusal = new UnauthorizedAccessException("another account could have replaced it");
+        factory.OpenKeyFileErrors[refused] = refusal;
+
+        var thrown = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ConfiguredBuilder(factory)
+            .WithKeyFile(1, AbsentKeyFile("v1.key"))
+            .WithKeyFile(2, refused)
             .BuildAsync());
 
-        Assert.Contains(absent, thrown.Message);
-        Assert.Empty(factory.CreatedProviders);
+        Assert.Same(refusal, thrown);
+        AssertDisposed(Assert.Single(factory.CreatedProviders));
     }
 
     [Fact]
-    public async Task Build_WithAKeyFileAboveEveryEphemeralVersionAndRotationOn_ThrowsBeforeReadingAnyKeyFile()
+    public async Task Build_WithAKeyFileAboveEveryEphemeralVersionAndRotationOn_ThrowsBeforeOpeningAnyKeyFile()
     {
-        var wrapper = new ReadingKeyWrapper(RandomNumberGenerator.GetBytes(32), "wrapped"u8.ToArray());
         var factory = new RecordingCryptoProviderFactory();
 
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => new KeyRingBuilder()
-            .WithKeyWrapper(wrapper)
-            .WithCryptoProviderFactory(factory)
-            .WithKeyRefreshInterval(60)
-            .WithKeyFile(10, "dek.bin")
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => ConfiguredBuilder(factory)
+            .WithKeyFile(10, AbsentKeyFile())
             .WithEphemeralKey(1)
             .BuildAsync());
 
         Assert.StartsWith("Key file version 10 is above every ephemeral version", exception.Message);
-        Assert.Empty(wrapper.PathsRead);
+        Assert.Empty(factory.OpenKeyFileCalls);
         Assert.Empty(factory.CreatedProviders);
     }
 
     [Fact]
     public async Task Build_WithAKeyFileAboveEveryEphemeralVersionAndRotationOff_KeepsTheKeyFileCurrent()
     {
-        var wrapper = new ReadingKeyWrapper(RandomNumberGenerator.GetBytes(32), "wrapped"u8.ToArray());
-        var path = Path.GetTempFileName();
-        try
-        {
-            await using var ring = await new KeyRingBuilder()
-                .WithKeyWrapper(wrapper)
-                .WithCryptoProviderFactory(new RecordingCryptoProviderFactory())
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(10, path)
-                .WithEphemeralKey(1)
-                .WithoutEphemeralKeyRotation()
-                .BuildAsync();
+        await using var ring = await ConfiguredBuilder(new RecordingCryptoProviderFactory())
+            .WithKeyFile(10, AbsentKeyFile())
+            .WithEphemeralKey(1)
+            .WithoutEphemeralKeyRotation()
+            .BuildAsync();
 
-            Assert.Equal(10, ring.CurrentVersion);
-            Assert.Null(ring.EphemeralKeyRotationInterval);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public async Task Build_WhenTheKeyWrapperRefusesAKeyFile_FailsWithItsReason()
-    {
-        var wrapper = new ReadingKeyWrapper(RandomNumberGenerator.GetBytes(32), []);
-        var refusal = new UnauthorizedAccessException("another account could have replaced it");
-        var refusing = new RefusingKeyWrapper(wrapper, refusal);
-
-        var thrown = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new KeyRingBuilder()
-            .WithKeyWrapper(refusing)
-            .WithCryptoProviderFactory(CryptoProviderFactory)
-            .WithKeyRefreshInterval(60)
-            .WithKeyFile(1, "dek.bin")
-            .BuildAsync());
-
-        Assert.Same(refusal, thrown);
-    }
-
-    private sealed class RefusingKeyWrapper(IKeyWrapper inner, Exception refusal) : IKeyWrapper
-    {
-        public ValueTask<int> WrapAsync(ReadOnlyMemory<byte> plaintext, Memory<byte> result, CancellationToken cancellationToken = default)
-            => inner.WrapAsync(plaintext, result, cancellationToken);
-
-        public ValueTask<int> UnwrapAsync(ReadOnlyMemory<byte> wrapped, Memory<byte> result, CancellationToken cancellationToken = default)
-            => inner.UnwrapAsync(wrapped, result, cancellationToken);
-
-        public ValueTask<int> GenerateAndWrapAsync(Memory<byte> result, CancellationToken cancellationToken = default)
-            => inner.GenerateAndWrapAsync(result, cancellationToken);
-
-        public ValueTask<byte[]> ReadKeyFileAsync(string path, CancellationToken cancellationToken = default)
-            => ValueTask.FromException<byte[]>(refusal);
+        Assert.Equal(10, ring.CurrentVersion);
+        Assert.Null(ring.EphemeralKeyRotationInterval);
     }
 
     [Fact]
     public async Task Build_TheBuiltRingOwnsItsProviders()
     {
         var factory = new RecordingCryptoProviderFactory();
-        var ring = await new KeyRingBuilder()
-            .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-            .WithCryptoProviderFactory(factory)
-            .WithKeyRefreshInterval(60)
-            .WithEphemeralKey(1)
-            .BuildAsync();
+        var ring = await ConfiguredBuilder(factory).WithEphemeralKey(1).BuildAsync();
 
         ring.Dispose();
 
         AssertDisposed(Assert.Single(factory.CreatedProviders));
     }
 
-    private static void AssertDisposed(ICryptoProvider provider)
-        => Assert.Throws<ObjectDisposedException>(() => provider.Encrypt(new byte[] { 1 }, new byte[64]));
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(50)]
-    [InlineData(100)]
-    public void WithMaxRefreshFailures_FromOneToOneHundred_SetsMaxRefreshFailures(int maxRefreshFailures)
-    {
-        var builder = new KeyRingBuilder().WithMaxRefreshFailures(maxRefreshFailures);
-
-        Assert.Equal(maxRefreshFailures, builder.MaxRefreshFailures);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(101)]
-    [InlineData(int.MaxValue)]
-    public void WithMaxRefreshFailures_OutsideOneToOneHundred_Throws(int maxRefreshFailures)
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new KeyRingBuilder().WithMaxRefreshFailures(maxRefreshFailures));
-    }
-
-    [Fact]
-    public void MaxRefreshFailures_DefaultsToFailClosedAfterThree()
-    {
-        Assert.Equal(3, KeyRingBuilder.DefaultMaxRefreshFailures);
-        Assert.Equal(KeyRingBuilder.DefaultMaxRefreshFailures, new KeyRingBuilder().MaxRefreshFailures);
-    }
-
-    [Fact]
-    public void WithFailOpenOnRefreshFailure_ClearsThePolicy_AndALaterWithMaxRefreshFailuresReplacesIt()
-    {
-        var builder = new KeyRingBuilder().WithMaxRefreshFailures(5);
-
-        Assert.Same(builder, builder.WithFailOpenOnRefreshFailure());
-        Assert.Null(builder.MaxRefreshFailures);
-
-        builder.WithMaxRefreshFailures(2);
-        Assert.Equal(2, builder.MaxRefreshFailures);
-    }
-
-    [Fact]
-    public async Task Build_PassesMaxRefreshFailuresToBothFactoryPaths_DefaultingToFailClosedAfterThree()
-    {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var withPolicy = new RecordingCryptoProviderFactory();
-            var withoutPolicy = new RecordingCryptoProviderFactory();
-
-            using var _ = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(withPolicy)
-                .WithKeyRefreshInterval(60)
-                .WithMaxRefreshFailures(5)
-                .WithKeyFile(1, path)
-                .WithEphemeralKey(2)
-                .BuildAsync();
-            using var __ = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(withoutPolicy)
-                .WithKeyRefreshInterval(60)
-                .WithKeyFile(1, path)
-                .WithEphemeralKey(2)
-                .BuildAsync();
-            var failOpen = new RecordingCryptoProviderFactory();
-            using var ___ = await new KeyRingBuilder()
-                .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-                .WithCryptoProviderFactory(failOpen)
-                .WithKeyRefreshInterval(60)
-                .WithFailOpenOnRefreshFailure()
-                .WithKeyFile(1, path)
-                .WithEphemeralKey(2)
-                .BuildAsync();
-
-            Assert.Equal([5, 5], withPolicy.MaxRefreshFailuresCalls);
-            Assert.Equal([KeyRingBuilder.DefaultMaxRefreshFailures, KeyRingBuilder.DefaultMaxRefreshFailures], withoutPolicy.MaxRefreshFailuresCalls);
-            Assert.Equal([null, null], failOpen.MaxRefreshFailuresCalls);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    private static KeyRingBuilder ConfiguredBuilder(ICryptoProviderFactory factory) => new KeyRingBuilder()
-        .WithKeyWrapper(new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)))
-        .WithCryptoProviderFactory(factory)
-        .WithKeyRefreshInterval(60);
-
     [Fact]
     public async Task BuildAsync_ProducesAWorkingRingFromKeyFilesAndEphemeralKeys()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
+        using var ring = await ConfiguredBuilder(new RecordingCryptoProviderFactory())
+            .WithKeyFile(1, AbsentKeyFile())
+            .WithEphemeralKey(2)
+            .BuildAsync();
 
-            using var ring = await ConfiguredBuilder(CryptoProviderFactory)
-                .WithKeyFile(1, path)
-                .WithEphemeralKey(2)
-                .BuildAsync();
-
-            Assert.Equal(2, ring.CurrentVersion);
-            var protector = ring.CreateProtector("purpose");
-            var formatted = protector.Encrypt("hello".AsSpan());
-            Span<char> result = new char[16];
-            Assert.Equal("hello", new string(result[..protector.Decrypt(formatted, result)]));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public async Task BuildAsync_WithMissingConfiguration_ThrowsTheSameErrorsAsBuild()
-    {
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            new KeyRingBuilder().WithCryptoProviderFactory(CryptoProviderFactory).WithKeyRefreshInterval(60).WithEphemeralKey(1).BuildAsync());
-
-        Assert.Equal("A key wrapper is required - call WithKeyWrapper first.", exception.Message);
+        Assert.Equal(2, ring.CurrentVersion);
+        var protector = ring.CreateProtector("purpose");
+        var formatted = protector.Encrypt("hello".AsSpan());
+        Span<char> result = new char[16];
+        Assert.Equal("hello", new string(result[..protector.Decrypt(formatted, result)]));
     }
 
     [Fact]
     public async Task BuildAsync_WhenAlreadyCancelled_CreatesNothing()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, "wrapped"u8.ToArray());
-            var factory = new RecordingCryptoProviderFactory();
+        var factory = new RecordingCryptoProviderFactory();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                ConfiguredBuilder(factory).WithKeyFile(1, path).BuildAsync(new CancellationToken(true)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ConfiguredBuilder(factory).WithKeyFile(1, AbsentKeyFile()).BuildAsync(new CancellationToken(true)));
 
-            Assert.Empty(factory.CreatedProviders);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.Empty(factory.CreatedProviders);
     }
 
     [Fact]
     public async Task BuildAsync_CancelledPartway_DisposesWhatItAlreadyCreated()
     {
-        var first = Path.GetTempFileName();
-        var second = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(first, "wrapped-1"u8.ToArray());
-            File.WriteAllBytes(second, "wrapped-2"u8.ToArray());
-            using var cts = new CancellationTokenSource();
-            var factory = new RecordingCryptoProviderFactory { AfterEachCreate = cts.Cancel };
+        using var cts = new CancellationTokenSource();
+        var factory = new RecordingCryptoProviderFactory { AfterEachCreate = cts.Cancel };
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                ConfiguredBuilder(factory).WithKeyFile(1, first).WithKeyFile(2, second).BuildAsync(cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ConfiguredBuilder(factory).WithKeyFile(1, AbsentKeyFile("v1.key")).WithKeyFile(2, AbsentKeyFile("v2.key")).BuildAsync(cts.Token));
 
-            AssertDisposed(Assert.Single(factory.CreatedProviders));
-        }
-        finally
-        {
-            File.Delete(first);
-            File.Delete(second);
-        }
+        AssertDisposed(Assert.Single(factory.CreatedProviders));
+    }
+
+    // --- Algorithms (D7) and ephemeral key storage (§8.5) ----------------------------------------
+
+    [Fact]
+    public void Algorithm_DefaultsToAes256Gcm_AndWithAlgorithmSetsIt()
+    {
+        var builder = new KeyRingBuilder();
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, builder.Algorithm);
+
+        Assert.Same(builder, builder.WithAlgorithm(AeadAlgorithm.ChaCha20Poly1305));
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, builder.Algorithm);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void AnUnknownAlgorithm_IsRefusedEverywhereItCanBeGiven(int algorithm)
+    {
+        var unknown = (AeadAlgorithm)algorithm;
+        var builder = new KeyRingBuilder();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithAlgorithm(unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithKeyFile(1, "v1.key", unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithEphemeralKey(1, unknown));
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, builder.Algorithm);
+    }
+
+    [Fact]
+    public async Task EachKey_GetsItsOwnAlgorithm_OrTheRingsDefault()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        var v1 = AbsentKeyFile("v1.key");
+        var v2 = AbsentKeyFile("v2.key");
+
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithAlgorithm(AeadAlgorithm.ChaCha20Poly1305)
+            .WithKeyFile(1, v1)
+            .WithKeyFile(2, v2, AeadAlgorithm.Aes256Gcm)
+            .WithEphemeralKey(3)
+            .WithEphemeralKey(4, AeadAlgorithm.Aes256Gcm)
+            .BuildAsync();
+
+        Assert.Equal([(Service, v1, AeadAlgorithm.ChaCha20Poly1305), (Service, v2, AeadAlgorithm.Aes256Gcm)], factory.OpenKeyFileCalls);
+        Assert.Equal([AeadAlgorithm.ChaCha20Poly1305, AeadAlgorithm.Aes256Gcm], factory.CreateEphemeralCalls);
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, ring.Get(1).Algorithm);
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, ring.Get(2).Algorithm);
+        Assert.Equal(AeadAlgorithm.ChaCha20Poly1305, ring.Get(3).Algorithm);
+        Assert.Equal(AeadAlgorithm.Aes256Gcm, ring.Get(4).Algorithm);
+    }
+
+    [Fact]
+    public async Task ValuesUnderKeysOfDifferentAlgorithms_AllDecrypt_ByTheirVersion()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithEphemeralKey(1, AeadAlgorithm.ChaCha20Poly1305)
+            .WithoutEphemeralKeyRotation()
+            .BuildAsync();
+        var protector = ring.CreateProtector("mixed");
+        var underChaCha = protector.Encrypt("chacha");
+        ring.Add(2, new DataEncryptionKey(CryptoProvider.Managed.InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm)));
+        var underAes = protector.Encrypt("aes");
+
+        var result = new char[64];
+        Assert.Equal("chacha", new string(result, 0, protector.Decrypt(underChaCha, result)));
+        Assert.Equal("aes", new string(result, 0, protector.Decrypt(underAes, result)));
+    }
+
+    [Fact]
+    public void EphemeralKeyStorage_DefaultsToManaged_AndAnUnknownOneIsRefused()
+    {
+        var builder = new KeyRingBuilder();
+        Assert.Equal(EphemeralKeyStorage.Managed, builder.EphemeralKeyStorage);
+
+        Assert.Same(builder, builder.WithEphemeralKeyStorage(EphemeralKeyStorage.Native));
+        Assert.Equal(EphemeralKeyStorage.Native, builder.EphemeralKeyStorage);
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithEphemeralKeyStorage((EphemeralKeyStorage)2));
+    }
+
+    [Fact]
+    public async Task NativeEphemeralKeys_AreCreatedByTheNativePath_WithTheServiceNameAndAlgorithm()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+
+        await using var ring = await ConfiguredBuilder(factory)
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1, AeadAlgorithm.ChaCha20Poly1305)
+            .WithEphemeralKey(2)
+            .BuildAsync();
+
+        Assert.Equal([(Service, AeadAlgorithm.ChaCha20Poly1305), (Service, AeadAlgorithm.Aes256Gcm)], factory.CreateNativeEphemeralCalls);
+        Assert.Empty(factory.CreateEphemeralCalls);
+        Assert.Equal(2, ring.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task NativeEphemeralKeys_WithoutAServiceName_AreRefusedBeforeCreatingAnything()
+    {
+        var factory = new RecordingCryptoProviderFactory();
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => new KeyRingBuilder()
+            .WithCryptoProviderFactory(factory)
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1)
+            .BuildAsync());
+
+        Assert.Equal("A service name is required with native ephemeral keys - call WithServiceName first.", exception.Message);
+        Assert.Empty(factory.CreatedProviders);
+    }
+
+    [Fact]
+    public async Task NativeEphemeralKeys_FromTheManagedFactory_AreNotSupported_AndNeverFallBack()
+    {
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(() => ConfiguredBuilder(new ManagedCryptoProviderFactory())
+            .WithEphemeralKeyStorage(EphemeralKeyStorage.Native)
+            .WithEphemeralKey(1)
+            .BuildAsync());
     }
 }

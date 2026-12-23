@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 
 namespace HkdfGuard.Cache.Test;
@@ -10,8 +10,7 @@ public class ProtectedCacheBaseTests
 {
     private static async Task<PopulatingCache> CreateCacheAsync()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         return new PopulatingCache(TestRing.For(dataProtectionKey));
     }
 
@@ -91,8 +90,7 @@ public class ProtectedCacheBaseTests
     [Fact]
     public async Task DefaultTryPopulate_ReturnsFalse_WithoutOverride()
     {
-        var wrapper = new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32));
-        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(wrapper, "wrapped"u8.ToArray(), 60));
+        var dataProtectionKey = new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm));
         var cache = new PopulatingCache(TestRing.For(dataProtectionKey)) { OnTryPopulate = null };
 
         var written = cache.Decrypt("item", new byte[16]);

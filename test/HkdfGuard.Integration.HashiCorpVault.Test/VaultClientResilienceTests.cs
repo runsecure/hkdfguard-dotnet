@@ -177,14 +177,41 @@ public class VaultClientResilienceTests
         Assert.Single(t.Vault.Requests);
     }
 
+    [Fact]
+    public async Task AFollowedRedirect_IsLoggedWithoutUserInfoOrQuery()
+    {
+        var logger = new ListLogger();
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = ["active.test"];
+        });
+        using var client = new VaultClient(t.Protector, t.Client.Options, logger);
+        t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", "https://admin:hunter2@active.test:8200/v1/b?secret=1"))
+            .Then(HttpStatusCode.OK, "{}");
+
+        await client.ReadAsync("a");
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.Contains("active.test", entry, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", entry, StringComparison.Ordinal);
+        Assert.DoesNotContain("admin", entry, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret=1", entry, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.MovedPermanently)]
     [InlineData(HttpStatusCode.Found)]
     [InlineData(HttpStatusCode.TemporaryRedirect)]
+    [InlineData(HttpStatusCode.PermanentRedirect)]
     public async Task FollowRedirects_FollowsOne_WithTheSameMethodBodyAndToken(HttpStatusCode status)
     {
         var logger = new ListLogger();
-        using var t = await TestClient.CreateAsync(o => o.FollowRedirects = true);
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = ["active.test"];
+        });
         using var client = new VaultClient(t.Protector, t.Client.Options, logger);
         t.Vault.Then(status, null, ("Location", "https://active.test:8200/v1/sys/storage/raft/snapshot"))
             .Then(HttpStatusCode.OK, """{"data":{"done":true}}""");
@@ -211,10 +238,75 @@ public class VaultClientResilienceTests
         Assert.Equal("https://vault.test:8200/v1/b", t.Vault.Requests.Last().Uri.ToString());
     }
 
+    // A followed request carries the token, so it goes only where the caller said Vault is.
+    [Theory]
+    [InlineData("https://elsewhere.test:8200/v1/a", new string[0])]
+    [InlineData("https://active.test:8200/v1/a", new string[0])]
+    [InlineData("https://active.test:8201/v1/a", new[] { "active.test" })]
+    [InlineData("https://active.test:8200/v1/a", new[] { "active.test:8201" })]
+    [InlineData("https://vault.test:8201/v1/a", new string[0])]
+    [InlineData("https://active.test.evil.test:8200/v1/a", new[] { "active.test" })]
+    public async Task ARedirectToAServerNotNamed_Fails_AndCarriesNoToken(string location, string[] redirectHosts)
+    {
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = redirectHosts;
+        });
+        t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", location));
+
+        var e = await Assert.ThrowsAsync<VaultRedirectException>(() => t.Client.ReadAsync("a"));
+
+        Assert.Equal("the redirect leads to a server that is neither Vault's address nor one of RedirectHosts", e.Reason);
+        Assert.Single(t.Vault.Requests);
+    }
+
+    [Theory]
+    [InlineData("https://VAULT.test:8200/v1/b", new string[0])]
+    [InlineData("https://active.test:8200/v1/b", new[] { "active.test" })]
+    [InlineData("https://active.test:8201/v1/b", new[] { "other.test", "Active.Test:8201" })]
+    [InlineData("https://[::1]:8200/v1/b", new[] { "[::1]" })]
+    public async Task ARedirectToTheAddressOrANamedServer_IsFollowed(string location, string[] redirectHosts)
+    {
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = redirectHosts;
+        });
+        t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", location)).Then(HttpStatusCode.OK, "{}");
+
+        await t.Client.ReadAsync("a");
+
+        Assert.Equal(2, t.Vault.Requests.Count);
+        Assert.Equal(FakeVault.Token, t.Vault.Requests.Last().Header("X-Vault-Token"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("https://active.test")]
+    [InlineData("active.test/v1")]
+    [InlineData("user@active.test")]
+    [InlineData("active.test?x")]
+    [InlineData("active.test#x")]
+    [InlineData("active test")]
+    [InlineData("active.test:port")]
+    [InlineData("active.test:")]
+    public async Task ARedirectHostThatIsntAHostOrHostAndPort_IsRefused(string entry)
+    {
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => TestClient.CreateAsync(o => o.RedirectHosts = ["fine.test", entry]));
+
+        Assert.Contains("RedirectHosts[1]", e.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ASecondRedirect_Fails()
     {
-        using var t = await TestClient.CreateAsync(o => o.FollowRedirects = true);
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = ["loop.test:443"];
+        });
         t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.TemporaryRedirect, null, ("Location", "https://loop.test/v1/a"));
 
         var e = await Assert.ThrowsAsync<VaultRedirectException>(() => t.Client.ReadAsync("a"));
@@ -254,6 +346,7 @@ public class VaultClientResilienceTests
             o.Address = new Uri(address);
             o.FollowRedirects = true;
             o.AllowUnencryptedHttp = allowHttp;
+            o.RedirectHosts = [new Uri(location).Authority];
         });
         t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", location));
 

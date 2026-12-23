@@ -7,11 +7,18 @@ internal sealed record OpenApiSpec(string ApiVersion, IReadOnlyList<OpenApiOpera
 {
     private static readonly string[] Methods = ["get", "put", "post", "delete", "patch"];
 
+    internal static bool IsPlainVersion(string version)
+        => version.Length is >= 1 and <= 32 && version.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '+' or '-');
+
     /// <summary>Reads the document root; its elements must outlive the spec.</summary>
-    /// <exception cref="InvalidDataException">An operation lacks an id or tag, or uses something the generator doesn't handle</exception>
+    /// <exception cref="InvalidDataException">info.version isn't a plain version, or an operation lacks an id or tag, or uses something the generator doesn't handle</exception>
     public static OpenApiSpec Read(JsonElement root)
     {
+        // Written into a // comment of every generated file: a line break in it would end the
+        // comment and put the rest into the code.
         var version = root.GetProperty("info").GetProperty("version").GetString() ?? "";
+        if (!IsPlainVersion(version))
+            throw new InvalidDataException("info.version isn't a plain version (1 to 32 letters, digits, '.', '+' or '-').");
         var operations = new List<OpenApiOperation>();
         foreach (var path in root.GetProperty("paths").EnumerateObject())
         {

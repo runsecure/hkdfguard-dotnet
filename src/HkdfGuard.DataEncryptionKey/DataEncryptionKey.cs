@@ -4,146 +4,128 @@ using HkdfGuard.Diagnostics;
 namespace HkdfGuard.DataEncryptionKey;
 
 /// <summary>
-/// An IDataEncryptionKey backed by an ICryptoProvider, which owns the actual key material - how it
-/// is revealed and refreshed - and performs the AEAD encrypt/decrypt. This class sizes the output
-/// buffer via the provider, trims the result to exactly what was written, and records telemetry
-/// for every operation. Owns its provider: Dispose disposes it (stopping any background refresh
-/// and zeroing its key).
+/// An IDataEncryptionKey backed by an ICryptoProvider, which holds the actual key material and
+/// performs the AEAD in the value form. This class sizes the value buffer via the provider, trims
+/// the result to exactly what was written, and records telemetry for every operation. Owns its
+/// provider: Dispose disposes it.
 /// <para>
-/// A key given an <see cref="EncryptionDeadline"/> stops encrypting once the deadline passes -
-/// Encrypt then throws EncryptionLimitReachedException - while Decrypt keeps working. KeyRingBuilder
-/// gives every key-file key one, from the file's age (see KeyRingBuilder.WithKeyFileMaxAgeDays).
+/// It sets no limits of its own. A provider refuses to encrypt once its key has reached its
+/// encryption budget or, for a key file or native ephemeral key, the native policy's
+/// encrypt_max_age_seconds: Encrypt then throws EncryptionLimitReachedException, and Decrypt keeps
+/// working. A ring holding this key as an ephemeral version is told, so it can rotate early (see
+/// KeyRing); the call still throws.
 /// </para>
 /// </summary>
 public sealed class DataEncryptionKey : IDataEncryptionKey, IDisposable, IAsyncDisposable
 {
     private readonly ICryptoProvider _provider;
-    private readonly TimeProvider _timeProvider;
+    private readonly string _algorithmName;
     private int _disposed;
-    private int _warned;
-    private int _expired;
 
-    /// <summary>A key that encrypts without a time limit.</summary>
+    /// <param name="provider">Holds the key material and performs the AEAD; owned from here on</param>
     public DataEncryptionKey(ICryptoProvider provider)
-        : this(provider, null)
     {
-    }
-
-    /// <summary>A key that stops encrypting at <paramref name="deadline"/>.</summary>
-    /// <param name="provider">Owns the key material and performs the AEAD</param>
-    /// <param name="deadline">When this key stops encrypting; it encrypts without a time limit when null</param>
-    public DataEncryptionKey(ICryptoProvider provider, EncryptionDeadline? deadline)
-        : this(provider, deadline, TimeProvider.System)
-    {
-    }
-
-    // Tests and KeyRingBuilder: the clock the deadline is checked against.
-    internal DataEncryptionKey(ICryptoProvider provider, EncryptionDeadline? deadline, TimeProvider timeProvider)
-    {
+        ArgumentNullException.ThrowIfNull(provider);
         _provider = provider;
-        Deadline = deadline;
-        _timeProvider = timeProvider;
+        Algorithm = provider.Algorithm;
+        _algorithmName = Algorithm.ToString();
     }
 
-    /// <summary>When this key stops encrypting; null when it encrypts without a time limit.</summary>
-    public EncryptionDeadline? Deadline { get; }
+    /// <inheritdoc/>
+    public AeadAlgorithm Algorithm { get; }
+
+    /// <summary>
+    /// Told when Encrypt fails with EncryptionLimitReachedException. Set by the KeyRing on its
+    /// ephemeral keys only, so key files never rotate early. Run quietly: whatever it throws, the
+    /// caller sees the original exception.
+    /// </summary>
+    internal Action<EncryptionLimitReachedException>? EncryptionLimitReached { get; set; }
 
     /// <inheritdoc/>
     public byte[] Encrypt(Span<byte> plaintext)
         => Encrypt(plaintext, ReadOnlySpan<byte>.Empty);
 
     /// <inheritdoc/>
-    /// <exception cref="EncryptionLimitReachedException">The key has passed its deadline; it must be rotated, and decryption still works.</exception>
     public byte[] Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad)
     {
-        using var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.KeyWrappedKeyEncrypt);
-        if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
-            HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyWrappedKeyEncrypt,
-                (AttributeNames.PlaintextLength, plaintext.Length), (AttributeNames.AadLength, aad.Length));
-
+        byte[] buffer;
         try
         {
-            if (CheckDeadline())
-            {
-                ArrayUtility.ZeroMemory(plaintext); // the provider never sees it, so honor the contract here
-                throw new EncryptionLimitReachedException(Deadline!.Reason);
-            }
-
-            var buffer = new byte[_provider.GetEncryptedAllocationLength(plaintext.Length)];
-            var written = _provider.Encrypt(plaintext, aad, buffer);
-
-            // Providers that size exactly (e.g. AES-GCM) need no trim copy; others may over-allocate.
-            return written == buffer.Length ? buffer : buffer[..written];
-        }
-        catch (Exception ex)
-        {
-            ComponentTelemetry.RecordException(activity, ex);
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Checks the deadline against the clock, announcing a warning or expiry the first time each is
-    /// reached; returns whether this key has stopped encrypting. Each callback runs at most once,
-    /// even under concurrent encrypts, and one that throws is ignored, so a faulty logger never
-    /// decides whether a value is encrypted. Also called by KeyRingBuilder.BuildAsync, so a current
-    /// key file nearing or past its age is reported at startup.
-    /// </summary>
-    internal bool CheckDeadline() => CheckDeadline(_timeProvider.GetUtcNow());
-
-    /// <inheritdoc cref="CheckDeadline()"/>
-    internal bool CheckDeadline(DateTimeOffset now)
-    {
-        var deadline = Deadline;
-        if (deadline is null)
-            return false;
-
-        if (now >= deadline.RefuseAt)
-        {
-            if (Interlocked.Exchange(ref _expired, 1) == 0)
-            {
-                // A warning not yet announced never is: the expiry supersedes it.
-                Volatile.Write(ref _warned, 1);
-                Quietly(deadline.OnExpired);
-            }
-
-            return true;
-        }
-
-        if (now >= deadline.WarnAt && Interlocked.Exchange(ref _warned, 1) == 0)
-            Quietly(deadline.OnWarning);
-
-        return false;
-    }
-
-    private static void Quietly(Action? callback)
-    {
-        try
-        {
-            callback?.Invoke();
+            buffer = new byte[_provider.GetValueBufferLength(plaintext.Length)];
         }
         catch
         {
-            // See CheckDeadline: a throwing callback never decides whether a value is encrypted.
+            ArrayUtility.ZeroMemory(plaintext);
+            throw;
+        }
+
+        var written = Encrypt(plaintext, aad, buffer);
+
+        // A provider that needs working room past the value (the native NUL) over-allocates by it.
+        return written == buffer.Length ? buffer : buffer[..written];
+    }
+
+    /// <inheritdoc/>
+    public int Encrypt(Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value)
+    {
+        System.Diagnostics.Activity? activity = null;
+        try
+        {
+            activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.KeyWrappedKeyEncrypt);
+            activity?.SetTag(AttributeNames.Algorithm, _algorithmName);
+            if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
+                HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyWrappedKeyEncrypt,
+                    (AttributeNames.PlaintextLength, plaintext.Length), (AttributeNames.AadLength, aad.Length));
+
+            return _provider.Encrypt(plaintext, aad, value);
+        }
+        catch (Exception ex)
+        {
+            // The provider zeroes plaintext on every path it reaches; this covers a telemetry
+            // listener that threw before it was called.
+            ArrayUtility.ZeroMemory(plaintext);
+            ComponentTelemetry.RecordException(activity, ex);
+            if (ex is EncryptionLimitReachedException limit)
+                ReportLimitQuietly(limit);
+            throw;
+        }
+        finally
+        {
+            activity?.Dispose();
+        }
+    }
+
+    private void ReportLimitQuietly(EncryptionLimitReachedException limit)
+    {
+        try
+        {
+            EncryptionLimitReached?.Invoke(limit);
+        }
+        catch
+        {
+            // Deliberately ignored: the caller must see why its Encrypt failed, not this.
         }
     }
 
     /// <inheritdoc/>
-    public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result)
-        => Decrypt(ciphertext, ReadOnlySpan<byte>.Empty, result);
+    public int GetValueBufferLength(int plaintextLength) => _provider.GetValueBufferLength(plaintextLength);
 
     /// <inheritdoc/>
-    /// <remarks>Never limited by the deadline.</remarks>
-    public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result)
+    public int Decrypt(ReadOnlySpan<byte> value, Span<byte> result)
+        => Decrypt(value, ReadOnlySpan<byte>.Empty, result);
+
+    /// <inheritdoc/>
+    public int Decrypt(ReadOnlySpan<byte> value, ReadOnlySpan<byte> aad, Span<byte> result)
     {
         using var activity = HkdfGuardTelemetry.DataProtection.ActivitySource.StartActivity(ActivityNames.DataProtection.KeyWrappedKeyDecrypt);
+        activity?.SetTag(AttributeNames.Algorithm, _algorithmName);
         if (HkdfGuardTelemetry.DataProtection.EnableSensitiveLogging)
             HkdfGuardTelemetry.DataProtection.LogSensitiveOperation(activity, ActivityNames.DataProtection.KeyWrappedKeyDecrypt,
-                (AttributeNames.CiphertextLength, ciphertext.Length), (AttributeNames.AadLength, aad.Length));
+                (AttributeNames.ValueLength, value.Length), (AttributeNames.AadLength, aad.Length));
 
         try
         {
-            return _provider.Decrypt(ciphertext, aad, result);
+            return _provider.Decrypt(value, aad, result);
         }
         catch (Exception ex)
         {

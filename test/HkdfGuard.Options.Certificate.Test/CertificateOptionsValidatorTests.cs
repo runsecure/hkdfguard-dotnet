@@ -107,6 +107,24 @@ public class CertificateOptionsValidatorTests
         Assert.StartsWith("Thumbprint must be", failure);
     }
 
+    [Fact]
+    public void AThumbprint_IsReadOnlyUpToItsLongestCopiedForm_SoAnyLengthIsSafe()
+    {
+        // SHA-256 with a colon between every byte and a direction mark at each end: 129 characters.
+        var colons = "\u200e" + string.Join(":", Enumerable.Repeat("AB", 32)) + "\u200e";
+        Assert.Equal(string.Concat(Enumerable.Repeat("AB", 32)), Thumbprints.Normalize(colons));
+        Assert.Equal(40, Thumbprints.Normalize(new string(' ', Thumbprints.MaxLength - 40) + new string('A', 40))!.Length);
+
+        // Far past what a stack could hold, if it were stackalloc'd: refused, not a crash.
+        Assert.Null(Thumbprints.Normalize(new string(' ', Thumbprints.MaxLength - 39) + new string('A', 40)));
+        Assert.Null(Thumbprints.Normalize(new string(' ', 64 * 1024 * 1024) + new string('A', 40)));
+        var failure = Assert.Single(Failures(new CertificateOptions
+        {
+            Thumbprint = new string(':', 1024 * 1024) + new string('A', 40), Windows = new CertificateStoreOptions { Subject = Subject },
+        }, OSPlatform.Windows));
+        Assert.StartsWith("Thumbprint must be", failure);
+    }
+
     [Theory]
     [InlineData(null, "Subject is required")]
     [InlineData(" ", "Subject is required")]
@@ -141,7 +159,7 @@ public class CertificateOptionsValidatorTests
     [InlineData("my_provider")]
     public void ALinuxProvider_MayHoldHyphensAndUnderscores(string provider)
     {
-        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "k", CertificateFile = AbsolutePath } };
+        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "handle:0x81000001", CertificateFile = AbsolutePath } };
 
         Assert.Empty(Failures(options, OSPlatform.Linux));
     }
@@ -160,9 +178,56 @@ public class CertificateOptionsValidatorTests
     [InlineData("tpm2;rm")]
     public void ALinuxProvider_MustBeAProvidersName(string provider)
     {
-        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "k", CertificateFile = AbsolutePath } };
+        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "handle:0x81000001", CertificateFile = AbsolutePath } };
 
         Assert.StartsWith("Linux.Provider", Assert.Single(Failures(options, OSPlatform.Linux)));
+    }
+
+    [Theory]
+    [InlineData("default")]
+    [InlineData("base")]
+    [InlineData("Legacy")]
+    [InlineData("fips")]
+    [InlineData("null")]
+    public void OpenSslsOwnProviders_AreRefused_AsTheyReadKeyFilesInTheClear(string provider)
+    {
+        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "handle:0x81000001", CertificateFile = AbsolutePath } };
+
+        Assert.Contains("one of OpenSSL's own", Assert.Single(Failures(options, OSPlatform.Linux)));
+    }
+
+    [Theory]
+    [InlineData("tpm2", "handle:0x81000001")]
+    [InlineData("tpm2", "/etc/myapp/tls.tss2")]
+    [InlineData("pkcs11", "pkcs11:token=t;object=k?pin-source=file:/etc/myapp/pin")]
+    [InlineData("my-hsm", "my-hsm:slot=1")]
+    public void AKeyUri_AsTheProviderNamesIt_IsAccepted(string provider, string keyUri)
+    {
+        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = keyUri, CertificateFile = AbsolutePath } };
+
+        Assert.Empty(Failures(options, OSPlatform.Linux));
+    }
+
+    [Theory]
+    [InlineData("pkcs11", "/etc/myapp/key.pem", "only with the tpm2 provider")]
+    [InlineData("my-hsm", "/etc/myapp/key.pem", "only with the tpm2 provider")]
+    [InlineData("tpm2", "keys/tls.tss2", "must be the key's URI")]
+    [InlineData("tpm2", "file:/etc/myapp/key.pem", "must not be a file: URI")]
+    [InlineData("tpm2", "FILE:///etc/myapp/key.pem", "must not be a file: URI")]
+    [InlineData("pkcs11", "pkcs11:token=t;object=k?pin-value=1234", "must not hold the token's PIN")]
+    [InlineData("pkcs11", "pkcs11:token=t;object=k;pin-value=1234", "must not hold the token's PIN")]
+    [InlineData("pkcs11", "pkcs11:token=t?module-name=x?pin-value=1234", "must not hold the token's PIN")]
+    [InlineData("pkcs11", "pkcs11:token=t?a=b&PIN-VALUE=1234", "must not hold the token's PIN")]
+    [InlineData("pkcs11", "pkcs11:token=t;pin%2Dvalue=1234", "must not hold the token's PIN")]
+    [InlineData("pkcs11", "PKCS11:token=t;pin-value=1234", "must not hold the token's PIN")]
+    public void AKeyUri_ThatReadsAKeyFileOrHoldsAPin_IsRefused_WithoutQuotingIt(string provider, string keyUri, string reason)
+    {
+        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = keyUri, CertificateFile = AbsolutePath } };
+
+        var failure = Assert.Single(Failures(options, OSPlatform.Linux));
+        Assert.Contains(reason, failure);
+        Assert.DoesNotContain("1234", failure);
+        Assert.DoesNotContain(keyUri, failure);
     }
 
     [Fact]
@@ -181,7 +246,7 @@ public class CertificateOptionsValidatorTests
     [InlineData("relative/tls.crt", "must be an absolute path")]
     public void AFilePath_MustBeAbsolute(string? path, string reason)
     {
-        var linux = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { KeyUri = "k", CertificateFile = path } };
+        var linux = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { KeyUri = "handle:0x81000001", CertificateFile = path } };
         var file = new CertificateOptions { File = new CertificateFileOptions { Path = path, PasswordSecretName = "p" } };
 
         Assert.Contains(reason, Assert.Single(Failures(linux, OSPlatform.Linux)));

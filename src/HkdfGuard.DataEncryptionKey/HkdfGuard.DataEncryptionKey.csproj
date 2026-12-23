@@ -13,4 +13,9 @@
       <ProjectReference Include="..\HkdfGuard.Diagnostics\HkdfGuard.Diagnostics.csproj" />
     </ItemGroup>
 
+  <ItemGroup>
+    <!-- Decrypted UTF-8 into a caller's buffer, all or nothing; shared with every assembly that does so. -->
+    <Compile Include="..\Shared\Utf8Plaintext.cs" Link="Internal\Utf8Plaintext.cs" />
+  </ItemGroup>
+
 </Project>

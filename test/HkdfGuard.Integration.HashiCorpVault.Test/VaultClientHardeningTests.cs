@@ -188,23 +188,72 @@ public class VaultClientHardeningTests
     }
 
     [Fact]
-    public async Task AnErrorBodyThatIsNotVaults_IsQuotedOnlyInPart_ButKeptWhole()
+    public async Task AnErrorBodyThatIsNotVaults_IsKeptOutOfTheMessage_ButKeptWhole()
     {
-        var page = "<html>" + new string('x', 5000) + "</html>";
+        // A proxy's page can echo the request, token header included, and the message gets logged.
+        var page = "<html>X-Vault-Token: hvs.echoed" + new string('x', 5000) + "</html>";
         using var t = await TestClient.CreateAsync();
         t.Vault.Then(_ => new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(page) });
 
         var ex = await Assert.ThrowsAsync<VaultResponseException>(() => t.Client.ReadAsync("secret/foo"));
 
-        Assert.True(ex.Message.Length < 1200, $"message is {ex.Message.Length} chars");
-        Assert.Contains($"({Encoding.UTF8.GetByteCount(page)} bytes in all)", ex.Message);
+        Assert.DoesNotContain("hvs.echoed", ex.Message);
+        Assert.DoesNotContain("<html>", ex.Message);
+        Assert.Contains($"({Encoding.UTF8.GetByteCount(page)} bytes, in RawResponseBytes)", ex.Message);
         Assert.Equal(page, Encoding.UTF8.GetString(ex.RawResponseBytes!));
+    }
+
+    [Fact]
+    public void AnExceptionsUris_HoldNoQueryFragmentOrUserInfo()
+    {
+        var response = new VaultResponseException("m", HttpStatusCode.BadRequest, [], null, HttpMethod.Get,
+            new Uri("https://vault.test:8200/v1/secret/data/a?version=2&wrap=s3cret#frag"));
+        Assert.Equal("https://vault.test:8200/v1/secret/data/a", response.RequestUri.ToString());
+
+        var redirect = new VaultRedirectException(HttpStatusCode.Found, "redirects are disabled",
+            new Uri("https://user:pw@standby.test:8200/v1/a?token=s3cret"), HttpMethod.Get, new Uri("https://vault.test:8200/v1/a?list=true"));
+        Assert.Equal("https://standby.test:8200/v1/a", redirect.RedirectLocation!.ToString());
+        Assert.Equal("https://vault.test:8200/v1/a", redirect.RequestUri.ToString());
+
+        var plain = new Uri("https://vault.test:8200/v1/a");
+        Assert.Same(plain, VaultHttp.WithoutQuery(plain));
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:8200", true)]
+    [InlineData("http://127.8.9.10:8200", true)]
+    [InlineData("http://[::1]:8200", true)]
+    [InlineData("http://localhost:8200", true)] // resolves to loopback addresses only, here
+    [InlineData("http://10.0.0.1:8200", false)]
+    [InlineData("http://vault.test:8200", false)]
+    [InlineData("http://localhost.vault.test:8200", false)]
+    [InlineData("http://[::ffff:10.0.0.1]:8200", false)]
+    public void Loopback_IsALoopbackAddress_OrLocalhostResolvingOnlyToThem(string address, bool loopback)
+        => Assert.Equal(loopback, VaultHttp.IsLoopback(new Uri(address)));
+
+    [Fact]
+    public void Localhost_ResolvingAnywhereButLoopback_IsNotLoopback()
+    {
+        // A hosts file entry, or a resolver that asks DNS for it, can send localhost anywhere: Uri
+        // calls it loopback by the name alone.
+        var localhost = new Uri("http://localhost:8200");
+        Assert.True(localhost.IsLoopback);
+
+        Assert.False(VaultHttp.IsLoopback(localhost, _ => [IPAddress.Parse("10.0.0.1")]));
+        Assert.False(VaultHttp.IsLoopback(localhost, _ => [IPAddress.Loopback, IPAddress.Parse("10.0.0.1")]));
+        Assert.False(VaultHttp.IsLoopback(localhost, _ => []));
+        Assert.False(VaultHttp.IsLoopback(localhost, _ => throw new System.Net.Sockets.SocketException()));
+        Assert.True(VaultHttp.IsLoopback(localhost, _ => [IPAddress.Loopback, IPAddress.IPv6Loopback]));
+        // Uri reads "loopback" as localhost, so it is resolved the same way.
+        Assert.False(VaultHttp.IsLoopback(new Uri("http://loopback:8200"), _ => [IPAddress.Parse("10.0.0.1")]));
     }
 
     [Fact]
     public async Task ReadErrorsAsync_ReadsVaultsErrorList_AndGivesUpOnABodyOverTheBound()
     {
-        Assert.Equal(["denied"], await VaultHttp.ReadErrorsAsync(new MemoryStream("""{"errors":["denied"]}"""u8.ToArray()), default));
+        var errors = await VaultHttp.ReadErrorsAsync(new MemoryStream("""{"errors":["denied"]}"""u8.ToArray()), default);
+        Assert.NotNull(errors);
+        Assert.Equal(["denied"], errors);
 
         var endless = new CountingStream(endless: true);
         Assert.Null(await VaultHttp.ReadErrorsAsync(endless, default));

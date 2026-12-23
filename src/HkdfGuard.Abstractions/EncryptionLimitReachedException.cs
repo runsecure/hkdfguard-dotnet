@@ -3,10 +3,11 @@ using System.Security.Cryptography;
 namespace HkdfGuard.Abstractions;
 
 /// <summary>
-/// A key has performed as many encryptions as its cipher safely allows; rotate it. Decryption
-/// still works. Thrown by DataEncryptionKey.Encrypt once a key file has passed its maximum age
-/// (KeyRingBuilder.WithKeyFileMaxAgeDays). A CryptographicException, so code that already catches
-/// one around Encrypt keeps catching it.
+/// A key may not encrypt any more; rotate it. Decryption still works. Thrown by Encrypt once a key
+/// has performed as many encryptions as its cipher safely allows, or once the native policy's
+/// encrypt_max_age_seconds has passed for its DEK. A key file's remedy is a new key file at a
+/// higher version; a ring rotates its ephemeral keys itself. A CryptographicException, so code that
+/// already catches one around Encrypt keeps catching it.
 /// </summary>
 public sealed class EncryptionLimitReachedException : CryptographicException
 {

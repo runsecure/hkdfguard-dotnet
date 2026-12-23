@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
+using HkdfGuard.Abstractions;
 using HkdfGuard.Cache.Test.TestHelpers;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.Diagnostics;
 
 namespace HkdfGuard.Cache.Test;
@@ -9,8 +10,7 @@ namespace HkdfGuard.Cache.Test;
 public class ProtectedCacheCollectionAsyncTests
 {
     private static async Task<ProtectedCache> CreateCacheAsync()
-        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(await AesGcmCryptoProvider.CreateAsync(
-            new FakeKeyWrapper(RandomNumberGenerator.GetBytes(32)), "wrapped"u8.ToArray(), 60))));
+        => new(TestRing.For(new HkdfGuard.DataEncryptionKey.DataEncryptionKey(InMemoryCryptoProvider.Create(AeadAlgorithm.Aes256Gcm))));
 
     [Fact]
     public async Task DecryptAsync_ReturnsFromTheFirstSourceThatHasIt_ForBothOverloads()

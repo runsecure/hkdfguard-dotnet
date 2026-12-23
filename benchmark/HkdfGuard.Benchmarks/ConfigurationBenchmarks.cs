@@ -2,7 +2,7 @@ using BenchmarkDotNet.Attributes;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Benchmarks.Infrastructure;
 using HkdfGuard.Cache;
-using HkdfGuard.CryptoProvider.AesGcm256;
+using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.EncryptedConfiguration;
 using HkdfGuard.Integration.ConfigurationResolver;
@@ -31,7 +31,7 @@ public class ProtectedConfigurationRootBenchmarks
     public async Task GlobalSetup()
     {
         // Encrypted as a release pipeline writes configuration, read through a ring holding that key.
-        using var pipeline = new AesGcmPipelineDataProtector(BenchmarkKeys.LargeFormat(), 1);
+        using var pipeline = new PipelineDataProtector(BenchmarkKeys.LargeFormat(), 1);
         _ring = await BenchmarkKeys.CreateRingAsync(Convert.FromBase64String(pipeline.GetKeyAsBase64().ToString()));
 
         var configuration = new ConfigurationBuilder()

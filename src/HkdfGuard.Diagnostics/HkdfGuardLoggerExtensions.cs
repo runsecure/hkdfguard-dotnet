@@ -17,36 +17,17 @@ public static partial class HkdfGuardLoggerExtensions
     [LoggerMessage(EventId = 2, Level = LogLevel.Error, Message = "{OperationName} failed.")]
     public static partial void OperationFailed(this ILogger logger, string operationName, Exception exception);
 
-    /// <summary>
-    /// A background attempt to re-reveal a key through its key wrapper failed - the KEK may have
-    /// been revoked or become unreachable. Logged on every failure, whatever the refresh-failure
-    /// policy, since under fail-open this is the only sign that the KEK is gone.
-    /// </summary>
-    [LoggerMessage(EventId = 3, Level = LogLevel.Error,
-        Message = "Background key refresh failed ({ConsecutiveFailures} consecutive). Policy: {RefreshFailurePolicy}.")]
-    public static partial void KeyRefreshFailed(this ILogger logger, int consecutiveFailures, string refreshFailurePolicy, Exception exception);
+    // Event IDs 3-5 (the refresh loop's KeyRefreshFailed, KeyAccessSuspended, KeyAccessResumed)
+    // and 11-13 (the key-file age entries) were removed with what logged them; they are not reused.
 
-    /// <summary>
-    /// The refresh-failure limit was reached: the key has been zeroed and every Encrypt/Decrypt
-    /// under it throws until a refresh succeeds.
-    /// </summary>
-    [LoggerMessage(EventId = 4, Level = LogLevel.Critical,
-        Message = "Key access suspended after {ConsecutiveFailures} consecutive failed refreshes; the key has been zeroed and every operation under it fails until a refresh succeeds.")]
-    public static partial void KeyAccessSuspended(this ILogger logger, int consecutiveFailures);
-
-    /// <summary>A refresh succeeded after key access had been suspended; operations resume.</summary>
-    [LoggerMessage(EventId = 5, Level = LogLevel.Information,
-        Message = "Key access resumed: a background refresh succeeded after {ConsecutiveFailures} consecutive failures.")]
-    public static partial void KeyAccessResumed(this ILogger logger, int consecutiveFailures);
-
-    /// <summary>A scheduled rotation added a fresh ephemeral key, which is now the current version.</summary>
+    /// <summary>A rotation (scheduled or early) added a fresh ephemeral key, which is now the current version.</summary>
     [LoggerMessage(EventId = 6, Level = LogLevel.Information,
         Message = "Ephemeral key rotated: version {KeyVersion} is now current.")]
     public static partial void EphemeralKeyRotated(this ILogger logger, int keyVersion);
 
     /// <summary>
-    /// A scheduled rotation could not add a new key; the current version stays in use and the next
-    /// interval tries again.
+    /// A rotation (scheduled or early) could not add a new key; the current version stays in use and
+    /// the next interval, or the next refused encrypt, tries again.
     /// </summary>
     [LoggerMessage(EventId = 7, Level = LogLevel.Error,
         Message = "Ephemeral key rotation failed; version {KeyVersion} stays current until the next attempt.")]
@@ -61,11 +42,11 @@ public static partial class HkdfGuardLoggerExtensions
     public static partial void EphemeralKeyRetired(this ILogger logger, int keyVersion);
 
     /// <summary>
-    /// A key has performed enough encryptions to cross the warning threshold of its AES-GCM
-    /// budget; once it reaches the limit it refuses to encrypt, so rotate it before then.
+    /// A managed key has performed enough encryptions to cross the warning threshold of its
+    /// encryption budget; once it reaches the limit it refuses to encrypt, so rotate it before then.
     /// </summary>
     [LoggerMessage(EventId = 10, Level = LogLevel.Warning,
-        Message = "This key has performed {EncryptionCount} encryptions of its {EncryptionLimit} AES-GCM limit; rotate it before the limit, when it stops encrypting.")]
+        Message = "This key has performed {EncryptionCount} encryptions of its {EncryptionLimit} limit; rotate it before the limit, when it stops encrypting.")]
     public static partial void EncryptionBudgetWarning(this ILogger logger, long encryptionCount, long encryptionLimit);
 
     /// <summary>A retired ephemeral key was removed from the ring but disposing it threw.</summary>
@@ -74,36 +55,48 @@ public static partial class HkdfGuardLoggerExtensions
     public static partial void EphemeralKeyRetirementFailed(this ILogger logger, int keyVersion, Exception exception);
 
     /// <summary>
-    /// The current key file has reached 90% of its maximum age (KeyRingBuilder.WithKeyFileMaxAgeDays);
-    /// at <paramref name="refuseAt"/> it stops encrypting, so deploy a new key file at a higher
-    /// version before then. Logged once per key.
+    /// The current ephemeral key refused to encrypt - its encryption budget or the native policy's
+    /// encrypt_max_age_seconds ran out - so an early rotation has started, ahead of the schedule.
+    /// EphemeralKeyRotated or EphemeralKeyRotationFailed follows.
     /// </summary>
-    public static void KeyFileAgeWarning(this ILogger logger, int keyVersion, string keyFilePath, DateTimeOffset refuseAt)
-        => LogKeyFileAgeWarning(logger, keyFilePath, keyVersion, FormatIsoUtc(refuseAt));
+    [LoggerMessage(EventId = 14, Level = LogLevel.Information,
+        Message = "Early ephemeral key rotation started: version {KeyVersion} can no longer encrypt ({Reason}).")]
+    public static partial void EphemeralKeyRotationStarted(this ILogger logger, int keyVersion, string reason);
 
-    // RefuseAt is passed preformatted so the message is the same in every culture and every port.
-    [LoggerMessage(EventId = 11, EventName = nameof(KeyFileAgeWarning), Level = LogLevel.Warning,
-        Message = "Key file '{KeyFilePath}' (version {KeyVersion}) stops encrypting at {RefuseAt}, when it reaches its maximum age; deploy a new key file at a higher version before then.")]
-    private static partial void LogKeyFileAgeWarning(ILogger logger, string keyFilePath, int keyVersion, string refuseAt);
+    // Events 15-19: a native key's state, logged by HkdfGuard.Native's NativeCryptoProvider - once
+    // per change, never per call. The native library audits each of these too (native §10).
 
     /// <summary>
-    /// The current key file has passed its maximum age and no longer encrypts; values under it
-    /// still decrypt. Logged once per key.
+    /// The native library suspended access to a key: it could not refresh it and its policy fails
+    /// closed. Every call fails until a refresh succeeds.
     /// </summary>
-    [LoggerMessage(EventId = 12, Level = LogLevel.Critical,
-        Message = "Key file '{KeyFilePath}' (version {KeyVersion}) has passed its maximum age and no longer encrypts; values under it still decrypt. Deploy a new key file at a higher version.")]
-    public static partial void KeyFileExpired(this ILogger logger, int keyVersion, string keyFilePath);
+    [LoggerMessage(EventId = 15, Level = LogLevel.Critical,
+        Message = "Key access suspended for {Key}: the native library could not refresh it and its policy fails closed. Calls fail until a refresh succeeds; see the native audit log.")]
+    public static partial void NativeKeyAccessSuspended(this ILogger logger, string key);
+
+    /// <summary>A call under a key the native library had suspended succeeded again.</summary>
+    [LoggerMessage(EventId = 16, Level = LogLevel.Information,
+        Message = "Key access resumed for {Key}.")]
+    public static partial void NativeKeyAccessResumed(this ILogger logger, string key);
+
+    /// <summary>A native key reached its encryption budget: it no longer encrypts, and still decrypts.</summary>
+    [LoggerMessage(EventId = 17, Level = LogLevel.Error,
+        Message = "{Key} has reached its encryption limit: it no longer encrypts; values under it still decrypt.")]
+    public static partial void NativeEncryptionLimitReached(this ILogger logger, string key);
 
     /// <summary>
-    /// The current key file's last write is further ahead of this host's clock than clock skew
-    /// explains (KeyRingBuilder.KeyFileFutureTolerance), so its age can't be trusted and it doesn't
-    /// encrypt; values under it still decrypt. Logged once per key.
+    /// A native key reached the policy's [payloads] encrypt_max_age_seconds: it no longer encrypts,
+    /// and still decrypts.
     /// </summary>
-    [LoggerMessage(EventId = 13, Level = LogLevel.Critical,
-        Message = "Key file '{KeyFilePath}' (version {KeyVersion}) is dated in the future, so its age can't be trusted and it doesn't encrypt; values under it still decrypt. Check the clocks and redeploy the key file.")]
-    public static partial void KeyFileDatedInTheFuture(this ILogger logger, int keyVersion, string keyFilePath);
+    [LoggerMessage(EventId = 18, Level = LogLevel.Critical,
+        Message = "{Key} has passed the native policy's encrypt_max_age_seconds and no longer encrypts; values under it still decrypt. {Remedy}")]
+    public static partial void NativeKeyRotationRequired(this ILogger logger, string key, string remedy);
 
-    // ISO 8601 UTC with milliseconds ("2027-01-02T00:00:00.000Z"), whatever the current culture.
-    private static string FormatIsoUtc(DateTimeOffset value)
-        => value.UtcDateTime.ToString("yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fff'Z'", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>
+    /// A native key is past the policy's [payloads] max_age_seconds, or dated in the future: it
+    /// neither encrypts nor decrypts.
+    /// </summary>
+    [LoggerMessage(EventId = 19, Level = LogLevel.Critical,
+        Message = "{Key} has passed the native policy's max_age_seconds, or its DEK is dated in the future: it no longer encrypts or decrypts.")]
+    public static partial void NativePayloadExpired(this ILogger logger, string key);
 }

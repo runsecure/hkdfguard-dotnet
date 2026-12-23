@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Abstractions;
 
@@ -17,6 +18,14 @@ namespace HkdfGuard.Abstractions;
 /// ring's current key at the moment it is stored, and its entry records that key's version. Decrypt
 /// uses exactly that version, so values stored before a rotation still decrypt while new values use
 /// the new key. The cache never owns or disposes keys; the ring does.
+/// </para>
+/// <para>
+/// <b>An entry under a retired key.</b> Once the ring retires a version (a superseded ephemeral key
+/// whose retention has run out), an entry encrypted under it can never be decrypted again. A lookup
+/// that finds one calls <see cref="TryEvictRetired"/>. A cache that can get the value again - one
+/// that fetches or derives it in <see cref="TryPopulate"/> - overrides that to drop the entry, and
+/// the lookup carries on as for a name not in Data. By default the entry is kept and the lookup
+/// throws KeyNotFoundException.
 /// </para>
 /// <para>
 /// <b>Every entry is bound to its name.</b> Each value is encrypted with Additional Authenticated
@@ -96,6 +105,80 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         return ValueTask.FromResult(TryPopulate(name));
     }
 
+    /// <summary>
+    /// Called when a lookup finds name's entry encrypted under a key version the ring no longer holds,
+    /// so it can never be decrypted again. Override to remove that entry from Data and return true:
+    /// the lookup then carries on as for a name not in Data, through <see cref="TryPopulate"/> or
+    /// <see cref="TryPopulateAsync"/>. Remove it only if it is still that entry
+    /// (Data.TryRemove(KeyValuePair)), so a replacement stored meanwhile is kept. The default keeps it
+    /// and returns false, and the lookup throws KeyNotFoundException: right for a cache that has
+    /// nowhere to get the value again.
+    /// </summary>
+    /// <param name="name">The name looked up</param>
+    /// <param name="entry">Its entry, under a retired key version</param>
+    /// <returns>True if the entry was removed and the lookup should go on as a miss</returns>
+    protected virtual bool TryEvictRetired(string name, KeyTrackingValue entry) => false;
+
+    /// <summary>Whether the ring still holds <paramref name="version"/>.</summary>
+    protected bool IsKeyVersionRegistered(int version) => keyRing.TryGet(version, out _);
+
+    /// <summary>
+    /// Re-encrypts, under the ring's current key, every entry whose version is older than the
+    /// current one but still registered, so it outlives that version's retirement. Call it when the
+    /// ring rotates (see IKeyRing.AddRotationCallback). Each entry is replaced only if it is still
+    /// the one read, so a value stored meanwhile is kept. An entry that fails is left as it was and
+    /// its exception returned; the rest are still re-encrypted. Each plaintext is held in memory
+    /// that is zeroed afterwards, as in Decrypt.
+    /// </summary>
+    /// <returns>The failures, by entry; empty when every entry was re-encrypted</returns>
+    protected IReadOnlyList<Exception> ReEncryptUnderCurrentKey()
+    {
+        int current;
+        try
+        {
+            current = keyRing.CurrentVersion;
+        }
+        catch (InvalidOperationException)
+        {
+            return [];
+        }
+
+        List<Exception>? failures = null;
+        foreach (var (name, entry) in Data)
+        {
+            if (entry.KeyVersion == current || !IsKeyVersionRegistered(entry.KeyVersion))
+                continue;
+
+            try
+            {
+                Data.TryUpdate(name, ReEncrypt(name, entry), entry);
+            }
+            catch (Exception ex)
+            {
+                (failures ??= []).Add(ex);
+            }
+        }
+
+        return failures ?? (IReadOnlyList<Exception>)[];
+    }
+
+    private KeyTrackingValue ReEncrypt(string name, KeyTrackingValue entry)
+    {
+        var maxLength = AeadValue.GetMaxPlaintextLength(entry.Value.Length);
+        Span<byte> plaintext = maxLength <= ArrayUtility.MaxStackBytes
+            ? stackalloc byte[maxLength]
+            : ArrayUtility.AllocatePinned<byte>(maxLength);
+        try
+        {
+            var written = DecryptEntry(name, entry, plaintext);
+            return Encrypt(name, plaintext[..written]);
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(plaintext);
+        }
+    }
+
     /// <inheritdoc/>
     /// <exception cref="KeyNotFoundException">The entry's key version is no longer in the ring</exception>
     public int Decrypt(string name, Span<byte> result)
@@ -169,7 +252,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     {
         if (TryGetEntry(name, out var entry))
         {
-            maxLength = entry.Value.Length;
+            maxLength = AeadValue.GetMaxPlaintextLength(entry.Value.Length);
             return true;
         }
 
@@ -179,7 +262,9 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
 
     /// <inheritdoc/>
     public async ValueTask<int> GetMaxDecryptedLengthAsync(string name, CancellationToken cancellationToken = default)
-        => (await GetEntryAsync(name, cancellationToken).ConfigureAwait(false))?.Value.Length ?? 0;
+        => await GetEntryAsync(name, cancellationToken).ConfigureAwait(false) is { } entry
+            ? AeadValue.GetMaxPlaintextLength(entry.Value.Length)
+            : 0;
 
     private static System.Diagnostics.Activity? StartDecryptActivity(string name)
     {
@@ -201,18 +286,17 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
 
     private int DecryptEntry(string name, KeyTrackingValue entry, Span<char> result)
     {
-        // AEAD ciphertext is always at least as long as the plaintext it encloses, so
-        // entry.Value.Length is a safe upper bound for the decrypted UTF8 byte count. On the
-        // stack, or pinned when too large: never somewhere the GC can copy it, nor a pooled
-        // array another caller would later be handed.
-        var encrypted = entry.Value;
-        Span<byte> plaintextBytes = encrypted.Length <= ArrayUtility.MaxStackBytes
-            ? stackalloc byte[encrypted.Length]
-            : ArrayUtility.AllocatePinned<byte>(encrypted.Length);
+        // An upper bound on the decrypted UTF8 byte count, from the value's length. On the stack,
+        // or pinned when too large: never somewhere the GC can copy it, nor a pooled array another
+        // caller would later be handed.
+        var maxLength = AeadValue.GetMaxPlaintextLength(entry.Value.Length);
+        Span<byte> plaintextBytes = maxLength <= ArrayUtility.MaxStackBytes
+            ? stackalloc byte[maxLength]
+            : ArrayUtility.AllocatePinned<byte>(maxLength);
         try
         {
             var decryptedLength = DecryptEntry(name, entry, plaintextBytes);
-            return Encoding.UTF8.GetChars(plaintextBytes[..decryptedLength], result);
+            return Utf8Plaintext.GetChars(plaintextBytes[..decryptedLength], result);
         }
         finally
         {
@@ -222,7 +306,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
 
     private bool TryGetEntry(string name, out KeyTrackingValue entry)
     {
-        if (Data.TryGetValue(name, out entry!))
+        if (Data.TryGetValue(name, out entry!) && !WasEvictedAsRetired(name, ref entry))
             return true;
 
         if (TryPopulate(name) && Data.TryGetValue(name, out entry!))
@@ -234,12 +318,29 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
 
     private async ValueTask<KeyTrackingValue?> GetEntryAsync(string name, CancellationToken cancellationToken)
     {
-        if (Data.TryGetValue(name, out var entry))
+        if (Data.TryGetValue(name, out var entry) && !WasEvictedAsRetired(name, ref entry))
             return entry;
 
         return await TryPopulateAsync(name, cancellationToken).ConfigureAwait(false) && Data.TryGetValue(name, out entry)
             ? entry
             : null;
+    }
+
+    // True when entry's key version has been retired and the cache dropped it, so the lookup goes on
+    // as a miss - unless a concurrent lookup has already stored a live replacement, which entry is
+    // then set to. An entry kept under a retired version fails in DecryptEntry with KeyNotFoundException.
+    private bool WasEvictedAsRetired(string name, ref KeyTrackingValue entry)
+    {
+        if (IsKeyVersionRegistered(entry.KeyVersion) || !TryEvictRetired(name, entry))
+            return false;
+
+        if (Data.TryGetValue(name, out var replacement) && IsKeyVersionRegistered(replacement.KeyVersion))
+        {
+            entry = replacement;
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

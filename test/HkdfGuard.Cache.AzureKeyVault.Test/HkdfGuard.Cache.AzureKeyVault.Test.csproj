@@ -12,7 +12,7 @@
     <ProjectReference Include="..\..\src\HkdfGuard.Cache.AzureKeyVault\HkdfGuard.Cache.AzureKeyVault.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.Cache\HkdfGuard.Cache.csproj" />
     <ProjectReference Include="..\..\src\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
-    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.AesGcm256\HkdfGuard.CryptoProvider.AesGcm256.csproj" />
+    <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj" />
   </ItemGroup>
 
 </Project>

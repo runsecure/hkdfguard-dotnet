@@ -299,12 +299,24 @@ public class VaultClientTests
     [InlineData("[1]")]
     [InlineData("""{"a":""")]
     [InlineData("not json")]
-    public async Task AResponseThatIsntAJsonObject_FailsWithJsonException(string body)
+    public async Task AResponseThatIsntAJsonObject_FailsWithInvalidData_QuotingNothing(string body)
     {
         using var t = await TestClient.CreateAsync();
         t.Vault.Then(HttpStatusCode.OK, body);
 
-        await Assert.ThrowsAnyAsync<JsonException>(() => t.Client.ReadAsync("a"));
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => t.Client.ReadAsync("a"));
+        Assert.Null(e.InnerException);
+    }
+
+    // A converter's message would quote the server's string; the client's quotes neither it nor the reader's.
+    [Fact]
+    public async Task ABadDateTime_IsNotQuoted()
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Then(HttpStatusCode.OK, """{"wrap_info":{"token":"hvs.w","creation_time":"SECRET-VALUE"}}""");
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => t.Client.ReadAsync("a"));
+        Assert.DoesNotContain("SECRET", e.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -446,7 +458,7 @@ public class VaultClientTests
         using var t = await TestClient.CreateAsync();
         t.Vault.Then(HttpStatusCode.OK, body);
 
-        await Assert.ThrowsAsync<JsonException>(() => t.Client.ReadAsync("a"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => t.Client.ReadAsync("a"));
     }
 
     [Fact]
@@ -475,17 +487,17 @@ public class VaultClientTests
     [Theory]
     [InlineData(HttpStatusCode.InternalServerError, """{"errors":["error1", "error2"]}""", new[] { "error1", "error2" }, null, "500 Internal Server Error: error1, error2")]
     [InlineData(HttpStatusCode.Gone, """{"error":"single error"}""", new[] { "single error" }, null, "410 Gone: single error")]
-    [InlineData(HttpStatusCode.NotFound, """{"data":{"key1":"value1"}}""", new string[0], """{"data":{"key1":"value1"}}""", """404 Not Found: {"data":{"key1":"value1"}}""")]
-    [InlineData(HttpStatusCode.NotFound, """{"errors":[]}""", new string[0], """{"errors":[]}""", """404 Not Found: {"errors":[]}""")]
-    [InlineData(HttpStatusCode.BadRequest, """{"errors":[1, "x"]}""", new string[0], """{"errors":[1, "x"]}""", """400 Bad Request: {"errors":[1, "x"]}""")]
-    [InlineData((HttpStatusCode)418, "this is just a string", new string[0], "this is just a string", "418 I'm a teapot: this is just a string")]
+    [InlineData(HttpStatusCode.NotFound, """{"data":{"key1":"value1"}}""", new string[0], """{"data":{"key1":"value1"}}""", "404 Not Found: the response isn't Vault's error list (26 bytes, in RawResponseBytes)")]
+    [InlineData(HttpStatusCode.NotFound, """{"errors":[]}""", new string[0], """{"errors":[]}""", "404 Not Found: the response isn't Vault's error list (13 bytes, in RawResponseBytes)")]
+    [InlineData(HttpStatusCode.BadRequest, """{"errors":[1, "x"]}""", new string[0], """{"errors":[1, "x"]}""", "400 Bad Request: the response isn't Vault's error list (19 bytes, in RawResponseBytes)")]
+    [InlineData((HttpStatusCode)418, "this is just a string", new string[0], "this is just a string", "418 I'm a teapot: the response isn't Vault's error list (21 bytes, in RawResponseBytes)")]
     [InlineData(HttpStatusCode.Forbidden, "", new string[0], null, "403 Forbidden")]
-    [InlineData(HttpStatusCode.BadRequest, """{"error":5}""", new string[0], """{"error":5}""", """400 Bad Request: {"error":5}""")]
-    [InlineData(HttpStatusCode.BadRequest, """{"errors":"one"}""", new string[0], """{"errors":"one"}""", """400 Bad Request: {"errors":"one"}""")]
-    [InlineData(HttpStatusCode.BadRequest, """{"other":[1],"error":""}""", new string[0], """{"other":[1],"error":""}""", """400 Bad Request: {"other":[1],"error":""}""")]
-    [InlineData(HttpStatusCode.BadRequest, """["x"]""", new string[0], """["x"]""", """400 Bad Request: ["x"]""")]
+    [InlineData(HttpStatusCode.BadRequest, """{"error":5}""", new string[0], """{"error":5}""", "400 Bad Request: the response isn't Vault's error list (11 bytes, in RawResponseBytes)")]
+    [InlineData(HttpStatusCode.BadRequest, """{"errors":"one"}""", new string[0], """{"errors":"one"}""", "400 Bad Request: the response isn't Vault's error list (16 bytes, in RawResponseBytes)")]
+    [InlineData(HttpStatusCode.BadRequest, """{"other":[1],"error":""}""", new string[0], """{"other":[1],"error":""}""", "400 Bad Request: the response isn't Vault's error list (24 bytes, in RawResponseBytes)")]
+    [InlineData(HttpStatusCode.BadRequest, """["x"]""", new string[0], """["x"]""", "400 Bad Request: the response isn't Vault's error list (5 bytes, in RawResponseBytes)")]
     [InlineData((HttpStatusCode)199, "", new string[0], null, "199 199")]
-    public async Task VaultsRefusals_FailWithItsErrors_OrItsBody(HttpStatusCode status, string body, string[] errors, string? raw, string message)
+    public async Task VaultsRefusals_FailWithItsErrors_OrItsBodyKeptOutOfTheMessage(HttpStatusCode status, string body, string[] errors, string? raw, string message)
     {
         // Every attempt refused alike: a 500 is retried.
         using var t = await TestClient.CreateAsync();

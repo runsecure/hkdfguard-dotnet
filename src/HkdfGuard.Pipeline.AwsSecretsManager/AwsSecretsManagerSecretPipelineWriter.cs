@@ -1,9 +1,11 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Amazon.Runtime;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Pipeline.AwsSecretsManager;
 
@@ -14,12 +16,16 @@ namespace HkdfGuard.Pipeline.AwsSecretsManager;
 /// independent of HkdfGuard.Cache.AwsSecretsManager's runtime cache, and of any key ring, with its
 /// own client. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
 /// <code>
-/// using var protector = new AesGcmPipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3);
+/// using var protector = new PipelineDataProtector(new DefaultFormatProvider(), keyVersion: 3,
+///     AeadAlgorithm.Aes256Gcm); // or AeadAlgorithm.ChaCha20Poly1305
 /// using var writer = new AwsSecretsManagerSecretPipelineWriter(protector,
 ///     ["prod/app#username", "prod/app#password", "prod/api-key"]);
 /// await writer.PullSecretsAsync();
 /// writer.WriteProtectedSecretFiles(@"C:\HkdfGuardSecrets\myapp");
-/// // Then hand protector.GetKeyAsBase64() to the wrap tool, and register the key at version 3.
+/// // Then pipe the DEK to hkdfguard - wrap --dek-stdin on the host, or seal-dek --dek-stdin here
+/// // for signed delivery - with await protector.WriteDekAsync(stdin), and deploy the host's
+/// // KeyFiles entry with it: Version 3, the key file's Path, and Algorithm protector.Algorithm.
+/// // The DEK goes nowhere else: never to a secret store, a pipeline variable, an artifact or a log.
 /// </code>
 /// <para>
 /// A secret name is a Secrets Manager secret name, optionally with a key after '#': "prod/api-key"
@@ -55,12 +61,15 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
     /// <exception cref="ArgumentNullException">protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name Secrets
     /// Manager can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or
-    /// two with the same file name, in any case</exception>
+    /// two with the same file name, in any case; or config logs responses (LogResponse)</exception>
+    /// <exception cref="InvalidOperationException">AWSConfigs.LoggingConfig.LogResponses isn't Never:
+    /// either would log an error response's body, which can hold a secret's value</exception>
     public AwsSecretsManagerSecretPipelineWriter(IPipelineDataProtector protector, IList<string> secretNames,
         AmazonSecretsManagerConfig? config = null, AWSCredentials? credentials = null)
         : base(protector, secretNames, IsValidSecretName)
     {
         config ??= new AmazonSecretsManagerConfig();
+        AwsClientChecks.Check(config);
         _client = credentials is null
             ? new PipelineSecretsManagerClient(config)
             : new PipelineSecretsManagerClient(credentials, config);
@@ -90,13 +99,15 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
     protected override async Task ReadSecretAsync(string name, IReadOnlyList<SecretRequest> requests, IDictionary<string, string> values,
         CancellationToken cancellationToken)
     {
+        AwsClientChecks.CheckProcessWide();
+
         // Filled by the client's capture handler, from the body in pinned memory; the response the
         // SDK unmarshals holds nothing, so it isn't read here.
         var read = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var request = new PipelineGetSecretValueRequest(body =>
         {
             read.Clear();
-            ProtectValues(body, requests, read);
+            ProtectValues(body, name, requests, read);
         })
         {
             SecretId = name,
@@ -116,10 +127,12 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
             values.Add(fileName, value);
     }
 
-    // Encrypts the top-level SecretString of a GetSecretValue body, and each requested key it holds.
-    private void ProtectValues(ReadOnlySpan<byte> body, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
+    // Encrypts the top-level SecretString of a GetSecretValue body, and each requested key it holds,
+    // once the body's Name shows it answers the request for name.
+    private void ProtectValues(ReadOnlySpan<byte> body, string name, IReadOnlyList<SecretRequest> requests, Dictionary<string, string> values)
     {
         var reader = new Utf8JsonReader(body);
+        string? answered = null;
         try
         {
             if (!StartsObject(ref reader))
@@ -127,6 +140,14 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
 
             while (NextProperty(ref reader))
             {
+                if (reader.ValueTextEquals("Name"))
+                {
+                    reader.Read();
+                    answered = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    reader.Skip();
+                    continue;
+                }
+
                 var isText = reader.ValueTextEquals("SecretString");
                 var isBinary = !isText && reader.ValueTextEquals("SecretBinary");
                 reader.Read();
@@ -140,6 +161,14 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
                     throw new InvalidDataException("A SecretBinary can't be protected: the pipeline protector encrypts text.");
 
                 ProtectSecretString(ref reader, requests, values);
+            }
+
+            // Secrets Manager's names are case-sensitive, so the answer must match exactly. The values
+            // are encrypted already; dropping them keeps them from being handed over under name.
+            if (!string.Equals(answered, name, StringComparison.Ordinal))
+            {
+                values.Clear();
+                throw new CryptographicException($"Secrets Manager answered a request for secret '{name}' with another secret.");
             }
         }
         catch (JsonException e)

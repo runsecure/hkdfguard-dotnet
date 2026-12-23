@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.SecureFile;
 
@@ -35,9 +36,15 @@ internal static unsafe partial class UnixNative
     private const ushort SymbolicLink = 0xA000;  // S_IFLNK
     private const ushort PermissionMask = 0x0FFF;
 
+    // Before any import here is resolved: libc.so.6 and libSystem are loaded only from the system.
+    static UnixNative() => SystemLibraryResolver.EnsureRegistered();
+
+    private const int EPERM = 1;
     private const int ENOENT = 2;
     private const int EACCES = 13;
     private const int ENOTDIR = 20;
+    private const int ENODATA = 61;
+    private const int ENOTSUP = 95;
 
     /// <summary>
     /// Describes the path itself, never what a symbolic link points to. Null when nothing is there
@@ -58,8 +65,72 @@ internal static unsafe partial class UnixNative
         };
     }
 
+    // O_RDONLY is 0 on both; O_CLOEXEC differs.
+    private const int LinuxOpenCloseOnExec = 0x80000;
+    private const int MacOsOpenCloseOnExec = 0x1000000;
+    private const int EINTR = 4;
+
+    /// <summary>
+    /// <paramref name="path"/> opened read-only with open(2), close-on-exec, as a handle .NET takes
+    /// no lock through. FileStream's own open takes a shared flock (LOCK_SH | LOCK_NB) that fails
+    /// while anyone else who can open the file holds an exclusive one, so any reader could stop it
+    /// being read.
+    /// </summary>
+    /// <exception cref="FileNotFoundException">Nothing is there.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read it.</exception>
+    /// <exception cref="IOException">It could not be opened.</exception>
+    public static Microsoft.Win32.SafeHandles.SafeFileHandle OpenForReading(string path)
+    {
+        var flags = OperatingSystem.IsLinux() ? LinuxOpenCloseOnExec : MacOsOpenCloseOnExec;
+        int fd;
+        do
+        {
+            fd = OperatingSystem.IsLinux() ? LinuxOpen(path, flags) : MacOsOpen(path, flags);
+        }
+        while (fd < 0 && Marshal.GetLastPInvokeError() == EINTR);
+
+        if (fd >= 0)
+            return new Microsoft.Win32.SafeHandles.SafeFileHandle(fd, ownsHandle: true);
+
+        var errno = Marshal.GetLastPInvokeError();
+        throw errno switch
+        {
+            ENOENT or ENOTDIR => new FileNotFoundException($"Could not find file '{path}'.", path),
+            EACCES or EPERM => new UnauthorizedAccessException($"Access to the path '{path}' is denied."),
+            _ => new IOException($"Could not open '{path}' (errno {errno})."),
+        };
+    }
+
     /// <summary>A symbolic link's target, exactly as stored (possibly relative).</summary>
     public static string? ReadLink(string path) => new FileInfo(path).LinkTarget;
+
+    private const int EEXIST = 17; // the same on Linux and macOS
+
+    /// <summary>
+    /// Gives the file at <paramref name="existing"/> a second name, <paramref name="newPath"/>, with
+    /// link(2), which fails if anything - a file, a folder, a symbolic link, dangling or not - is
+    /// already at newPath. The no-replace half of a rename that never replaces: File.Move with
+    /// overwrite false checks first and then renames, replacing whatever arrived in between.
+    /// </summary>
+    /// <exception cref="IOException">Something is already at newPath, or the link failed (a file
+    /// system without hard links among the reasons).</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not create it.</exception>
+    public static void Link(string existing, string newPath)
+    {
+        if ((OperatingSystem.IsLinux() ? LinuxLink(existing, newPath) : MacOsLink(existing, newPath)) == 0)
+            return;
+
+        var errno = Marshal.GetLastPInvokeError();
+        throw errno switch
+        {
+            EEXIST => new IOException($"'{newPath}' already exists."),
+            EACCES or EPERM => new UnauthorizedAccessException($"Access to the path '{newPath}' is denied."),
+            _ => new IOException($"Could not link '{newPath}' (errno {errno})."),
+        };
+    }
+
+    /// <summary>The process's effective user id (geteuid), which owns what it creates.</summary>
+    public static uint EffectiveUserId => OperatingSystem.IsLinux() ? LinuxGetEffectiveUserId() : MacOsGetEffectiveUserId();
 
     private static int LinuxStatus(string path, out UnixFileStatus status)
     {
@@ -74,7 +145,30 @@ internal static unsafe partial class UnixNative
             throw new IOException($"statx('{path}') did not report the file's type, mode and owner.");
 
         status = Decode(*(ushort*)(buffer + 28), *(uint*)(buffer + 20), *(uint*)(buffer + 24));
+        // A symbolic link's own ACL decides nothing (Linux gives links none): only its owner is
+        // checked, then its target.
+        if (status.Type != UnixFileType.SymbolicLink)
+            status = status with { AclWriteGrants = LinuxAclWriteGrants(path) };
         return 0;
+    }
+
+    // The path's own POSIX access ACL, read without following a link (lgetxattr).
+    private static AclWriteGrant[] LinuxAclWriteGrants(string path)
+    {
+        // An ACL is a 4-byte header and 8 bytes an entry; far fewer than this many entries fit.
+        const int MaxLength = 4 + (8 * 1024);
+        var buffer = stackalloc byte[MaxLength];
+        var length = lgetxattr(path, LinuxAcl.AccessAttribute, buffer, MaxLength);
+        if (length >= 0)
+            return LinuxAcl.WriteGrants(new ReadOnlySpan<byte>(buffer, (int)length), path);
+
+        var errno = Marshal.GetLastPInvokeError();
+        return errno switch
+        {
+            // No ACL; a file system without them; a path that vanished, which the next look-up sees.
+            ENODATA or ENOTSUP or ENOENT => [],
+            _ => throw new IOException($"Could not read the access control list of '{path}' (errno {errno})."),
+        };
     }
 
     private static int MacOsStatus(string path, out UnixFileStatus status)
@@ -92,6 +186,9 @@ internal static unsafe partial class UnixNative
         }
 
         status = Decode(*(ushort*)(buffer + 4), *(uint*)(buffer + 16), *(uint*)(buffer + 20));
+        // A symbolic link's own ACL decides nothing: only its owner is checked, then its target.
+        if (status.Type != UnixFileType.SymbolicLink && OperatingSystem.IsMacOS())
+            status = status with { AclWriteGrants = MacOsAcl.WriteGrants(path) };
         return 0;
     }
 
@@ -107,14 +204,41 @@ internal static unsafe partial class UnixNative
         return new UnixFileStatus(uid, gid, (UnixFileMode)(mode & PermissionMask), type);
     }
 
-    // Without AssemblyDirectory the runtime calls dlopen with the bare name, which matches the
-    // libc.so.6 the process already has; its default would first try one beside this assembly by
-    // absolute path, which a copy planted in the application folder could answer. (lstat below is
-    // already an absolute path.)
+    // SystemLibraryResolver loads libc.so.6 by its bare name, which the dynamic linker matches to the
+    // copy the process already has. DefaultDllImportSearchPaths alone isn't enough: the runtime
+    // tries the application's native search directories - a self-contained application's folder -
+    // before it looks at the attribute, so a copy planted there was loaded (finding L1). The
+    // attribute stays as a second line, should a resolver ever decline.
     [LibraryImport(LinuxLibC, EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static partial int statx(int dirfd, string path, int flags, uint mask, byte* buffer);
 
+    [LibraryImport(LinuxLibC, EntryPoint = "lgetxattr", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial nint lgetxattr(string path, string name, byte* value, nuint size);
+
+    // open is variadic; without O_CREAT its mode argument is never read, so none is passed.
+    [LibraryImport(LinuxLibC, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial int LinuxOpen(string path, int flags);
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MacOsOpen(string path, int flags);
+
     [LibraryImport(MacOsLibSystem, EntryPoint = "lstat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int lstat(string path, byte* buffer);
+
+    [LibraryImport(LinuxLibC, EntryPoint = "link", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial int LinuxLink(string existing, string newPath);
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "link", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MacOsLink(string existing, string newPath);
+
+    [LibraryImport(LinuxLibC, EntryPoint = "geteuid")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial uint LinuxGetEffectiveUserId();
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "geteuid")]
+    private static partial uint MacOsGetEffectiveUserId();
 }

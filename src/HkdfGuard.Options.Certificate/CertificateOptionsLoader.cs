@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 using HkdfGuard.SecureFile;
 using Microsoft.Extensions.Options;
 
@@ -22,9 +23,10 @@ namespace HkdfGuard.Options.Certificate;
 /// say - and the key itself is never in the process.</item>
 /// <item>A file (<see cref="CertificateOptions.File"/>) is read with its password, which is
 /// decrypted from the password source into pinned memory only while the key is read, and zeroed at
-/// once; it is never a string. A PKCS#12 key is imported non-exportable and not persisted. On
-/// Windows a PEM key, which .NET imports as an ephemeral key that SChannel can't use as a TLS
-/// server's, is moved into the same kind of key by an export, zeroed at once, and an import.</item>
+/// once; it is never a string. A PKCS#12 key is imported non-exportable, and not into the user's
+/// own key store. On Windows a PEM key, which .NET imports as an ephemeral key that SChannel can't
+/// use as a TLS server's, is moved into the same kind of key by an export, zeroed at once, and an
+/// import.</item>
 /// </list>
 /// Every file - a PKCS#12 file, a PEM certificate or key, a Linux certificate file - is read through
 /// TrustedFile with the loader's <see cref="KeyFileTrust"/>: refused unless only administrators and
@@ -32,11 +34,20 @@ namespace HkdfGuard.Options.Certificate;
 /// read into pinned memory zeroed once parsed. Whatever the source, a certificate that isn't valid
 /// now, that has no private key when one is required, or that doesn't have
 /// <see cref="CertificateOptions.Thumbprint"/>'s thumbprint when one is set, is refused.
+/// <para>
+/// <b>Dispose the certificate once it is no longer used.</b> On Windows, a file's private key is
+/// held in a temporary key container of the user's, and on macOS any private key is held in a
+/// temporary keychain file; each is deleted only when the certificate is disposed. .NET runs no
+/// finalizers at exit, so a certificate that isn't disposed leaves it on disk - as does a process
+/// that crashes. (On Linux the key is only in memory.)
+/// </para>
 /// </summary>
 public sealed class CertificateOptionsLoader
 {
     // Not Exportable, so the key can't be exported again; not PersistKeySet, so on Windows the key
-    // the import writes is deleted when the certificate is disposed.
+    // the import writes is deleted when the certificate is disposed (and only then). Not
+    // EphemeralKeySet: SChannel can't present an ephemeral key as a TLS server's, and macOS doesn't
+    // support it.
     private const X509KeyStorageFlags KeyStorage = X509KeyStorageFlags.DefaultKeySet;
 
     // Far more than any certificate chain or key file holds; a wrong path can't make a read run on.
@@ -80,7 +91,9 @@ public sealed class CertificateOptionsLoader
 
     /// <summary>
     /// Opens the certificate options describes, reading a file's password synchronously - blocking,
-    /// for a remote password source, until it answers.
+    /// for a remote password source, until it answers. The certificate is the caller's: dispose it
+    /// once no longer used, which deletes its key's temporary key container (Windows) or keychain
+    /// file (macOS).
     /// </summary>
     /// <param name="options">What to open</param>
     /// <param name="name">The options' name, for named options; it is only reported in a validation failure.</param>
@@ -243,16 +256,21 @@ public sealed class CertificateOptionsLoader
         if (file.Format == CertificateFileFormat.Pkcs12)
         {
             return await TrustedFile.ReadAsync(file.Path!, _fileTrust, MaxFileBytes,
-                data => X509CertificateLoader.LoadPkcs12(data, Password(password, passwordLength), KeyStorage),
+                data =>
+                {
+                    // Without a MAC, or with a key in a plain keyBag, the password protects nothing.
+                    if (!file.AllowUnprotectedPrivateKey && Pkcs12Protection.Unprotected(data) is { } reason)
+                        throw new CryptographicException(
+                            $"File.Path isn't protected by its password: {reason}. Set File.AllowUnprotectedPrivateKey to accept it, for development only.");
+                    return X509CertificateLoader.LoadPkcs12(data, Password(password, passwordLength), KeyStorage);
+                },
                 cancellationToken).ConfigureAwait(false);
         }
 
-        // The certificate holds nothing secret.
-        var certificateBytes = await TrustedFile.ReadAsync(file.Path!, _fileTrust, MaxFileBytes, cancellationToken).ConfigureAwait(false);
         if (!requirePrivateKey)
-            return X509CertificateLoader.LoadCertificate(certificateBytes);
+            return await ReadCertificateFileAsync(file.Path!, "File.Path", X509CertificateLoader.LoadCertificate, cancellationToken).ConfigureAwait(false);
 
-        var certificatePem = Encoding.UTF8.GetString(certificateBytes);
+        var certificatePem = await ReadCertificateFileAsync(file.Path!, "File.Path", data => Encoding.UTF8.GetString(data), cancellationToken).ConfigureAwait(false);
         var certificate = await TrustedFile.ReadAsync(file.KeyPath!, _fileTrust, MaxFileBytes,
             key => FromPem(certificatePem, key, file.PasswordSecretName is null ? null : password, passwordLength),
             cancellationToken).ConfigureAwait(false);
@@ -314,13 +332,97 @@ public sealed class CertificateOptionsLoader
     private async ValueTask<X509Certificate2> FromProviderAsync(LinuxOpenSslProviderOptions linux, bool requirePrivateKey,
         CancellationToken cancellationToken)
     {
-        var certificate = X509CertificateLoader.LoadCertificate(
-            await TrustedFile.ReadAsync(linux.CertificateFile!, _fileTrust, MaxFileBytes, cancellationToken).ConfigureAwait(false));
+        var certificate = await ReadCertificateFileAsync(linux.CertificateFile!, "Linux.CertificateFile",
+            X509CertificateLoader.LoadCertificate, cancellationToken).ConfigureAwait(false);
         if (!requirePrivateKey)
             return certificate;
 
         using (certificate)
-            return WithProviderKey(certificate, linux.Provider, linux.KeyUri!);
+        {
+            // A path (validation allows one for tpm2 only) is read by the provider itself, so it is
+            // checked here first as every other file is: trusted, and a TPM key blob - which only the
+            // TPM can use - rather than a key in the clear.
+            if (linux.KeyUri!.StartsWith('/'))
+            {
+                // In pinned memory, zeroed once checked: it may be a key in the clear.
+                if (!await TrustedFile.ReadAsync(linux.KeyUri, _fileTrust, MaxFileBytes, IsTpmKeyBlob, cancellationToken).ConfigureAwait(false))
+                    throw new CryptographicException(
+                        "Linux.KeyUri names a file that isn't a TPM key blob (TSS2 PRIVATE KEY); a key in the clear belongs in File, with a password.");
+            }
+
+            return WithProviderKey(certificate, linux.Provider, linux.KeyUri);
+        }
+    }
+
+    // The TCG's TPM 2.0 key file: PEM "TSS2 PRIVATE KEY", or the DER sequence it encodes, which starts
+    // with the key's type - loadable (2.23.133.10.1.3), importable (.4) or sealed (.5). Read where it
+    // lies, never as a string or an unzeroed copy: a misconfigured KeyUri may name a key in the clear.
+    internal static bool IsTpmKeyBlob(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length > 0 && blob[0] != 0x30)
+        {
+            if (!PemEncoding.TryFindUtf8(blob, out var fields) || !blob[fields.Label].SequenceEqual("TSS2 PRIVATE KEY"u8))
+                return false;
+
+            // Base64 is ASCII, so each byte is one char; pinned and zeroed, as is what it decodes to.
+            var base64 = blob[fields.Base64Data];
+            var chars = ArrayUtility.AllocatePinned<char>(base64.Length);
+            var decoded = ArrayUtility.AllocatePinned<byte>(fields.DecodedDataLength);
+            try
+            {
+                for (var i = 0; i < base64.Length; i++)
+                    chars[i] = (char)base64[i];
+                return Convert.TryFromBase64Chars(chars, decoded, out var written) && IsTpmKeyDer(decoded.AsSpan(0, written));
+            }
+            finally
+            {
+                ArrayUtility.ZeroMemory(chars.AsSpan());
+                ArrayUtility.ZeroMemory(decoded);
+            }
+        }
+
+        return IsTpmKeyDer(blob);
+    }
+
+    private static bool IsTpmKeyDer(ReadOnlySpan<byte> der)
+    {
+        try
+        {
+            System.Formats.Asn1.AsnDecoder.ReadSequence(der, System.Formats.Asn1.AsnEncodingRules.DER, out var offset, out var length, out _);
+            var type = System.Formats.Asn1.AsnDecoder.ReadObjectIdentifier(der.Slice(offset, length), System.Formats.Asn1.AsnEncodingRules.DER, out _);
+            return type is "2.23.133.10.1.3" or "2.23.133.10.1.4" or "2.23.133.10.1.5";
+        }
+        catch (System.Formats.Asn1.AsnContentException)
+        {
+            return false;
+        }
+    }
+
+    // A certificate file - which holds nothing secret - read in pinned memory, zeroed once parse
+    // returns, and refused if it holds a private key: a combined certificate-and-key PEM given as the
+    // certificate would otherwise put the key in a string or an unzeroed array. The key belongs in
+    // its own file (File.KeyPath), or in the provider.
+    private ValueTask<T> ReadCertificateFileAsync<T>(string path, string setting, Func<ReadOnlySpan<byte>, T> parse, CancellationToken cancellationToken)
+        => TrustedFile.ReadAsync(path, _fileTrust, MaxFileBytes, data =>
+        {
+            if (HoldsPrivateKey(data))
+                throw new CryptographicException(
+                    $"{setting} holds a private key. Give the certificate alone there, and the key in its own file or provider.");
+            return parse(data);
+        }, cancellationToken);
+
+    // Whether any PEM block in data is a private key ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY",
+    // "RSA PRIVATE KEY", "EC PRIVATE KEY", ...).
+    internal static bool HoldsPrivateKey(ReadOnlySpan<byte> data)
+    {
+        while (PemEncoding.TryFindUtf8(data, out var fields))
+        {
+            if (data[fields.Label].EndsWith("PRIVATE KEY"u8))
+                return true;
+            data = data[fields.Location.End..];
+        }
+
+        return false;
     }
 
     // Linux only, which validation has checked: OpenSSL providers are how .NET reaches a key it

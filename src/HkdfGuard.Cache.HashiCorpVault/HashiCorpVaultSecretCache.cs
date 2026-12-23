@@ -77,12 +77,16 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
     private readonly string? _namespace;
     private readonly string _readPrefix;
     private readonly string[] _dataPath;
+    private readonly string[] _envelopePath;
     private readonly string _defaultKey;
 
     /// <param name="address">Vault's address, e.g. https://vault.example.com:8200 - the same value
     /// as VAULT_ADDR. Must be https, except on a loopback address (a local Vault Agent or dev server).
     /// A path, if any, is kept as a prefix (Vault behind a reverse proxy).</param>
-    /// <param name="tokenProvider">Supplies the token every read is made with, protected by tokenProtector.</param>
+    /// <param name="tokenProvider">Supplies the token every read is made with, protected by tokenProtector.
+    /// A <see cref="StaticVaultToken"/> is kept encrypted under keyRing's current key as it rotates
+    /// (<see cref="StaticVaultToken.KeepCurrent"/>), so it outlives the key it was protected under;
+    /// any other provider must do that itself, or protect afresh for each request.</param>
     /// <param name="tokenProtector">Decrypts the token tokenProvider supplies: a protector on the key
     /// ring, keyRing.CreateProtector(<see cref="TokenPurpose"/>).</param>
     /// <param name="keyRing">Supplies the key every fetched secret is encrypted under. Owned by the
@@ -114,14 +118,16 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
 
         _tokenProvider = tokenProvider;
         _tokenProtector = tokenProtector;
+        // Without this, every fetch fails once the key the token was protected under retires.
+        (tokenProvider as StaticVaultToken)?.KeepCurrent(tokenProtector, keyRing);
         _timeout = options.Timeout;
         _retryCount = options.RetryCount;
         _retryDelay = options.RetryDelay;
         _namespace = options.Namespace;
         _defaultKey = options.DefaultKey;
-        (_readPrefix, _dataPath) = options.KvVersion == VaultKvVersion.V2
-            ? ($"{options.MountPath}/data/", new[] { "data", "data" })
-            : ($"{options.MountPath}/", new[] { "data" });
+        (_readPrefix, _dataPath, _envelopePath) = options.KvVersion == VaultKvVersion.V2
+            ? ($"{options.MountPath}/data/", new[] { "data", "data" }, new[] { "data", "metadata" })
+            : ($"{options.MountPath}/", new[] { "data" }, new[] { "data" });
 
         // Follows no redirects: one would carry X-Vault-Token wherever it points. The fetch's own
         // timeout covers the token as well as the request.
@@ -180,7 +186,10 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
         await using var body = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
         if (response.IsSuccessStatusCode)
         {
-            await SecretJsonBody.CaptureKeysAsync(body, value, _dataPath, timeout.Token).ConfigureAwait(false);
+            // Vault answers 200 only with its envelope: a data object, which for KV version 2 holds
+            // the secret's metadata. A body without it ({}, {"data":null}, a proxy's own JSON) is no
+            // secret, not one without keys, so a collection doesn't fall through to its next source.
+            await SecretJsonBody.CaptureKeysAsync(body, value, _dataPath, _envelopePath, timeout.Token).ConfigureAwait(false);
             return;
         }
 
@@ -193,7 +202,7 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
         if (response.StatusCode == HttpStatusCode.NotFound && errors is { Length: 0 })
             return;
 
-        var detail = errors is { Length: > 0 } ? ": " + string.Join("; ", errors) : "";
+        var detail = errors is { Length: > 0 } ? ": " + VaultHttp.QuoteErrors(errors, "; ") : "";
         throw new HttpRequestException($"Vault refused to read '{path}': {(int)response.StatusCode} {response.StatusCode}{detail}",
             null, response.StatusCode);
     }

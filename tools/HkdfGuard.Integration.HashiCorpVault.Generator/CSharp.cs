@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -54,7 +55,10 @@ internal static partial class CSharp
                 '\n' => "\\n",
                 '\r' => "\\r",
                 '\t' => "\\t",
-                _ when char.IsControl(c) => $"\\u{(int)c:x4}",
+                // Line and paragraph separators end a line in C# source, and format characters are
+                // invisible: escaped, so the literal compiles and reads as what it holds.
+                _ when char.IsControl(c) || char.GetUnicodeCategory(c) is UnicodeCategory.LineSeparator
+                    or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Format => $"\\u{(int)c:x4}",
                 _ => c.ToString(),
             });
         }

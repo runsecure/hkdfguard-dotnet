@@ -1,3 +1,4 @@
+using HkdfGuard.Abstractions;
 using HkdfGuard.DataEncryptionKey;
 
 namespace HkdfGuard.Options.Test;
@@ -8,7 +9,6 @@ public class HkdfGuardOptionsValidatorTests
         => new()
         {
             ServiceName = "my.service",
-            KeyRefreshInterval = 60,
             EphemeralKeys = [1],
         };
 
@@ -57,45 +57,6 @@ public class HkdfGuardOptionsValidatorTests
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Failures!, f => f.Contains("ServiceName"));
-    }
-
-    [Theory]
-    [InlineData(-1)]
-    [InlineData(0)]
-    [InlineData(301)]
-    public void Validate_KeyRefreshIntervalOutOfRange_Fails(int keyRefreshInterval)
-    {
-        var options = ValidOptions();
-        options.KeyRefreshInterval = keyRefreshInterval;
-
-        var result = new HkdfGuardOptionsValidator().Validate(null, options);
-
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Failures!, f => f.Contains("KeyRefreshInterval"));
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(300)]
-    public void Validate_KeyRefreshIntervalWithinRange_Succeeds(int keyRefreshInterval)
-    {
-        var options = ValidOptions();
-        options.KeyRefreshInterval = keyRefreshInterval;
-
-        var result = new HkdfGuardOptionsValidator().Validate(null, options);
-
-        Assert.True(result.Succeeded);
-    }
-
-    [Fact]
-    public void Validate_KeyRefreshIntervalUnset_Succeeds()
-    {
-        var options = ValidOptions();
-        options.KeyRefreshInterval = null;
-
-        var result = new HkdfGuardOptionsValidator().Validate(null, options);
-
-        Assert.True(result.Succeeded);
     }
 
     [Fact]
@@ -192,43 +153,6 @@ public class HkdfGuardOptionsValidatorTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(101)]
-    [InlineData(int.MaxValue)]
-    public void Validate_MaxRefreshFailuresOutsideOneToOneHundred_Fails(int maxRefreshFailures)
-    {
-        var options = ValidOptions();
-        options.MaxRefreshFailures = maxRefreshFailures;
-
-        var result = new HkdfGuardOptionsValidator().Validate(null, options);
-
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Failures!, f => f.Contains("MaxRefreshFailures"));
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(10)]
-    [InlineData(100)]
-    public void Validate_MaxRefreshFailuresFromOneToOneHundred_Succeeds(int maxRefreshFailures)
-    {
-        var options = ValidOptions();
-        options.MaxRefreshFailures = maxRefreshFailures;
-
-        Assert.True(new HkdfGuardOptionsValidator().Validate(null, options).Succeeded);
-    }
-
-    [Fact]
-    public void Validate_MaxRefreshFailuresUnset_Succeeds()
-    {
-        var options = ValidOptions();
-        options.MaxRefreshFailures = null;
-
-        Assert.True(new HkdfGuardOptionsValidator().Validate(null, options).Succeeded);
-    }
-
-    [Theory]
     [InlineData(1)]
     [InlineData(24)]
     [InlineData(HkdfGuardOptions.MaxEphemeralKeyRotationHours)]
@@ -253,35 +177,6 @@ public class HkdfGuardOptionsValidatorTests
 
         Assert.True(new HkdfGuardOptionsValidator().Validate(null, options).Succeeded);
         Assert.Equal(TimeSpan.FromHours(hours), options.ApplyTo(new KeyRingBuilder()).EphemeralKeyRetention);
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(365)]
-    [InlineData(3650)]
-    public void Validate_KeyFileMaxAgeDaysInRange_Succeeds(int days)
-    {
-        var options = ValidOptions();
-        options.KeyFileMaxAgeDays = days;
-
-        Assert.True(new HkdfGuardOptionsValidator().Validate(null, options).Succeeded);
-        Assert.Equal(days, options.ApplyTo(new KeyRingBuilder()).KeyFileMaxAgeDays); // and the builder accepts it
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(3651)]
-    public void Validate_KeyFileMaxAgeDaysOutOfRange_Fails(int days)
-    {
-        var options = ValidOptions();
-        options.KeyFileMaxAgeDays = days;
-
-        var result = new HkdfGuardOptionsValidator().Validate(null, options);
-
-        Assert.True(result.Failed);
-        Assert.Contains("KeyFileMaxAgeDays must be between 1 and 3650.", result.Failures!);
-        Assert.Throws<ArgumentOutOfRangeException>(() => options.ApplyTo(new KeyRingBuilder()));
     }
 
     [Theory]
@@ -338,24 +233,55 @@ public class HkdfGuardOptionsValidatorTests
     }
 
     [Fact]
-    public void Validate_FailOpenOnRefreshFailureAlone_Succeeds()
+    public void Validate_KeyFilesWithoutServiceName_Fails()
     {
         var options = ValidOptions();
-        options.FailOpenOnRefreshFailure = true;
+        options.ServiceName = null;
+        options.KeyFiles = [new KeyFileOptions { Version = 2, Path = "/tmp/dek.bin" }];
+
+        var result = new HkdfGuardOptionsValidator().Validate(null, options);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Failures!, f => f.StartsWith("ServiceName is required with key files"));
+    }
+
+    [Fact]
+    public void Validate_KnownAlgorithmsAndStorage_Succeed()
+    {
+        var options = ValidOptions();
+        options.Algorithm = AeadAlgorithm.ChaCha20Poly1305;
+        options.EphemeralKeyStorage = EphemeralKeyStorage.Native;
+        options.KeyFiles = [new KeyFileOptions { Version = 0, Path = "/tmp/dek.bin", Algorithm = AeadAlgorithm.Aes256Gcm }];
 
         Assert.True(new HkdfGuardOptionsValidator().Validate(null, options).Succeeded);
     }
 
     [Fact]
-    public void Validate_FailOpenOnRefreshFailureWithMaxRefreshFailures_Fails()
+    public void Validate_UnknownAlgorithmsOrStorage_Fail()
     {
         var options = ValidOptions();
-        options.FailOpenOnRefreshFailure = true;
-        options.MaxRefreshFailures = 3;
+        options.Algorithm = (AeadAlgorithm)3;
+        options.EphemeralKeyStorage = (EphemeralKeyStorage)7;
+        options.KeyFiles = [new KeyFileOptions { Version = 0, Path = "/tmp/dek.bin", Algorithm = (AeadAlgorithm)0 }];
 
         var result = new HkdfGuardOptionsValidator().Validate(null, options);
 
         Assert.False(result.Succeeded);
-        Assert.Contains(result.Failures!, f => f.Contains("FailOpenOnRefreshFailure"));
+        Assert.Contains(result.Failures!, f => f.StartsWith("Algorithm must be"));
+        Assert.Contains(result.Failures!, f => f.StartsWith("EphemeralKeyStorage must be"));
+        Assert.Contains(result.Failures!, f => f.StartsWith("KeyFiles version 0 has an unknown algorithm"));
+    }
+
+    [Fact]
+    public void Validate_NativeEphemeralKeysWithoutServiceName_Fails()
+    {
+        var options = ValidOptions();
+        options.ServiceName = null;
+        options.EphemeralKeyStorage = EphemeralKeyStorage.Native;
+
+        var result = new HkdfGuardOptionsValidator().Validate(null, options);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Failures!, f => f.StartsWith("ServiceName is required with native ephemeral keys"));
     }
 }

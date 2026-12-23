@@ -2,11 +2,13 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
+using HkdfGuard.SecureFile;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
 
 /// <summary>
-/// Which certificates the client - or the HashiCorp Vault transit key wrapper or secret cache -
+/// Which certificates the client - or the HashiCorp Vault secret cache or pipeline writer -
 /// trusts Vault's to be signed by, and which it presents for the cert auth method
 /// (https://developer.hashicorp.com/vault/docs/auth/cert) or a Vault requiring mutual TLS. Applied
 /// to the SocketsHttpHandler requests go through; all unset, the operating system's trust store
@@ -18,6 +20,14 @@ namespace HkdfGuard.Integration.HashiCorpVault;
 /// password is held only protected, by a protector on the key ring
 /// (keyRing.CreateProtector(<see cref="PasswordPurpose"/>), set as <see cref="PasswordProtector"/>):
 /// it is decrypted into pinned memory only while the store is read, and zeroed at once.
+/// </para>
+/// <para>
+/// Every file named here - the CA certificate file, each file in the CA directory, the client
+/// certificate and key, and both key stores - is read through TrustedFile with
+/// <see cref="FileTrust"/>: refused unless only administrators, and the principals FileTrust names,
+/// could have written or replaced it and the folders above it. Whoever can add a CA certificate
+/// can have the client trust a server of theirs, and send it the Vault token. The client key and
+/// the key stores are read into pinned memory, zeroed once parsed.
 /// </para>
 /// </summary>
 public sealed class VaultTlsOptions
@@ -94,6 +104,14 @@ public sealed class VaultTlsOptions
     /// <summary>Decrypts the key store passwords: a protector on the key ring, keyRing.CreateProtector(<see cref="PasswordPurpose"/>).</summary>
     public IDataProtector? PasswordProtector { get; set; }
 
+    /// <summary>
+    /// Who besides the operating system's administrators may have written the files named here, and
+    /// the folders above them: <see cref="KeyFileTrust.AdministratorsOnly"/> by default. Add the
+    /// account or group that deploys them, never the account the application runs as, except on a
+    /// developer machine.
+    /// </summary>
+    public KeyFileTrust FileTrust { get; set; } = KeyFileTrust.AdministratorsOnly;
+
     internal bool IsEmpty => ServerCertificateFile is null && ServerCertificatePem is not { Length: > 0 } && ServerCertificateDirectory is null
                              && ClientCertificateFile is null && ClientCertificatePem is not { Length: > 0 }
                              && ClientCertificateKeyFile is null && ClientCertificateKeyPem is not { Length: > 0 }
@@ -124,17 +142,26 @@ public sealed class VaultTlsOptions
     /// where it has nothing set already: a validation or certificate-selection callback it already
     /// holds - its owner's, or another Vault client's sharing it - is never replaced, and
     /// <see cref="InsecureSkipVerify"/> is refused for it outright, since either would change how
-    /// every other request through that handler is secured.
+    /// every other request through that handler is secured. A handler that has already sent a
+    /// request is refused too: it took its own copy of its TLS settings then, so anything set now
+    /// would be silently ignored, a CA restriction falling back to the operating system's trust.
     /// </summary>
     /// <param name="handler">The handler to configure.</param>
     /// <param name="supplied">Whether the caller supplied handler, rather than the client creating it.</param>
     /// <param name="logger">Warned when certificate verification is turned off; optional.</param>
+    /// <returns>The client certificate handler now presents, or null: the caller's to dispose once
+    /// handler is no longer used. On Windows and macOS its private key is held in a temporary key
+    /// container or keychain file that only disposing it deletes - .NET runs no finalizers at exit.</returns>
     /// <exception cref="ArgumentException">A certificate, key or key store can't be read; a client
     /// certificate has no key or a key no certificate; a key store has no password, or one
     /// PasswordProtector didn't protect; a key store is combined with the PEM it replaces; or a
-    /// supplied handler would have a callback replaced, or is asked to skip verification</exception>
-    internal void ApplyTo(SocketsHttpHandler handler, bool supplied, Microsoft.Extensions.Logging.ILogger? logger = null)
+    /// supplied handler would have a callback replaced, is asked to skip verification, or has
+    /// already sent a request</exception>
+    /// <exception cref="ObjectDisposedException">handler is disposed</exception>
+    internal X509Certificate2? ApplyTo(SocketsHttpHandler handler, bool supplied, Microsoft.Extensions.Logging.ILogger? logger = null)
     {
+        RequireUnstarted(handler);
+
         if (InsecureSkipVerify && supplied)
             throw new ArgumentException(
                 "InsecureSkipVerify can't be applied to a supplied HttpMessageHandler: it would turn off certificate checks for every other request through that handler. Let the client create its own handler, or configure yours yourself.",
@@ -170,6 +197,29 @@ public sealed class VaultTlsOptions
             // Presented whatever CAs Vault says it accepts, as vault-client-go does: the cert auth
             // method's CAs needn't be in the server's own list.
             handler.SslOptions.LocalCertificateSelectionCallback = (_, _, _, _, _) => client;
+        }
+
+        return client;
+    }
+
+    /// <summary>
+    /// Refuses a handler that has already sent a request. It copied its settings then, and changes
+    /// made through handler.SslOptions, which isn't checked, would be silently ignored. Assigning
+    /// SslOptions to itself changes nothing, but the setter makes the runtime's own check.
+    /// </summary>
+    /// <exception cref="ArgumentException">handler has already sent a request</exception>
+    /// <exception cref="ObjectDisposedException">handler is disposed</exception>
+    internal static void RequireUnstarted(SocketsHttpHandler handler)
+    {
+        try
+        {
+            handler.SslOptions = handler.SslOptions;
+        }
+        catch (InvalidOperationException e) when (e is not ObjectDisposedException)
+        {
+            throw new ArgumentException(
+                "The supplied HttpMessageHandler has already sent a request, so it no longer takes TLS settings: any set now would be silently ignored. Give the client a handler that hasn't been used.",
+                "options", e);
         }
     }
 
@@ -219,18 +269,40 @@ public sealed class VaultTlsOptions
 
         var roots = new X509Certificate2Collection();
         if (ServerCertificateFile is not null)
-            Import(roots, File.ReadAllText(ServerCertificateFile), ServerCertificateFile);
+            Import(roots, ReadCertificateFile(ServerCertificateFile), ServerCertificateFile);
         else if (ServerCertificatePem is { Length: > 0 } pem)
             Import(roots, System.Text.Encoding.UTF8.GetString(pem), nameof(ServerCertificatePem));
         else if (ServerCertificateDirectory is not null)
         {
+            // Each file is checked with the folders above it, so the directory itself must be one
+            // only trusted principals can add a file to.
             foreach (var file in Directory.EnumerateFiles(ServerCertificateDirectory).Order(StringComparer.Ordinal))
-                Import(roots, File.ReadAllText(file), file);
+                Import(roots, ReadCertificateFile(file), file);
         }
         else
             return null;
 
         return roots;
+    }
+
+    // A CA certificate file's text, read through TrustedFile. Certificates aren't secret: no pinning.
+    private string ReadCertificateFile(string file)
+        => System.Text.Encoding.UTF8.GetString(ReadTrusted(file, MaxPemBytes, static bytes => bytes.ToArray()));
+
+    // file's contents through TrustedFile with FileTrust, handed to parse from pinned memory zeroed
+    // afterwards. Every way it can't be read is an ArgumentException naming the file, as ApplyTo's
+    // other failures are.
+    private T ReadTrusted<T>(string file, int maxBytes, Func<ReadOnlySpan<byte>, T> parse)
+    {
+        try
+        {
+            return TrustedFile.Read(file, FileTrust ?? KeyFileTrust.AdministratorsOnly, maxBytes, parse);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // InvalidDataException (too large) and FileNotFoundException are IOExceptions.
+            throw new ArgumentException($"Could not read {file}: {e.Message}", e);
+        }
     }
 
     private static void Import(X509Certificate2Collection roots, string pem, string source)
@@ -318,9 +390,15 @@ public sealed class VaultTlsOptions
         var password = DecryptPassword(PasswordProtector, protectedPassword, what, out var length);
         try
         {
-            return X509CertificateLoader.LoadPkcs12CollectionFromFile(file, password.AsSpan(0, length));
+            return ReadTrusted(file, MaxKeyStoreBytes, bytes =>
+            {
+                // Without a MAC, or with a key in a plain keyBag, the password protects nothing.
+                if (Pkcs12Protection.Unprotected(bytes) is { } reason)
+                    throw new CryptographicException($"it isn't protected by its password: {reason}");
+                return X509CertificateLoader.LoadPkcs12Collection(bytes, password.AsSpan(0, length));
+            });
         }
-        catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException)
+        catch (CryptographicException e)
         {
             // A wrong password is reported as a CryptographicException.
             throw new ArgumentException($"Could not read the {what} {file}: {e.Message}", e);
@@ -386,13 +464,16 @@ public sealed class VaultTlsOptions
         {
             key = ReadPem(ClientCertificateKeyFile, ClientCertificateKeyPem, out var keyLength);
             var pair = X509Certificate2.CreateFromPem(certificate.AsSpan(0, certificateLength), key.AsSpan(0, keyLength));
-            if (OperatingSystem.IsLinux())
-                return pair; // OpenSSL signs with the in-memory key as it is: nothing is written anywhere.
+            // OpenSSL signs with the in-memory key as it is. macOS's TLS signs with it too: .NET has
+            // already put the key in a temporary keychain file, deleted when the certificate is
+            // disposed - which is why the owner of the handler disposes it.
+            if (!OperatingSystem.IsWindows())
+                return pair;
 
-            // Windows' and macOS's TLS can't sign with the ephemeral key CreateFromPem gives the
-            // certificate: round-trip it through PKCS#12 so it is one they can use. On Windows that
-            // puts the key in a temporary key container of the user's, deleted when the certificate is
-            // disposed or finalized. The unprotected PKCS#12 bytes are zeroed as soon as it is loaded.
+            // SChannel can't sign with the ephemeral key CreateFromPem gives the certificate:
+            // round-trip it through PKCS#12 so it is one it can use. That puts the key in a temporary
+            // key container of the user's, deleted when the certificate is disposed - never at exit.
+            // The unprotected PKCS#12 bytes are zeroed as soon as it is loaded.
             using (pair)
             {
                 var pkcs12 = pair.Export(X509ContentType.Pkcs12);
@@ -420,37 +501,27 @@ public sealed class VaultTlsOptions
 
     // A PEM file's text, or pem's, as UTF-8 decoded into a pinned array the caller zeroes; its first
     // length chars are the text. pem is the caller's and left as it is.
-    private static char[] ReadPem(string? file, byte[]? pem, out int length)
+    private char[] ReadPem(string? file, byte[]? pem, out int length)
     {
-        byte[]? bytes = null;
-        try
-        {
-            ReadOnlySpan<byte> utf8;
-            if (file is not null)
-            {
-                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (stream.Length > MaxPemBytes)
-                    throw new ArgumentException($"{file} is over {MaxPemBytes} bytes; a PEM certificate or key never is.");
-                bytes = ArrayUtility.AllocatePinned<byte>((int)stream.Length);
-                stream.ReadExactly(bytes);
-                utf8 = bytes;
-            }
-            else
-            {
-                utf8 = pem;
-            }
+        if (file is null)
+            return Decode(pem, out length);
 
-            var chars = ArrayUtility.AllocatePinned<char>(System.Text.Encoding.UTF8.GetMaxCharCount(utf8.Length));
-            length = System.Text.Encoding.UTF8.GetChars(utf8, chars);
-            return chars;
-        }
-        finally
-        {
-            if (bytes is not null)
-                ArrayUtility.ZeroMemory(bytes);
-        }
+        // TrustedFile's pinned buffer, zeroed once decoded.
+        var (chars, decoded) = ReadTrusted(file, MaxPemBytes, utf8 => (Decode(utf8, out var n), n));
+        length = decoded;
+        return chars;
+    }
+
+    private static char[] Decode(ReadOnlySpan<byte> utf8, out int length)
+    {
+        var chars = ArrayUtility.AllocatePinned<char>(System.Text.Encoding.UTF8.GetMaxCharCount(utf8.Length));
+        length = System.Text.Encoding.UTF8.GetChars(utf8, chars);
+        return chars;
     }
 
     // A PEM file this size holds far more than any certificate chain and key.
     private const int MaxPemBytes = 1024 * 1024;
+
+    // As is a PKCS#12 file this size.
+    private const int MaxKeyStoreBytes = 1024 * 1024;
 }

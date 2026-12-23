@@ -17,4 +17,9 @@
     <PackageReference Include="Azure.Security.KeyVault.Secrets" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\KeyVaultErrorBody.cs" Link="Internal\KeyVaultErrorBody.cs" />
+    <Compile Include="..\Shared\KeyVaultClientChecks.cs" Link="Internal\KeyVaultClientChecks.cs" />
+  </ItemGroup>
+
 </Project>

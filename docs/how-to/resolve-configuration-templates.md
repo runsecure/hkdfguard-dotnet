@@ -152,7 +152,10 @@ var written = await secrets.DecryptAsync("ConnectionStrings:Orders", connectionS
 ```
 
 The async members look up the template and every value it names through each source's async
-members, so a remote source doesn't block a thread. Items can also come from value providers that
+members, so a remote source doesn't block a thread. Each value is then decrypted from what the
+source already holds, which is local work. A source that dropped the value in between - an
+expiry at that instant - fetches it again through its synchronous member, which blocks the thread
+for that one fetch. Items can also come from value providers that
 are asked after every source, such as environment variables for values that aren't secret:
 
 ```csharp
@@ -175,7 +178,12 @@ Some things to know:
 - **Resolved values are kept until you invalidate them.** When a value a template uses changes,
   such as an `AddOrUpdate`, a configuration reload or a rotated remote secret, call
   `Invalidate(name)` with the template's name, or `Clear()`. The next lookup resolves it again. A
-  resolution already under way when you call either doesn't cache its result.
+  resolution already under way when you call either doesn't cache its result. A resolved value is
+  also resolved again once the ring retires the key it is encrypted under, since it can't be
+  decrypted after that, so it picks up any change to its items then.
+- **Write a literal `${` as `$${`.** In a template source, `$${name}` reads as the text
+  `${name}`, and nothing is looked up, whether or not the value also has items. A value from a
+  source added with `Add` is returned exactly as stored, `$$` included.
 - **Items are resolved one level deep.** An item whose value is itself a template inserts that
   template's text unresolved.
 - **A template that names a missing value throws** `ConfigurationKeyException` on lookup, rather
