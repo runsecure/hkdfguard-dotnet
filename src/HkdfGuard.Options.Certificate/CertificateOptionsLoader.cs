@@ -267,12 +267,10 @@ public sealed class CertificateOptionsLoader
                 cancellationToken).ConfigureAwait(false);
         }
 
-        // The certificate holds nothing secret.
-        var certificateBytes = await TrustedFile.ReadAsync(file.Path!, _fileTrust, MaxFileBytes, cancellationToken).ConfigureAwait(false);
         if (!requirePrivateKey)
-            return X509CertificateLoader.LoadCertificate(certificateBytes);
+            return await ReadCertificateFileAsync(file.Path!, "File.Path", X509CertificateLoader.LoadCertificate, cancellationToken).ConfigureAwait(false);
 
-        var certificatePem = Encoding.UTF8.GetString(certificateBytes);
+        var certificatePem = await ReadCertificateFileAsync(file.Path!, "File.Path", data => Encoding.UTF8.GetString(data), cancellationToken).ConfigureAwait(false);
         var certificate = await TrustedFile.ReadAsync(file.KeyPath!, _fileTrust, MaxFileBytes,
             key => FromPem(certificatePem, key, file.PasswordSecretName is null ? null : password, passwordLength),
             cancellationToken).ConfigureAwait(false);
@@ -334,8 +332,8 @@ public sealed class CertificateOptionsLoader
     private async ValueTask<X509Certificate2> FromProviderAsync(LinuxOpenSslProviderOptions linux, bool requirePrivateKey,
         CancellationToken cancellationToken)
     {
-        var certificate = X509CertificateLoader.LoadCertificate(
-            await TrustedFile.ReadAsync(linux.CertificateFile!, _fileTrust, MaxFileBytes, cancellationToken).ConfigureAwait(false));
+        var certificate = await ReadCertificateFileAsync(linux.CertificateFile!, "Linux.CertificateFile",
+            X509CertificateLoader.LoadCertificate, cancellationToken).ConfigureAwait(false);
         if (!requirePrivateKey)
             return certificate;
 
@@ -346,17 +344,10 @@ public sealed class CertificateOptionsLoader
             // TPM can use - rather than a key in the clear.
             if (linux.KeyUri!.StartsWith('/'))
             {
-                var blob = await TrustedFile.ReadAsync(linux.KeyUri, _fileTrust, MaxFileBytes, cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    if (!IsTpmKeyBlob(blob))
-                        throw new CryptographicException(
-                            "Linux.KeyUri names a file that isn't a TPM key blob (TSS2 PRIVATE KEY); a key in the clear belongs in File, with a password.");
-                }
-                finally
-                {
-                    ArrayUtility.ZeroMemory(blob);
-                }
+                // In pinned memory, zeroed once checked: it may be a key in the clear.
+                if (!await TrustedFile.ReadAsync(linux.KeyUri, _fileTrust, MaxFileBytes, IsTpmKeyBlob, cancellationToken).ConfigureAwait(false))
+                    throw new CryptographicException(
+                        "Linux.KeyUri names a file that isn't a TPM key blob (TSS2 PRIVATE KEY); a key in the clear belongs in File, with a password.");
             }
 
             return WithProviderKey(certificate, linux.Provider, linux.KeyUri);
@@ -364,36 +355,74 @@ public sealed class CertificateOptionsLoader
     }
 
     // The TCG's TPM 2.0 key file: PEM "TSS2 PRIVATE KEY", or the DER sequence it encodes, which starts
-    // with the key's type - loadable (2.23.133.10.1.3), importable (.4) or sealed (.5).
+    // with the key's type - loadable (2.23.133.10.1.3), importable (.4) or sealed (.5). Read where it
+    // lies, never as a string or an unzeroed copy: a misconfigured KeyUri may name a key in the clear.
     internal static bool IsTpmKeyBlob(ReadOnlySpan<byte> blob)
     {
-        var der = blob;
-        byte[]? decoded = null;
+        if (blob.Length > 0 && blob[0] != 0x30)
+        {
+            if (!PemEncoding.TryFindUtf8(blob, out var fields) || !blob[fields.Label].SequenceEqual("TSS2 PRIVATE KEY"u8))
+                return false;
+
+            // Base64 is ASCII, so each byte is one char; pinned and zeroed, as is what it decodes to.
+            var base64 = blob[fields.Base64Data];
+            var chars = ArrayUtility.AllocatePinned<char>(base64.Length);
+            var decoded = ArrayUtility.AllocatePinned<byte>(fields.DecodedDataLength);
+            try
+            {
+                for (var i = 0; i < base64.Length; i++)
+                    chars[i] = (char)base64[i];
+                return Convert.TryFromBase64Chars(chars, decoded, out var written) && IsTpmKeyDer(decoded.AsSpan(0, written));
+            }
+            finally
+            {
+                ArrayUtility.ZeroMemory(chars.AsSpan());
+                ArrayUtility.ZeroMemory(decoded);
+            }
+        }
+
+        return IsTpmKeyDer(blob);
+    }
+
+    private static bool IsTpmKeyDer(ReadOnlySpan<byte> der)
+    {
         try
         {
-            if (blob.Length > 0 && blob[0] != 0x30)
-            {
-                var text = System.Text.Encoding.ASCII.GetString(blob);
-                if (!PemEncoding.TryFind(text, out var fields) || text[fields.Label] is not "TSS2 PRIVATE KEY")
-                    return false;
-                decoded = new byte[fields.DecodedDataLength];
-                if (!Convert.TryFromBase64Chars(text.AsSpan()[fields.Base64Data], decoded, out var written))
-                    return false;
-                der = decoded.AsSpan(0, written);
-            }
-
-            var sequence = new System.Formats.Asn1.AsnReader(der.ToArray(), System.Formats.Asn1.AsnEncodingRules.DER).ReadSequence();
-            return sequence.ReadObjectIdentifier() is "2.23.133.10.1.3" or "2.23.133.10.1.4" or "2.23.133.10.1.5";
+            System.Formats.Asn1.AsnDecoder.ReadSequence(der, System.Formats.Asn1.AsnEncodingRules.DER, out var offset, out var length, out _);
+            var type = System.Formats.Asn1.AsnDecoder.ReadObjectIdentifier(der.Slice(offset, length), System.Formats.Asn1.AsnEncodingRules.DER, out _);
+            return type is "2.23.133.10.1.3" or "2.23.133.10.1.4" or "2.23.133.10.1.5";
         }
         catch (System.Formats.Asn1.AsnContentException)
         {
             return false;
         }
-        finally
+    }
+
+    // A certificate file - which holds nothing secret - read in pinned memory, zeroed once parse
+    // returns, and refused if it holds a private key: a combined certificate-and-key PEM given as the
+    // certificate would otherwise put the key in a string or an unzeroed array. The key belongs in
+    // its own file (File.KeyPath), or in the provider.
+    private ValueTask<T> ReadCertificateFileAsync<T>(string path, string setting, Func<ReadOnlySpan<byte>, T> parse, CancellationToken cancellationToken)
+        => TrustedFile.ReadAsync(path, _fileTrust, MaxFileBytes, data =>
         {
-            if (decoded is not null)
-                ArrayUtility.ZeroMemory(decoded);
+            if (HoldsPrivateKey(data))
+                throw new CryptographicException(
+                    $"{setting} holds a private key. Give the certificate alone there, and the key in its own file or provider.");
+            return parse(data);
+        }, cancellationToken);
+
+    // Whether any PEM block in data is a private key ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY",
+    // "RSA PRIVATE KEY", "EC PRIVATE KEY", ...).
+    internal static bool HoldsPrivateKey(ReadOnlySpan<byte> data)
+    {
+        while (PemEncoding.TryFindUtf8(data, out var fields))
+        {
+            if (data[fields.Label].EndsWith("PRIVATE KEY"u8))
+                return true;
+            data = data[fields.Location.End..];
         }
+
+        return false;
     }
 
     // Linux only, which validation has checked: OpenSSL providers are how .NET reaches a key it

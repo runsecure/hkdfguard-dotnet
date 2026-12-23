@@ -51,20 +51,28 @@ jobs:
       - name: Download the unsigned build output
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: unsigned-build
+          artifact-ids: ${{ needs.build.outputs.unsigned-build-id }}
+          merge-multiple: true # into src itself, as release.yml does
           path: src
 
+      # Checks the download and the packages as release.yml does (digest, and
+      # the package contents allow-list), so a packaging change the release's
+      # verify job would refuse fails here first.
       - name: Pack (unsigned)
         shell: powershell
         env:
           VERSION: 0.0.0-ci.${{ github.run_number }}
+          COMMIT: ${{ github.sha }}
+          DIGEST: ${{ needs.build.outputs.unsigned-build-digest }}
         run: |
           $ErrorActionPreference = "Stop"
           . .\scripts\HkdfGuardPackaging.ps1
           $root = (Get-Location).Path
+          Assert-HkdfGuardFilesDigest -Root $root -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $root) -Expected $env:DIGEST -What "unsigned-build"
           Invoke-Dotnet @("restore", "HkdfGuard.sln", "--locked-mode")
           $packages = Invoke-HkdfGuardPack -RepoRoot $root -Version $env:VERSION -OutputDirectory (Join-Path $root "artifacts\packages")
           $packages | ForEach-Object { Write-Host "  $_" }
+          Assert-HkdfGuardPackageContents -Packages $packages -RepoRoot $root -Version $env:VERSION -Commit $env:COMMIT
 
       - name: Upload the unsigned packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -9,8 +9,9 @@
 #            one whose commit is not on main, or one that is not an annotated
 #            tag, signed by a key in main's .github/release-signers, naming
 #            this tag and the commit being built.
-#   build    build.yml, the same reusable workflow ci.yml runs: build, upload
-#            the UNSIGNED output, then test. Holds no signing access at all.
+#   build    build.yml, the same reusable workflow ci.yml runs: build and
+#            upload the UNSIGNED output in one job, test in another. Holds no
+#            signing access at all.
 #   sign     one Windows x64 job, in the "release" environment: Authenticode-
 #            signs every assembly built from this repository with
 #            scripts/ArtifactSigning.ps1 (the same code as a local
@@ -19,13 +20,22 @@
 #   pack     packs with --no-build, so the packages carry the signed
 #            assemblies. Holds no environment, id-token or secrets, because
 #            package build logic runs here.
-#   verify   opens every package and checks each assembly is signed by the
-#            HkdfGuard publisher and is byte-identical to what the sign job
-#            signed, then attests provenance. Runs no dotnet.
+#   verify   opens every package and checks it holds only what pack puts
+#            there for that project, its nuspec names this id, version and
+#            commit and only the dependencies the lock files allow, and each
+#            assembly is signed by the HkdfGuard publisher and byte-identical
+#            to what the sign job signed; then attests provenance. Runs no
+#            dotnet.
 #   publish  creates the GitHub Release from the verified packages.
 #   nuget    in the "nuget" environment: pushes the same .nupkg and .snupkg
 #            files to nuget.org, after the GitHub Release exists. Signs in
 #            with NuGet Trusted Publishing (OIDC), so no API key is stored.
+#
+# Artifacts pass between jobs by id, never by name, and each is checked
+# against a SHA-256 digest (Get-HkdfGuardFilesDigest) that the job uploading
+# it computed and passed on as a job output: any job in the run holds a token
+# that can delete an artifact and upload another under the same name, and
+# package and test code run in some of them.
 #
 # The packages themselves are NOT NuGet-signed (see README.md, "Signing and
 # releases"): the assemblies inside them are Authenticode-signed.
@@ -204,6 +214,9 @@ jobs:
     permissions:
       contents: read
       id-token: write # Azure sign-in (OIDC)
+    outputs:
+      signed-assemblies-id: ${{ steps.upload.outputs.artifact-id }}
+      signed-assemblies-digest: ${{ steps.sign.outputs.digest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -213,8 +226,21 @@ jobs:
       - name: Download the unsigned build output
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: unsigned-build
+          artifact-ids: ${{ needs.build.outputs.unsigned-build-id }}
+          merge-multiple: true # into src itself, not src\unsigned-build
           path: src
+
+      # Before anything is signed: what was downloaded must be exactly what
+      # the build job uploaded, not a replacement uploaded by another job.
+      - name: Check the unsigned build output
+        shell: powershell
+        env:
+          DIGEST: ${{ needs.build.outputs.unsigned-build-digest }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\HkdfGuardPackaging.ps1
+          $root = (Get-Location).Path
+          Assert-HkdfGuardFilesDigest -Root $root -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $root) -Expected $env:DIGEST -What "unsigned-build"
 
       # The signtool plugin for Artifact Signing (Azure.CodeSigning.Dlib.dll),
       # taken from Microsoft's NuGet package rather than the client tools
@@ -273,6 +299,7 @@ jobs:
       # Copies exactly those files, at their repository paths, for the pack
       # and verify jobs.
       - name: Sign the assemblies
+        id: sign
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -292,8 +319,12 @@ jobs:
             Copy-Item -LiteralPath $assembly -Destination $target
             Write-Host "  $relative"
           }
+          $digest = Get-HkdfGuardFilesDigest -Root $out -Files (Get-HkdfGuardTreeFiles -Path $out)
+          Write-Host "signed-assemblies digest: $digest"
+          "digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload the signed assemblies
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signed-assemblies
@@ -304,12 +335,14 @@ jobs:
   # holds no environment, no id-token and no secrets. What it produces is
   # checked by the verify job, not trusted.
   pack:
-    needs: [version, sign]
+    needs: [version, build, sign]
     runs-on: windows-2022 # same image as build: the restore paths in obj\ are absolute
     permissions:
       contents: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      release-assets-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -324,14 +357,31 @@ jobs:
       - name: Download the unsigned build output
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: unsigned-build
+          artifact-ids: ${{ needs.build.outputs.unsigned-build-id }}
+          merge-multiple: true
           path: src
 
       - name: Download the signed assemblies
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: signed-assemblies
+          artifact-ids: ${{ needs.sign.outputs.signed-assemblies-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/signed-assemblies
+
+      # Before any package code runs. Verify checks what this job produces
+      # whatever it is; this only keeps a replaced input from wasting a run.
+      - name: Check the downloads
+        shell: powershell
+        env:
+          BUILD_DIGEST: ${{ needs.build.outputs.unsigned-build-digest }}
+          SIGNED_DIGEST: ${{ needs.sign.outputs.signed-assemblies-digest }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\HkdfGuardPackaging.ps1
+          $root = (Get-Location).Path
+          $signed = Join-Path $env:RUNNER_TEMP "signed-assemblies"
+          Assert-HkdfGuardFilesDigest -Root $root -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $root) -Expected $env:BUILD_DIGEST -What "unsigned-build"
+          Assert-HkdfGuardFilesDigest -Root $signed -Files (Get-HkdfGuardTreeFiles -Path $signed) -Expected $env:SIGNED_DIGEST -What "signed-assemblies"
 
       # Puts each signed assembly over its unsigned copy in bin\, where pack
       # takes it from, then restores exactly the locked dependency graph
@@ -357,6 +407,7 @@ jobs:
           $packages | ForEach-Object { Write-Host "  $_" }
 
       - name: Upload the packages
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-assets
@@ -373,39 +424,59 @@ jobs:
       contents: read
       id-token: write     # build provenance attestation (Sigstore)
       attestations: write # build provenance attestation (storage)
+    outputs:
+      verified-release-assets-id: ${{ steps.upload.outputs.artifact-id }}
+      verified-release-assets-digest: ${{ steps.verify.outputs.digest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
+      # The pack job's output is checked below whatever it is, so it has no
+      # digest to meet; the id only keeps it to what that job uploaded.
       - name: Download the packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: release-assets
+          artifact-ids: ${{ needs.pack.outputs.release-assets-id }}
+          merge-multiple: true
           path: release-assets
 
+      # What the packages are compared with, so it must be what the sign job
+      # signed: package code in the pack job could otherwise have put an
+      # older release's signed assemblies in its place.
       - name: Download the signed assemblies
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: signed-assemblies
+          artifact-ids: ${{ needs.sign.outputs.signed-assemblies-id }}
+          merge-multiple: true
           path: signed-assemblies
 
-      # Opens every package and fails unless every assembly in it is validly
-      # signed by the HkdfGuard publisher and timestamped, and each package's
-      # own assembly is byte-identical to the one the sign job signed. Also
-      # requires a package for every project, and the .snupkg beside each.
-      # Writes the SHA-256 files that go out with the release.
+      # Opens every package and fails unless it holds only what pack puts
+      # there for its project (no build\, buildTransitive\, tools\,
+      # analyzers\ or contentFiles\ entries, no other assembly), its nuspec
+      # names its id, this version and this commit and depends only on sibling
+      # packages at this version or on the project's locked direct
+      # dependencies, every assembly in it is validly signed by the HkdfGuard
+      # publisher and timestamped, and its own assembly is byte-identical to
+      # the one the sign job signed. Also requires a package for every
+      # project, and the .snupkg beside each. Writes the SHA-256 files that go
+      # out with the release.
       - name: Verify the packages
+        id: verify
         shell: powershell
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          SIGNED_DIGEST: ${{ needs.sign.outputs.signed-assemblies-digest }}
         run: |
           $ErrorActionPreference = "Stop"
           . .\scripts\ArtifactSigning.ps1
           . .\scripts\HkdfGuardPackaging.ps1
           $root = (Get-Location).Path
           $config = [PSCustomObject]@{ SignTool = Get-ArtifactSigningSignTool }
+          $signedRoot = Join-Path $root "signed-assemblies"
+          Assert-HkdfGuardFilesDigest -Root $signedRoot -Files (Get-HkdfGuardTreeFiles -Path $signedRoot) -Expected $env:SIGNED_DIGEST -What "signed-assemblies"
 
           $packages = @()
           foreach ($project in Get-HkdfGuardPackableProjects -RepoRoot $root) {
@@ -420,13 +491,18 @@ jobs:
           $unexpected = @(Get-ChildItem release-assets -File | Where-Object { $_.FullName -notin $expected })
           if ($unexpected.Count -gt 0) { throw "Unexpected files in the packages: $($unexpected.Name -join ', ')" }
 
-          Assert-HkdfGuardPackagesSigned -Packages $packages -Config $config -SignedAssembliesRoot (Join-Path $root "signed-assemblies")
+          Assert-HkdfGuardPackageContents -Packages $packages -RepoRoot $root -Version $env:VERSION -Commit $env:COMMIT
+          Assert-HkdfGuardPackagesSigned -Packages $packages -Config $config -SignedAssembliesRoot $signedRoot
           Assert-ArtifactSignature -Files @(Get-ChildItem signed-assemblies -Recurse -File -Filter *.dll | Select-Object -ExpandProperty FullName) -Config $config
 
           foreach ($file in Get-ChildItem release-assets -File) {
             (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLower() |
               Out-File -Encoding ascii "$($file.FullName).sha256"
           }
+          $assets = Join-Path $root "release-assets"
+          $digest = Get-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets)
+          Write-Host "verified-release-assets digest: $digest"
+          "digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       # Signed, verifiable statement that these exact files (by SHA-256) were
       # built by this workflow, from this commit, in this repository - made
@@ -443,9 +519,9 @@ jobs:
             signed-assemblies/src/*/bin/Release/*/*.dll
 
       # The packages and their SHA-256 files, for the GitHub Release and
-      # nuget.org. Under a new name: an artifact can't be replaced, so the
-      # later jobs can only take what was verified here.
+      # nuget.org, which download them by id and check the digest above.
       - name: Upload the verified release assets
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: verified-release-assets
@@ -458,11 +534,27 @@ jobs:
     permissions:
       contents: write # required for the "Create GitHub Release" step below
     steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
       - name: Download the signed release assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: verified-release-assets
+          artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
+          merge-multiple: true
           path: release-assets
+
+      - name: Check the release assets are what verify checked
+        shell: powershell
+        env:
+          DIGEST: ${{ needs.verify.outputs.verified-release-assets-digest }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\HkdfGuardPackaging.ps1
+          $assets = Join-Path (Get-Location).Path "release-assets"
+          Assert-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets) -Expected $env:DIGEST -What "verified-release-assets"
 
       - name: Create GitHub Release
         shell: powershell
@@ -494,19 +586,38 @@ jobs:
     # header). Restrict the environment to v* tags in the repository settings.
     environment: nuget
     permissions:
+      contents: read  # checkout
       id-token: write # NuGet Trusted Publishing sign-in (OIDC)
     steps:
+      # For the digest check only: nothing from the repository is built here.
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
       - name: Set up .NET
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
-          # No checkout in this job, so no global.json: it only pushes packages.
-          dotnet-version: 10.0.x
+          global-json-file: global.json # the SDK every build uses, pinned
 
+      # By id, then checked: this job can wait days for approval, and the
+      # assets must still be exactly what verify checked and attested.
       - name: Download the signed release assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: verified-release-assets
+          artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
+          merge-multiple: true
           path: release-assets
+
+      - name: Check the release assets are what verify checked
+        shell: powershell
+        env:
+          DIGEST: ${{ needs.verify.outputs.verified-release-assets-digest }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\HkdfGuardPackaging.ps1
+          $assets = Join-Path (Get-Location).Path "release-assets"
+          Assert-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets) -Expected $env:DIGEST -What "verified-release-assets"
 
       # Exchanges GitHub's OIDC token for a short-lived nuget.org API key - no
       # stored API key. Kept as the last step before the push so the key is
@@ -535,11 +646,14 @@ jobs:
           Write-Host "Pushing $($packages.Count) package(s), version $env:VERSION"
           Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
           # Each entry's SHA-256 but the signature's, which nuget.org countersigns.
+          # A name used twice, ignoring case, fails: the table keeps one hash
+          # per name (case-insensitively), while readers may take either entry.
           function Get-EntryHashes([string] $Path) {
             $zip = [IO.Compression.ZipFile]::OpenRead($Path)
             try {
               $hashes = @{}
               foreach ($entry in $zip.Entries) {
+                if ($hashes.ContainsKey($entry.FullName)) { throw "$Path has more than one entry named $($entry.FullName) (ignoring case)." }
                 if ($entry.FullName -eq '.signature.p7s') { continue }
                 $stream = $entry.Open()
                 try { $hashes[$entry.FullName] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($stream)) }

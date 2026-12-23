@@ -53,6 +53,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     private readonly string? _namespace;
     private readonly string _readPrefix;
     private readonly string[] _dataPath;
+    private readonly string[] _envelopePath;
 
     /// <param name="address">Vault's address, e.g. https://vault.example.com:8200 - the same value
     /// as VAULT_ADDR. Must be https, except on a loopback address.</param>
@@ -91,9 +92,9 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
         _retryCount = options.RetryCount;
         _retryDelay = options.RetryDelay;
         _namespace = options.Namespace;
-        (_readPrefix, _dataPath) = options.KvVersion == VaultKvVersion.V2
-            ? ($"{options.MountPath}/data/", new[] { "data", "data" })
-            : ($"{options.MountPath}/", new[] { "data" });
+        (_readPrefix, _dataPath, _envelopePath) = options.KvVersion == VaultKvVersion.V2
+            ? ($"{options.MountPath}/data/", new[] { "data", "data" }, new[] { "data", "metadata" })
+            : ($"{options.MountPath}/", new[] { "data" }, new[] { "data" });
 
         // Follows no redirects: one would carry X-Vault-Token wherever it points.
         _http = VaultHttp.CreateHttpClient(apiBase, options.HttpMessageHandler, options.Tls, logger);
@@ -191,6 +192,12 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
         {
             if (!StartsObject(ref reader))
                 throw new InvalidDataException("Vault's response isn't a JSON object.");
+            // Vault answers 200 only with its envelope: a data object, which for KV version 2 holds
+            // the secret's metadata (and data.data, unless the latest version is deleted). A body
+            // without it ({}, {"data":null}, a proxy's own JSON) is no secret, not one without keys.
+            var envelope = new Utf8JsonReader(json);
+            if (!StartsObject(ref envelope) || !MoveToObject(ref envelope, _envelopePath))
+                throw new InvalidDataException($"Vault's response has no '{string.Join('.', _envelopePath)}' object.");
             if (MoveToObject(ref reader, _dataPath))
                 ProtectKeys(ref reader, requests, values);
 

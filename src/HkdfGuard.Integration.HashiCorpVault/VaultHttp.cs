@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
@@ -106,25 +107,37 @@ public static class VaultHttp
 
     /// <summary>
     /// Vault's errors as an exception message quotes them, joined by separator: at most
-    /// <see cref="MaxQuotedErrors"/>, each cut to <see cref="MaxQuotedErrorLength"/> characters, with
-    /// control characters (line breaks, escape sequences) replaced - the server's text reaches logs,
-    /// where a line break would forge an entry.
+    /// <see cref="MaxQuotedErrors"/>, each cut to <see cref="MaxQuotedErrorLength"/> characters and
+    /// made safe to log (<see cref="QuoteServerText"/>).
     /// </summary>
     public static string QuoteErrors(IReadOnlyCollection<string> errors, string separator)
     {
         ArgumentNullException.ThrowIfNull(errors);
-        var quoted = errors.Take(MaxQuotedErrors).Select(e =>
-        {
-            var text = e.Length > MaxQuotedErrorLength ? e[..MaxQuotedErrorLength] + "..." : e;
-            return string.Create(text.Length, text, static (span, source) =>
-            {
-                for (var i = 0; i < source.Length; i++)
-                    span[i] = char.IsControl(source[i]) ? '\uFFFD' : source[i];
-            });
-        });
+        var quoted = errors.Take(MaxQuotedErrors).Select(e => QuoteServerText(e, MaxQuotedErrorLength));
         var joined = string.Join(separator, quoted);
         return errors.Count > MaxQuotedErrors ? $"{joined}{separator}(and {errors.Count - MaxQuotedErrors} more)" : joined;
     }
+
+    /// <summary>
+    /// Text a server sent, as a message may quote it: cut to maxLength characters, and every
+    /// character that could forge or disguise a log entry replaced with U+FFFD - control characters
+    /// (line breaks, escape sequences, NEL), the line and paragraph separators, and format
+    /// characters (bidi overrides such as U+202E, zero-width characters).
+    /// </summary>
+    internal static string QuoteServerText(string text, int maxLength)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var cut = text.Length > maxLength ? text[..maxLength] + "..." : text;
+        return string.Create(cut.Length, cut, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+                span[i] = IsUnsafeToLog(source[i]) ? '\uFFFD' : source[i];
+        });
+    }
+
+    private static bool IsUnsafeToLog(char c)
+        => char.IsControl(c) || char.GetUnicodeCategory(c) is UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Format;
 
     /// <summary>uri without its user info, query or fragment, any of which can hold a secret: for the URIs exceptions keep.</summary>
     internal static Uri WithoutQuery(Uri uri)
@@ -457,7 +470,11 @@ public static class VaultHttp
             {
                 length = tokenProtector.Decrypt(protectedToken, chars);
             }
-            catch (Exception e) when (e is FormatException or CryptographicException or KeyNotFoundException)
+            catch (KeyNotFoundException)
+            {
+                throw KeyRetired();
+            }
+            catch (Exception e) when (e is FormatException or CryptographicException)
             {
                 throw NotProtected();
             }
@@ -556,6 +573,11 @@ public static class VaultHttp
     private static bool IsKvV2Version(JsonElement root)
         => root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
            && data.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object;
+
+    // Usually a token protected once, under a key the ring has since retired; it can also be a key
+    // version from another ring. Like NotProtected, it never quotes the token.
+    private static InvalidOperationException KeyRetired()
+        => new("The Vault token provider returned a token protected under a key version the key ring no longer holds: retired since the token was protected, or from another ring. Protect it with StaticVaultToken.Protect(tokenProtector, keyRing, token), or call KeepCurrent, so it is encrypted again as the ring rotates.");
 
     private static InvalidOperationException NotProtected()
         => new("The Vault token provider returned a token that isn't protected by the token protector it was given: hand over tokenProtector.Encrypt(token), never the token itself.");

@@ -236,6 +236,32 @@ public class VaultHttpTests
         Assert.Equal(VaultHttp.MaxQuotedErrorLength + 3, huge.Length);
     }
 
+    // Y9: line breaks a log viewer honours, and characters that disguise what follows.
+    [Theory]
+    [InlineData("a\u0085b")]  // NEL
+    [InlineData("a\u2028b")]  // line separator
+    [InlineData("a\u2029b")]  // paragraph separator
+    [InlineData("a\u202Eb")]  // right-to-left override
+    [InlineData("a\u200Bb")]  // zero-width space
+    [InlineData("a\u0000b")]
+    public void QuoteErrors_ReplacesSeparatorsAndFormatCharacters(string error)
+        => Assert.Equal("a\uFFFDb", VaultHttp.QuoteErrors([error], "; "));
+
+    [Fact]
+    public void AReasonPhrase_IsQuotedSafely_AndCutShort()
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            ReasonPhrase = "Forbidden\u001b[2J\u0085\u2028 forged " + new string('x', 70 * 1024),
+        };
+
+        var e = VaultResponseException.Create(response, [], HttpMethod.Get, new Uri("https://vault.test:8200/v1/a"));
+
+        Assert.StartsWith("403 Forbidden\uFFFD[2J\uFFFD\uFFFD forged ", e.Message, StringComparison.Ordinal);
+        Assert.True(e.Message.Length < 100, e.Message);
+        Assert.DoesNotContain(e.Message, c => char.IsControl(c) || c == '\u2028');
+    }
+
     [Theory]
     [InlineData("https://admin:1234?x@vault.example.com")]
     [InlineData("https://admin:1234#x@vault.example.com")]

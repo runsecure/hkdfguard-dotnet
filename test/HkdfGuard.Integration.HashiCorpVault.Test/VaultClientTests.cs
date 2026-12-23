@@ -299,12 +299,24 @@ public class VaultClientTests
     [InlineData("[1]")]
     [InlineData("""{"a":""")]
     [InlineData("not json")]
-    public async Task AResponseThatIsntAJsonObject_FailsWithJsonException(string body)
+    public async Task AResponseThatIsntAJsonObject_FailsWithInvalidData_QuotingNothing(string body)
     {
         using var t = await TestClient.CreateAsync();
         t.Vault.Then(HttpStatusCode.OK, body);
 
-        await Assert.ThrowsAnyAsync<JsonException>(() => t.Client.ReadAsync("a"));
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => t.Client.ReadAsync("a"));
+        Assert.Null(e.InnerException);
+    }
+
+    // A converter's message would quote the server's string; the client's quotes neither it nor the reader's.
+    [Fact]
+    public async Task ABadDateTime_IsNotQuoted()
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Then(HttpStatusCode.OK, """{"wrap_info":{"token":"hvs.w","creation_time":"SECRET-VALUE"}}""");
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => t.Client.ReadAsync("a"));
+        Assert.DoesNotContain("SECRET", e.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -446,7 +458,7 @@ public class VaultClientTests
         using var t = await TestClient.CreateAsync();
         t.Vault.Then(HttpStatusCode.OK, body);
 
-        await Assert.ThrowsAsync<JsonException>(() => t.Client.ReadAsync("a"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => t.Client.ReadAsync("a"));
     }
 
     [Fact]

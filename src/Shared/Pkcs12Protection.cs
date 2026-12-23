@@ -12,6 +12,11 @@ internal static class Pkcs12Protection
 {
     private const string Data = "1.2.840.113549.1.7.1";
     private const string KeyBag = "1.2.840.113549.1.12.10.1.1";
+    private const string SafeContentsBag = "1.2.840.113549.1.12.10.1.6";
+
+    // How deep safeContentsBags may nest: real files don't nest them at all, and a deeper one is
+    // refused rather than read without bound.
+    private const int MaxNesting = 8;
 
     /// <summary>
     /// Null when pfx carries a MAC and holds no private key in the clear: every key is in a
@@ -53,22 +58,33 @@ internal static class Pkcs12Protection
         {
             var contentInfo = Sequence(safes, out var read);
             safes = safes[read..];
-            if (ContentType(ref contentInfo) == Data && WithOctets(contentInfo, CheckSafeContents) is { } reason)
+            if (ContentType(ref contentInfo) == Data && WithOctets(contentInfo, s => CheckSafeContents(s, 0)) is { } reason)
                 return reason;
         }
         return null;
     }
 
-    // SafeContents ::= SEQUENCE OF SafeBag; SafeBag ::= SEQUENCE { bagId, [0] bagValue, attributes }
-    private static string? CheckSafeContents(ReadOnlySpan<byte> safeContents)
+    // SafeContents ::= SEQUENCE OF SafeBag; SafeBag ::= SEQUENCE { bagId, [0] EXPLICIT bagValue,
+    // attributes }. A safeContentsBag's value is itself a SafeContents, looked in as the outer one is:
+    // whether a loader honours a key nested there or not, it isn't protected by the password.
+    private static string? CheckSafeContents(ReadOnlySpan<byte> safeContents, int depth)
     {
         var bags = Sequence(safeContents, out _);
         while (!bags.IsEmpty)
         {
             var bag = Sequence(bags, out var read);
             bags = bags[read..];
-            if (AsnDecoder.ReadObjectIdentifier(bag, AsnEncodingRules.BER, out _) == KeyBag)
+            var bagId = AsnDecoder.ReadObjectIdentifier(bag, AsnEncodingRules.BER, out var idLength);
+            if (bagId == KeyBag)
                 return "it holds a private key in the clear (a keyBag), not encrypted under its password";
+            if (bagId != SafeContentsBag)
+                continue;
+            if (depth >= MaxNesting)
+                return "its bags are nested too deeply to check";
+
+            AsnDecoder.ReadEncodedValue(bag[idLength..], AsnEncodingRules.BER, out var offset, out var length, out _);
+            if (CheckSafeContents(bag.Slice(idLength + offset, length), depth + 1) is { } reason)
+                return reason;
         }
         return null;
     }

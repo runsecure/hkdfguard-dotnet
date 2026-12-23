@@ -33,7 +33,8 @@ namespace HkdfGuard.Cache;
 /// </para>
 /// <para>
 /// A name is a file name: 1-<see cref="MaxNameLength"/> ASCII letters, digits, '-', '_' and '.',
-/// not starting with '.' (see <see cref="IsValidName"/>), so it can never reach outside the folder.
+/// neither starting nor ending with '.', and no Windows device name (see <see cref="IsValidName"/>),
+/// so it can never reach outside the folder.
 /// Any other name, a missing file, a missing folder and an empty file are all reported missing -
 /// Decrypt returns 0 - so the cache can sit in a ProtectedCacheCollection beside sources with
 /// other naming rules. A missing secret isn't remembered: its file is looked for again on the next

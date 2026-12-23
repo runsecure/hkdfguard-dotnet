@@ -57,7 +57,10 @@ outcome is specified.
 2. The name has `#` but an empty key (`db-login#`).
 3. The store can't hold the store name (each store's own name rule).
 4. The file name isn't one `FilePerSecretCache` reads: 1 to 255 characters of
-   `[A-Za-z0-9-_.]`, not starting with `.`.
+   `[A-Za-z0-9-_.]`, neither starting nor ending with `.`, and not a Windows device name: `CON`,
+   `PRN`, `AUX`, `NUL`, `COM0`-`COM9` or `LPT0`-`LPT9`, as the whole name or before its first `.`,
+   ignoring ASCII case (`nul`, `com1.txt`). Windows refuses a trailing `.` and opens a device for
+   those names, so a file named so would be unreadable there, or read from somewhere else.
 5. Two names in the list have the same file name, compared **ignoring ASCII case**: `item` and
    `ITEM`, `a/b` and `a#b`, `a/b` and `A#B`.
 

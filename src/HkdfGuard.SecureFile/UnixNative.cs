@@ -104,6 +104,34 @@ internal static unsafe partial class UnixNative
     /// <summary>A symbolic link's target, exactly as stored (possibly relative).</summary>
     public static string? ReadLink(string path) => new FileInfo(path).LinkTarget;
 
+    private const int EEXIST = 17; // the same on Linux and macOS
+
+    /// <summary>
+    /// Gives the file at <paramref name="existing"/> a second name, <paramref name="newPath"/>, with
+    /// link(2), which fails if anything - a file, a folder, a symbolic link, dangling or not - is
+    /// already at newPath. The no-replace half of a rename that never replaces: File.Move with
+    /// overwrite false checks first and then renames, replacing whatever arrived in between.
+    /// </summary>
+    /// <exception cref="IOException">Something is already at newPath, or the link failed (a file
+    /// system without hard links among the reasons).</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not create it.</exception>
+    public static void Link(string existing, string newPath)
+    {
+        if ((OperatingSystem.IsLinux() ? LinuxLink(existing, newPath) : MacOsLink(existing, newPath)) == 0)
+            return;
+
+        var errno = Marshal.GetLastPInvokeError();
+        throw errno switch
+        {
+            EEXIST => new IOException($"'{newPath}' already exists."),
+            EACCES or EPERM => new UnauthorizedAccessException($"Access to the path '{newPath}' is denied."),
+            _ => new IOException($"Could not link '{newPath}' (errno {errno})."),
+        };
+    }
+
+    /// <summary>The process's effective user id (geteuid), which owns what it creates.</summary>
+    public static uint EffectiveUserId => OperatingSystem.IsLinux() ? LinuxGetEffectiveUserId() : MacOsGetEffectiveUserId();
+
     private static int LinuxStatus(string path, out UnixFileStatus status)
     {
         var buffer = stackalloc byte[StatxBufferSize];
@@ -199,4 +227,18 @@ internal static unsafe partial class UnixNative
 
     [LibraryImport(MacOsLibSystem, EntryPoint = "lstat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int lstat(string path, byte* buffer);
+
+    [LibraryImport(LinuxLibC, EntryPoint = "link", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial int LinuxLink(string existing, string newPath);
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "link", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MacOsLink(string existing, string newPath);
+
+    [LibraryImport(LinuxLibC, EntryPoint = "geteuid")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial uint LinuxGetEffectiveUserId();
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "geteuid")]
+    private static partial uint MacOsGetEffectiveUserId();
 }

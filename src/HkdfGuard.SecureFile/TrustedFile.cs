@@ -22,6 +22,14 @@ namespace HkdfGuard.SecureFile;
 /// files on a local disk; Windows refuses anything but a local fixed drive itself. A read takes no
 /// lock on Unix, so no other reader of the file can stop it being read.
 /// </para>
+/// <para>
+/// On Windows it can: any account that may read a trusted file may also open it with no sharing,
+/// and every read then fails with a sharing violation until that account lets go. The checks look
+/// at who may write the file, not who may read it, and Windows offers no way to stop this. Give
+/// read access to trusted files to the service account and administrators only. A read that meets
+/// a sharing violation tries again a few times within about a third of a second, which rides out a
+/// backup or a virus scan, not an account holding the file on purpose.
+/// </para>
 /// </summary>
 public static class TrustedFile
 {
@@ -40,7 +48,7 @@ public static class TrustedFile
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
     /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
     /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
@@ -66,7 +74,7 @@ public static class TrustedFile
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
     /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
     /// <exception cref="ArgumentNullException"><paramref name="parse"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
@@ -91,7 +99,7 @@ public static class TrustedFile
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
     /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
     /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
@@ -122,7 +130,7 @@ public static class TrustedFile
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
     /// <exception cref="InvalidDataException">It is longer than <paramref name="maxBytes"/>.</exception>
-    /// <exception cref="IOException">It can't be read, or another process has it open for writing.</exception>
+    /// <exception cref="IOException">It can't be read, or another process has it open for writing (on Windows, or holds it open with no sharing: see the remarks on <see cref="TrustedFile"/>).</exception>
     /// <exception cref="ArgumentNullException"><paramref name="parse"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="path"/> is empty, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> isn't positive, or is too large for one array.</exception>
@@ -150,7 +158,7 @@ public static class TrustedFile
     /// </summary>
     /// <exception cref="FileNotFoundException">The file doesn't exist.</exception>
     /// <exception cref="UnauthorizedAccessException">This account may not read it, or its location isn't trusted.</exception>
-    /// <exception cref="IOException">Another process has it open for writing.</exception>
+    /// <exception cref="IOException">Another process has it open for writing, or on Windows holds it open with no sharing.</exception>
     /// <exception cref="ArgumentException"><paramref name="trust"/> names a principal that can't be trusted.</exception>
     /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
     [ExcludeFromCodeCoverage(Justification = "Dispatches to one platform's wiring; each is exercised by the real-file tests on its own platform.")]
@@ -306,11 +314,38 @@ public static class TrustedFile
 
     // FileShare.Read: refused if another process has it open for writing, and no one can open it
     // for writing while it's read.
-    private static FileStream Open(string path) => new(path, new FileStreamOptions
+    private static FileStream Open(string path) => OpenRetrying(() => new FileStream(path, new FileStreamOptions
     {
         Mode = FileMode.Open,
         Access = FileAccess.Read,
         Share = FileShare.Read,
         Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
-    });
+    }), Thread.Sleep);
+
+    /// <summary>The waits between tries when the open meets a sharing violation: 360 ms in all.</summary>
+    internal static readonly TimeSpan[] SharingRetryDelays =
+        [TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(200)];
+
+    /// <summary>
+    /// Runs <paramref name="open"/>, trying again after each of <see cref="SharingRetryDelays"/> while
+    /// it fails with a Windows sharing violation (another process has the file open in a way that
+    /// excludes this one); the last failure, and any other exception, is thrown as it is.
+    /// </summary>
+    internal static FileStream OpenRetrying(Func<FileStream> open, Action<TimeSpan> wait)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return open();
+            }
+            catch (IOException e) when (e.HResult == SharingViolation && attempt < SharingRetryDelays.Length)
+            {
+                wait(SharingRetryDelays[attempt]);
+            }
+        }
+    }
+
+    /// <summary>HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), as .NET sets it on the IOException.</summary>
+    internal const int SharingViolation = unchecked((int)0x80070020);
 }

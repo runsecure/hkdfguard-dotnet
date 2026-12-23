@@ -19,7 +19,19 @@ internal static class AeadValueCodec
     internal static bool TrySeal(AeadCryptoSession session, Span<byte> plaintext, ReadOnlySpan<byte> aad, Span<byte> value, out int written)
     {
         written = 0;
-        if (value.Length < AeadValue.GetLength(plaintext.Length))
+        int required;
+        try
+        {
+            // Throws for a plaintext whose value would exceed the largest array (about 1.6 GB).
+            required = AeadValue.GetLength(plaintext.Length);
+        }
+        catch
+        {
+            ArrayUtility.ZeroMemory(plaintext);
+            throw;
+        }
+
+        if (value.Length < required)
         {
             ArrayUtility.ZeroMemory(plaintext);
             throw new ArgumentException("Value buffer too small.", nameof(value));

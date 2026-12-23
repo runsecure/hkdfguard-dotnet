@@ -163,6 +163,16 @@ retire() {
     note "${svc}: its key wouldn't load to be retired, so its key file and authValue file were deleted"
 }
 
+# Both modes write, delete, shred and change the group of files in KEY_DIR as root, so it must be
+# the package's own folder: a real one, root's, that neither its group nor others can write. Its
+# group holds the test account, the very account the link checks defend against, so group write
+# counts as much as world write.
+[[ -d ${KEY_DIR} ]] || die "${KEY_DIR} is missing; the hkdfguard package creates it - reinstall the package"
+[[ ! -L ${KEY_DIR} ]] || die "${KEY_DIR} is a symbolic link; the hkdfguard package creates it as a folder - reinstall the package"
+read -r key_dir_uid key_dir_mode < <(stat -c '%u %a' -- "${KEY_DIR}")
+[[ ${key_dir_uid} == 0 ]] || die "${KEY_DIR} isn't owned by root; the hkdfguard package creates it so - reinstall the package"
+(( (8#${key_dir_mode} & 8#022) == 0 )) || die "${KEY_DIR} can be written by its group or every account; the hkdfguard package creates it so only root can - reinstall the package"
+
 if [[ ${mode} == remove ]]; then
     for svc in "${SERVICES[@]}"; do retire "${svc}"; done
     # Holds nothing but the tests' own key files, which are useless once the KEKs are gone.
@@ -216,19 +226,13 @@ else
     die "neither dpkg nor rpm is here, so the installed hkdfguard packages can't be checked"
 fi
 
-in_group() { id -nG -- "$1" | tr ' ' '\n' | grep -qx -- "$2"; }
+# -F: a name is matched as itself, not as a pattern (a.b would match aXb).
+in_group() { id -nG -- "$1" | tr ' ' '\n' | grep -qxF -- "$2"; }
 
 [[ -c ${TPM_DEVICE} ]] || die "${TPM_DEVICE} is not present; this host has no usable TPM 2.0 resource manager"
 in_group "${TEST_USER}" tss \
     || die "${TEST_USER} is not in the tss group, so it can't open ${TPM_DEVICE}: sudo usermod -aG tss ${TEST_USER}, then sign out and in"
 
-[[ -d ${KEY_DIR} ]] || die "${KEY_DIR} is missing; the hkdfguard package creates it - reinstall the package"
-# Everything below writes, deletes and changes the group of files in it as root, so it must be the
-# package's own folder: a real one, root's, that others can't write.
-[[ ! -L ${KEY_DIR} ]] || die "${KEY_DIR} is a symbolic link; the hkdfguard package creates it as a folder - reinstall the package"
-read -r key_dir_uid key_dir_mode < <(stat -c '%u %a' -- "${KEY_DIR}")
-[[ ${key_dir_uid} == 0 ]] || die "${KEY_DIR} isn't owned by root; the hkdfguard package creates it so - reinstall the package"
-(( (8#${key_dir_mode} & 8#002) == 0 )) || die "${KEY_DIR} can be written by every account; the hkdfguard package creates it so only root can - reinstall the package"
 key_group="$(stat -c '%G' -- "${KEY_DIR}")"
 in_group "${TEST_USER}" "${key_group}" \
     || die "${TEST_USER} is not in ${key_group}, the group that may read ${KEY_DIR}: sudo usermod -aG ${key_group} ${TEST_USER}, then sign out and in"
@@ -245,7 +249,7 @@ in_group "${TEST_USER}" "${GROUP}" || die "${TEST_USER} is not in ${GROUP}"
 sharers="$({
     getent group -- "${GROUP}" | cut -d: -f4 | tr ',' '\n'
     getent passwd | awk -F: -v gid="${gid}" '$4 == gid { print $1 }'
-} | grep -v -x -e '' -e "${TEST_USER}" | sort -u || true)"
+} | grep -vxF -e '' -e "${TEST_USER}" | sort -u || true)"
 [[ -z ${sharers} ]] \
     || die "${GROUP} is shared with: $(paste -sd ' ' <<<"${sharers}"), who could then use the test KEKs. Give ${TEST_USER} a group of its own - sudo groupadd hkdfguard-tests && sudo usermod -aG hkdfguard-tests ${TEST_USER}, then sign out and in - and rerun with --group hkdfguard-tests"
 

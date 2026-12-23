@@ -169,7 +169,9 @@ public sealed partial class VaultClient : IDisposable
     /// <summary>
     /// token, protected by the client's token protector: for <see cref="SetToken(IVaultTokenProvider)"/>
     /// or <see cref="VaultRequestOptions.Token"/>. token is read-only, so it isn't zeroed: clear it once
-    /// this returns.
+    /// this returns. It is protected once, under the ring's current key: with a ring that retires keys,
+    /// call <see cref="StaticVaultToken.KeepCurrent"/> on the result, or it stops decrypting when that
+    /// key retires.
     /// </summary>
     /// <exception cref="ArgumentException">token is empty, or isn't printable ASCII without spaces</exception>
     public StaticVaultToken ProtectToken(ReadOnlySpan<char> token) => StaticVaultToken.Protect(_tokenProtector, token);
@@ -369,7 +371,8 @@ public sealed partial class VaultClient : IDisposable
         for (var i = 0; i < hosts.Count; i++)
         {
             var entry = hosts[i];
-            if (string.IsNullOrWhiteSpace(entry) || entry.AsSpan().ContainsAny("/\\@?#") || entry.Any(char.IsWhiteSpace)
+            // "host:" parses, as the scheme's default port; refused, since it reads as the address's port.
+            if (string.IsNullOrWhiteSpace(entry) || entry.AsSpan().ContainsAny("/\\@?#") || entry.Any(char.IsWhiteSpace) || entry.EndsWith(':')
                 || !Uri.TryCreate(baseAddress.Scheme + "://" + entry, UriKind.Absolute, out var parsed) || parsed.AbsolutePath != "/")
                 throw new ArgumentException($"RedirectHosts[{i}] must be a host or host:port, e.g. vault-2.example.com:8200.", nameof(options));
             // It parsed, so a ':' outside an IPv6 literal's brackets is the port's.

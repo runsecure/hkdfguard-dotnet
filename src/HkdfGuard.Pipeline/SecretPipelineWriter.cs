@@ -4,6 +4,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
+using HkdfGuard.SecureFile;
 
 namespace HkdfGuard.Pipeline;
 
@@ -179,7 +180,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <exception cref="ArgumentException">folderPath is empty</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
     /// <exception cref="IOException">replaceExisting is false and a file is already there, or the
-    /// folder is a symbolic link or reparse point, or on Unix its group or others can write it</exception>
+    /// folder is a symbolic link or reparse point, or on Unix it, or a folder above it, can be
+    /// changed by someone other than this user and root (see SecureFileSystem.VerifyPrivateFolder)</exception>
     public void WriteProtectedSecretFiles(string folderPath, bool replaceExisting = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(folderPath);
@@ -214,7 +216,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <exception cref="ArgumentNullException">filePath is null</exception>
     /// <exception cref="ArgumentException">filePath is empty</exception>
     /// <exception cref="IOException">The file's folder is a symbolic link or reparse point, or on
-    /// Unix its group or others can write it</exception>
+    /// Unix it, or a folder above it, can be changed by someone other than this user and root</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
     public void WriteJsonSecrets(string filePath)
     {
@@ -236,8 +238,9 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
 
     // Creates folder (and any missing parents) if it doesn't exist; an existing one is used only if
     // it is a real folder - not a symbolic link, junction or other reparse point, which would send
-    // the files wherever it points - and, on Unix, one its group and others can't write, since
-    // whoever can write there can replace or remove what is written.
+    // the files wherever it points - and, on Unix, one only this user (or root) can change, all the
+    // way up (SecureFileSystem.VerifyPrivateFolder): whoever can write it, or a folder above it, can
+    // replace or remove what is written, or swap the folder for another after this check.
     internal static void CreateFolder(string folder)
     {
         if (OperatingSystem.IsWindows())
@@ -245,12 +248,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
         else
             Directory.CreateDirectory(folder, SecretFolderMode);
 
-        var info = new DirectoryInfo(folder);
-        if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException($"'{folder}' is a symbolic link, junction or other reparse point: nothing was written. Write to the folder itself.");
-        if (!OperatingSystem.IsWindows()
-            && (File.GetUnixFileMode(folder) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
-            throw new IOException($"'{folder}' can be written by its group or others, who could replace or remove the files written there: nothing was written. Use a folder only its owner can write (chmod go-w).");
+        SecureFileSystem.VerifyPrivateFolder(folder);
     }
 
     /// <summary>
@@ -277,7 +275,12 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temporary, path, overwrite: replace);
+            // With replace false, never File.Move(overwrite: false): on Unix it checks and then
+            // renames, replacing whatever arrived in between.
+            if (replace)
+                File.Move(temporary, path, overwrite: true);
+            else
+                SecureFileSystem.MoveWithoutReplacing(temporary, path);
         }
         catch
         {
@@ -572,7 +575,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
             if (AmbiguousFileNameReason(secretName, name, separator < 0 ? null : key) is { } reason)
                 throw new ArgumentException($"'{secretName}' {reason}, so its file name '{fileName}' could also be another secret's.", nameof(secretNames));
             if (!FilePerSecretCache.IsValidName(fileName))
-                throw new ArgumentException($"'{secretName}' can't be written as a file: its file name '{fileName}' must be 1-{FilePerSecretCache.MaxNameLength} ASCII letters, digits, '-', '_' and '.', not starting with '.'.", nameof(secretNames));
+                throw new ArgumentException($"'{secretName}' can't be written as a file: its file name '{fileName}' must be 1-{FilePerSecretCache.MaxNameLength} ASCII letters, digits, '-', '_' and '.', neither starting nor ending with '.', and not a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, alone or before a '.').", nameof(secretNames));
             if (!fileNames.Add(fileName))
                 throw new ArgumentException($"'{secretName}' would be written as '{fileName}', as another secret named is.", nameof(secretNames));
 

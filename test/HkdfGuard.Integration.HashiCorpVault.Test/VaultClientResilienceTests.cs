@@ -177,10 +177,33 @@ public class VaultClientResilienceTests
         Assert.Single(t.Vault.Requests);
     }
 
+    [Fact]
+    public async Task AFollowedRedirect_IsLoggedWithoutUserInfoOrQuery()
+    {
+        var logger = new ListLogger();
+        using var t = await TestClient.CreateAsync(o =>
+        {
+            o.FollowRedirects = true;
+            o.RedirectHosts = ["active.test"];
+        });
+        using var client = new VaultClient(t.Protector, t.Client.Options, logger);
+        t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", "https://admin:hunter2@active.test:8200/v1/b?secret=1"))
+            .Then(HttpStatusCode.OK, "{}");
+
+        await client.ReadAsync("a");
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.Contains("active.test", entry, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", entry, StringComparison.Ordinal);
+        Assert.DoesNotContain("admin", entry, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret=1", entry, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.MovedPermanently)]
     [InlineData(HttpStatusCode.Found)]
     [InlineData(HttpStatusCode.TemporaryRedirect)]
+    [InlineData(HttpStatusCode.PermanentRedirect)]
     public async Task FollowRedirects_FollowsOne_WithTheSameMethodBodyAndToken(HttpStatusCode status)
     {
         var logger = new ListLogger();
@@ -268,6 +291,7 @@ public class VaultClientResilienceTests
     [InlineData("active.test#x")]
     [InlineData("active test")]
     [InlineData("active.test:port")]
+    [InlineData("active.test:")]
     public async Task ARedirectHostThatIsntAHostOrHostAndPort_IsRefused(string entry)
     {
         var e = await Assert.ThrowsAsync<ArgumentException>(() => TestClient.CreateAsync(o => o.RedirectHosts = ["fine.test", entry]));

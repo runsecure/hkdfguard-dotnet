@@ -363,7 +363,7 @@ files elsewhere, list that folder in the policy.
 | `HkdfGuard.Integration.ConfigurationResolver` | `ProtectedCacheValueProvider` - a [ConfigurationResolver](https://github.com/runsecure/configurationresolver-dotnet) value provider over any `IProtectedReadOnlyCache`, so `${name}` items in a template (a connection string, a config file) resolve from the protected caches and `IProtectedConfigurationRoot`: each value decrypted straight into the resolver's destination, or through a stack or pinned buffer zeroed afterwards, never a string (`TryGetValue` throws unless `AllowStringValues` is set). `PrefetchAsync` fetches a template's keys from a remote cache without blocking, so `Resolve` then reads only from memory; `AddProtectedCache` adds one to a `ConfigurationResolverBuilder`. `ResolvingProtectedCacheCollection` is a `ProtectedCacheCollection` whose values may be templates: on the first lookup of a value from a source added with `AddTemplateSource` that holds items, it resolves them from every source (then any added value providers), encrypts the result under the ring's current key bound to its name, and caches it until `Invalidate(name)`, `Clear()`, or the ring retires the key it is encrypted under. Values from a source added with `Add` are never templates and are answered unchanged, `${...}` or not - so a shared store others can write to can't make the application pull its own secrets into a value; values without items are answered by their source unchanged, and names match exactly. Depends on `HkdfGuard.Abstractions` and `ConfigurationResolver`. |
 | `HkdfGuard.DependencyInjection` | `AddKeyRingAsync` - builds a `KeyRing` asynchronously at registration and registers it as a singleton in an `IServiceCollection`. |
 | `HkdfGuard.Options` | `HkdfGuardOptions`/`HkdfGuardOptionsValidator`/`HkdfGuardOptionsExtensions.ApplyTo` - a plain-data mirror of `KeyRingBuilder`'s configuration surface (`ServiceName`, `Algorithm`, `EphemeralKeyStorage`, the ephemeral rotation and retention, key files - each a `Version`, `Path` and optional `Algorithm` - and ephemeral keys), for binding a `KeyRing`'s identity, policy and key files from configuration. `ApplyTo` doesn't run the validator - partial options are fine - but it throws `ArgumentException` when `DisableEphemeralKeyRotation` and `EphemeralKeyRotationHours` are both set, rather than let the later one win. Depends on `HkdfGuard.DataEncryptionKey`. |
-| `HkdfGuard.Options.Certificate` | `CertificateOptions`/`CertificateOptionsValidator`/`CertificateOptionsLoader` - a plain-data description of where one `X509Certificate2` and its private key are opened from: exactly one of a Windows certificate store or a macOS keychain (an X509 `StoreLocation` and `StoreName`, and the certificate's subject distinguished name - so a renewal under the same subject needs no configuration change, and the one opened is the one valid now that expires last), an OpenSSL 3 provider on Linux (`tpm2` or `pkcs11`, the key's URI, and the certificate as a PEM file - .NET's own `X509Store` on Linux is unprotected key files, so it isn't offered), or a PKCS#12 or PEM file. A file's key must be password-protected, and the password is never in the options: `PasswordSecretName` names the secret it is read from, unless `AllowUnprotectedPrivateKey` is set for development. The validator refuses a native source on another operating system, a subject that isn't a distinguished name, and a thumbprint that isn't 40 or 64 hex digits. `CertificateOptionsLoader` (`Load`/`LoadAsync`) validates the options and opens the `X509Certificate2`: from a store, the certificate with that subject that is valid now - with its private key, when required - and expires last; from Linux, the PEM certificate with the OpenSSL provider key attached; from a file, with its password decrypted from an `IProtectedReadOnlyCache` into pinned memory, zeroed once the key is read, and the key imported non-exportable and not into the user's key store (a PEM key on Windows is moved out of the ephemeral key .NET imports it as, so SChannel can present it). Dispose the certificate: on Windows and macOS its key is held in a temporary key container or keychain file that only disposing it deletes. A certificate that isn't valid now, or lacks a required private key, is refused. `Thumbprint` (SHA-1 or SHA-256 hex, however it was copied) pins the one certificate to open: from a store it chooses only the certificate with that hash, with `Subject` then optional, so another certificate added under the same subject by whoever can write to the store is never picked; from a file or Linux certificate file the certificate read must have it, so a replaced file is refused. Every certificate and private key file is read through `TrustedFile` with the loader's `KeyFileTrust` (administrators only by default): refused unless only those principals could have written or replaced it and the folders above it, and read into pinned memory zeroed once parsed. Opening the OpenSSL provider key and the operating system's own store is excluded from coverage, as the native bindings are. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Microsoft.Extensions.Options`. |
+| `HkdfGuard.Options.Certificate` | `CertificateOptions`/`CertificateOptionsValidator`/`CertificateOptionsLoader` - a plain-data description of where one `X509Certificate2` and its private key are opened from: exactly one of a Windows certificate store or a macOS keychain (an X509 `StoreLocation` and `StoreName`, and the certificate's subject distinguished name - so a renewal under the same subject needs no configuration change, and the one opened is the one valid now that expires last), an OpenSSL 3 provider on Linux (`tpm2` or `pkcs11`, the key's URI, and the certificate as a PEM file - .NET's own `X509Store` on Linux is unprotected key files, so it isn't offered), or a PKCS#12 or PEM file. A file's key must be password-protected, and the password is never in the options: `PasswordSecretName` names the secret it is read from, unless `AllowUnprotectedPrivateKey` is set for development. The validator refuses a native source on another operating system, a subject that isn't a distinguished name, and a thumbprint that isn't 40 or 64 hex digits. `CertificateOptionsLoader` (`Load`/`LoadAsync`) validates the options and opens the `X509Certificate2`: from a store, the certificate with that subject that is valid now - with its private key, when required - and expires last; from Linux, the PEM certificate with the OpenSSL provider key attached; from a file, with its password decrypted from an `IProtectedReadOnlyCache` into pinned memory, zeroed once the key is read, and the key imported non-exportable and not into the user's key store (a PEM key on Windows is moved out of the ephemeral key .NET imports it as, so SChannel can present it). Dispose the certificate: on Windows and macOS its key is held in a temporary key container or keychain file that only disposing it deletes. A certificate that isn't valid now, or lacks a required private key, is refused. `Thumbprint` (SHA-1 or SHA-256 hex, however it was copied) pins the one certificate to open: from a store it chooses only the certificate with that hash, with `Subject` then optional, so another certificate added under the same subject by whoever can write to the store is never picked; from a file or Linux certificate file the certificate read must have it, so a replaced file is refused. Every certificate and private key file is read through `TrustedFile` with the loader's `KeyFileTrust` (administrators only by default): refused unless only those principals could have written or replaced it and the folders above it, and read into pinned memory zeroed once parsed; a certificate file that also holds a private key (any `PRIVATE KEY` PEM block) is refused, so the key goes in its own file. Opening the OpenSSL provider key and the operating system's own store is excluded from coverage, as the native bindings are. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Microsoft.Extensions.Options`. |
 | `HkdfGuard.Diagnostics.Test`, `HkdfGuard.Abstractions.Test`, `HkdfGuard.Native.Interop.Test`, `HkdfGuard.Native.Test`, `HkdfGuard.CryptoProvider.Managed.Test`, `HkdfGuard.SecureFile.Test`, `HkdfGuard.DataEncryptionKey.Test`, `HkdfGuard.Cache.Test`, `HkdfGuard.Cache.JsonSecretsFile.Test`, `HkdfGuard.Cache.AzureKeyVault.Test`, `HkdfGuard.Cache.AwsSecretsManager.Test`, `HkdfGuard.Cache.GoogleSecretManager.Test`, `HkdfGuard.Cache.HashiCorpVault.Test`, `HkdfGuard.Pipeline.Test`, `HkdfGuard.Pipeline.AwsSecretsManager.Test`, `HkdfGuard.Pipeline.AzureKeyVault.Test`, `HkdfGuard.Pipeline.GoogleSecretManager.Test`, `HkdfGuard.Pipeline.HashiCorpVault.Test`, `HkdfGuard.Integration.HashiCorpVault.Test`, `HkdfGuard.EncryptedConfiguration.Test`, `HkdfGuard.Integration.ConfigurationResolver.Test`, `HkdfGuard.DependencyInjection.Test`, `HkdfGuard.Options.Test`, `HkdfGuard.Options.Certificate.Test` | xUnit test suites, maintained at full line/branch coverage for their respective projects. |
 
 Requires **.NET 10** (`net10.0`).
@@ -779,7 +779,9 @@ Every file is read through `TrustedFile`, so it is refused, with an `Unauthorize
 unless it and every folder above it are owned and modifiable only by the operating system's
 administrators and the principals the `KeyFileTrust` adds. Add the account that deploys secrets,
 never the one the application runs as: one that can rewrite its own secrets can be made to roll
-one back.
+one back. On Windows, also let only the application's account and administrators read the files:
+any account that can read one can hold it open with no sharing, and every load then fails until
+it lets go (a load retries a sharing violation only briefly).
 
 A name is a file name: 1-255 ASCII letters, digits, `-`, `_` and `.`, neither starting nor ending
 with `.`, and not a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`,
@@ -929,7 +931,9 @@ the token only as each request is built, into stack or pinned memory, then into 
 memory as soon as the request has been sent, so the token's plaintext lives for one request.
 What's beyond reach is the HTTP stack's own write and TLS buffers. `StaticVaultToken.Protect`
 holds a token you already hold only in that protected form; nothing renews it, so once it expires
-every fetch fails with 403. The address must be https except on loopback, and the cache's own HTTP
+every fetch fails with 403. The cache keeps a `StaticVaultToken` encrypted under the ring's current
+key as the ring rotates, so it outlives an ephemeral key's retirement; a provider of your own must
+protect afresh, or re-encrypt, on rotation (`IKeyRing.AddRotationCallback`). The address must be https except on loopback, and the cache's own HTTP
 handler follows no redirects, which would carry the token elsewhere. To trust a private CA or
 present a client certificate, set `Tls` (`VaultTlsOptions`: PEM, or a password-protected PKCS#12
 key store whose password the key ring encrypts; every file it names is read through `TrustedFile`
@@ -1369,17 +1373,24 @@ prepared, updating it alongside the tag. The **Release** workflow
 (`.github/workflows/release.yml`) then:
 
 1. **build** (the shared `build.yml`, the same one CI runs): restores the locked dependency
-   graph, builds Release, uploads the unsigned output, and only then runs the tests, so test code
-   can't change what gets signed. It holds no signing access.
+   graph, builds Release and uploads the unsigned output, with its SHA-256 digest; a separate job
+   on its own runner builds again and runs the tests, so test code never shares a runner with what
+   gets signed. It holds no signing access.
 2. **sign** (Windows x64, in the `release` environment): signs each project's assembly. It runs no
    `dotnet` and no package or test code while signed in to Azure.
 3. **pack**: packs with `--no-build`, so the packages carry the signed assemblies. Package build
    logic runs here, so this job has no environment, no OIDC token and no secrets.
-4. **verify**: opens every package and checks that each assembly in it is validly signed by the
-   publisher above (subject, Artifact Signing profile and root) and timestamped, and that each
-   package's own assembly is byte-identical to what **sign** signed. Then it attests build
+4. **verify**: opens every package and checks that it holds only what `dotnet pack` puts there
+   for its project (no `build/`, `buildTransitive/`, `tools/`, `analyzers/` or `contentFiles/`
+   entries, no other assembly), that its nuspec names its own id, this version and this commit and
+   depends only on sibling packages at this version or the project's locked direct dependencies,
+   that each assembly in it is validly signed by the publisher above (subject, Artifact Signing
+   profile and root) and timestamped, and that each package's own assembly is byte-identical to
+   what **sign** signed. Then it attests build
    provenance of the packages and assemblies. It runs no `dotnet`. Any failure fails the release;
    there is no unsigned fallback.
+   Jobs hand artifacts on by id, never by name, and each download is checked against the digest
+   the uploading job computed, so no job can replace another's output under the same name.
 5. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
    `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
 6. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
@@ -1493,6 +1504,19 @@ gh attestation verify HkdfGuard.DataEncryptionKey.1.0.0.nupkg \
 `--repo` alone would accept an attestation made by any workflow in the repository, run from any
 branch. `--signer-workflow` and `--source-ref` pin it to the release
 workflow run for that tag.
+
+The attestation covers the `.nupkg` as the release workflow made it, which is the file attached to
+the GitHub Release. nuget.org adds its repository signature (`.signature.p7s`) to the package it
+serves, so a package downloaded from nuget.org has a different digest and fails the check above.
+For one from nuget.org, verify the assembly inside it, which is attested too and which nuget.org
+doesn't change:
+
+```bash
+gh attestation verify pkg/lib/net10.0/HkdfGuard.DataEncryptionKey.dll \
+    --repo runsecure/hkdfguard-dotnet \
+    --signer-workflow runsecure/hkdfguard-dotnet/.github/workflows/release.yml \
+    --source-ref refs/tags/v1.0.0
+```
 
 Attestations need a public repository, or GitHub Enterprise Cloud for a private one.
 

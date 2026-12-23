@@ -326,6 +326,46 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         Assert.Equal(0, _passwords.Reads);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APemCertificateFile_HoldingAKey_IsRefused(bool requirePrivateKey)
+    {
+        using var key = NewKey();
+        using var original = SelfSigned(key);
+        var combined = original.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem();
+        var options = new CertificateOptions
+        {
+            File = new CertificateFileOptions
+            {
+                Format = CertificateFileFormat.Pem,
+                Path = Write("tls.pem", combined),
+                KeyPath = Write("tls.key", key.ExportPkcs8PrivateKeyPem()),
+                AllowUnprotectedPrivateKey = true,
+            },
+            RequirePrivateKey = requirePrivateKey,
+        };
+
+        var e = Assert.Throws<CryptographicException>(() => Loader().Load(options));
+
+        Assert.Contains("File.Path holds a private key", e.Message);
+    }
+
+    [Theory]
+    [InlineData("PRIVATE KEY", true)]
+    [InlineData("ENCRYPTED PRIVATE KEY", true)]
+    [InlineData("RSA PRIVATE KEY", true)]
+    [InlineData("EC PRIVATE KEY", true)]
+    [InlineData("CERTIFICATE", false)]
+    [InlineData("PUBLIC KEY", false)]
+    public void HoldsPrivateKey_LooksAtEveryBlock(string label, bool expected)
+    {
+        var pem = PemEncoding.WriteString("CERTIFICATE", new byte[] { 1, 2, 3 }) + "\n" + PemEncoding.WriteString(label, new byte[] { 4, 5, 6 });
+
+        Assert.Equal(expected, CertificateOptionsLoader.HoldsPrivateKey(Encoding.ASCII.GetBytes(pem)));
+        Assert.False(CertificateOptionsLoader.HoldsPrivateKey([0x30, 0x03, 0x02, 0x01, 0x00]));
+    }
+
     [Fact]
     public void AFileCertificate_NotValidNow_OrWithoutItsKey_IsRefused()
     {

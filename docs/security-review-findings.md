@@ -437,6 +437,38 @@ Full .NET run: all 24 test projects pass on macOS and, in Docker, on Linux arm64
 - **`KeyRing.Add` racing `Dispose`, `NativeCryptoProvider` reference counting, and rotation re-encryption racing `AddOrUpdate`.** Every interleaving walked; no leaked key, no call admitted after dispose, no permanently dead entry.
 - **Redirect control and the PKCS#12 MAC check from `df33163`.** Every bypass tried (relative and protocol-relative `Location`, user info, backslashes, IPv4 forms, IDN, trailing dots, default ports, https to http, chains, BER tricks, junk in place of the MAC) failed.
 
+**Status (2026-12-23, uncommitted in .NET):** Y1-Y12 and every note done except the four listed as open at the end of the table. Each code fix has tests; Y1, Y4 and Y8 were also run without their fix and fail. Y2 is a script change that parses but hasn't run; Y12's retry policy is tested, but not the Windows open. The workflow changes (Y3, Y7) parse; the packaging checks they call were run against all 24 packages and 17 altered ones.
+
+| Item | State in .NET |
+|---|---|
+| Y1 | Done. `StaticVaultToken.Protect(tokenProtector, keyRing, token)` and `KeepCurrent(tokenProtector, keyRing)` register a rotation callback that decrypts the token into pinned memory and encrypts it again under the current key before the old version is retired; `HashiCorpVaultSecretCache` calls `KeepCurrent` itself, and `VaultClientOptions.FromEnvironment(tokenProtector, keyRing)` is new. A token under a retired version now says so ("a key version the key ring no longer holds"). Docs and how-to updated. Tests: a token protected before a rotation still decrypts after the old version retires (fails without the fix). |
+| Y2 | Done (script, parsed but not run). `-Remove` replaces the folder's whole access list (the test account's own entry included), moves the folder into a new Administrators-only folder with a random name, then deletes it there, giving each entry to Administrators and resetting it before reading or deleting it, top down, never following a link. Provisioning sets the whole access list too, removing any other SID's entry and checking the result. |
+| Y3 | Done. `Assert-HkdfGuardPackageContents` in `scripts/HkdfGuardPackaging.ps1`, run by verify and by CI on the unsigned packages: an allow-list of entries (duplicate names refused, ignoring case), `README.md` equal to `build/package/README.md`, and a nuspec (DTD prohibited) whose id, version, commit, metadata elements and dependencies are checked (siblings at the release version, or direct entries in the project's lock file); the `.snupkg` holds only the `.pdb` and is a `SymbolsPackage`. Run against all 24 packages and 17 altered variants; all variants refused. |
+| Y4 | Done, reproduced. New `SecureFileSystem.MoveWithoutReplacing`: `link(2)` then `unlink` on Unix (`EEXIST` refuses), `File.Move(overwrite: false)` on Windows. Test: 32 racers plant the file between check and rename; the old code lost the race in 3 runs out of 3 on macOS, the new one never. |
+| Y5 | Done. `SecureFileSystem.VerifyPrivateFolder` (policy in `UnixFolderChecks`): the folder must be owned by the effective user or root, not a link, not group- or world-writable, and every folder above it owned by root or that user and not writable by others, unless root-owned and sticky; links above it followed only when owned by root or that user. Windows still checks the folder for a reparse point only. |
+| Y6 | Done. `src/Shared/AwsClientChecks.cs`: both AWS constructors refuse `ClientConfig.LogResponse`, and each fetch or read refuses `AWSConfigs.LoggingConfig.LogResponses` other than `Never`. Catching `HttpErrorResponseException` (optional) not done. |
+| Y7 | Done. Every hand-off (build to sign, pack and verify; sign to pack and verify; verify to publish and nuget) is downloaded by artifact id and checked against a SHA-256 digest of its files passed as a job output. Tests run in their own job, so the job uploading `unsigned-build` runs no test code. |
+| Y8 | Done. Any response's `data.id` equal to the token sent, or the client's own token, is overwritten in place, compared in pinned memory (JSON escapes handled); the lookup paths are also matched on the unescaped path. Tests: `%2F`, `//`, a trailing `/`, an escaped id, and a lookup through `Read`; all fail with the old path-only check. |
+| Y9 | Done. The reason phrase goes through `VaultHttp.QuoteServerText` (64 characters), which now also replaces line and paragraph separators and format characters. |
+| Y10 | Done (script, `bash -n`). The `KEY_DIR` checks run before `--remove` and refuse group write (`8#022`); names are matched with `grep -F`. |
+| Y11 | Done. A 200 must hold the envelope, `data.metadata` for KV v2 and `data` for v1, or the cache and writer throw `InvalidDataException`; a deleted latest version still reads as missing. |
+| Y12 | Done (docs and retry). `TrustedFile`'s class doc and the README say to limit read access to the service account and administrators on Windows; the `IOException` docs name the no-sharing case; the Windows open retries a sharing violation four times within 360 ms. The retry policy is tested on every platform; the Windows open itself isn't run here. |
+| Partial plaintext, bytes | Done. `Utf8Plaintext.GetBytes` counts first; `ProtectedConfigurationRoot.Decrypt(name, Span<byte>)` uses it. Test: an 8-byte buffer stays zero. |
+| Template item empty | Done. `ProtectedCacheValueProvider` returns `NotFound` when `Decrypt` returns 0, in both methods and both branches. |
+| Key text in strings | Done. Certificate files (`File.Path`, `Linux.CertificateFile`) are read in pinned memory and refused if any PEM block is a private key; `IsTpmKeyBlob` works on the pinned bytes, with no string and no unzeroed copy. |
+| `InMemoryCryptoProvider.Encrypt` | Done, untested (needs a plaintext of about 1.6 GB). The plaintext is zeroed when sizing the value throws. |
+| Malformed ELF | Done. An out-of-range string table offset is refused as malformed, and `ElfDependencies`' path methods report a file that can't be opened or read as `SecurityException`, so `Load()` throws what it documents. |
+| `Pkcs12Protection` nesting | Done. A keyBag inside `safeContentsBag`s is found, up to 8 levels; deeper is refused. |
+| Vault JSON, redirect log, Vault docs | Done with Y8 and Y9: `Parse` wraps `JsonException` giving only the position; the date-time error doesn't quote the value; the redirect log drops user info and query; docs say 308 and the handler rule; a `RedirectHosts` entry ending in `:` is refused. |
+| Spec file names | Done. Spec §4.1 rule 4 and the writer's message include the trailing `.` and Windows device names. |
+| README "Verifying a package" | Done. Says the attested `.nupkg` is the GitHub Release file, and shows verifying the extracted DLL for a package from nuget.org. |
+| nuget duplicate names | Done with Y3: the nuget job's comparison throws on a repeated entry name, ignoring case. |
+| Linux `grep -F` | Done with Y10. |
+| Generator literal | Done. `CSharp.Literal` escapes line and paragraph separators and format characters; regenerated output is unchanged. |
+| Open | `openapi.json` provenance (its upstream commit or hash isn't known here); OpenSSL `file:` scheme and the TPM blob path (need a TPM host or the native repository); native ABI types (need the native header). |
+
+Full .NET run: all 24 test projects pass on macOS. Not yet run on Linux or Windows.
+
 ---
 
 ## Medium

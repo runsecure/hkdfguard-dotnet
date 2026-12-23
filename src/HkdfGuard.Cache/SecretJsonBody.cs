@@ -60,6 +60,20 @@ public static class SecretJsonBody
         => Read(body, value, objectPath, new Target(null, null, value));
 
     /// <summary>
+    /// <see cref="CaptureKeys(Stream, SecretValueSink, ReadOnlySpan{string})"/>, refusing a body that
+    /// holds no object at requiredObject's property names - the envelope every success response from
+    /// the real store has, such as ["data", "metadata"] for Vault's KV version 2 - rather than reading
+    /// it as a secret with no keys.
+    /// </summary>
+    /// <exception cref="InvalidDataException">As for the overload without requiredObject; or body
+    /// holds no object at requiredObject</exception>
+    public static void CaptureKeys(Stream body, SecretValueSink value, ReadOnlySpan<string> objectPath, string[] requiredObject)
+    {
+        ArgumentNullException.ThrowIfNull(requiredObject);
+        Read(body, value, objectPath, new Target(null, null, value) { RequiredObject = requiredObject });
+    }
+
+    /// <summary>
     /// <see cref="Capture(Stream, SecretValueSink, string, string?)"/>, reading body asynchronously
     /// into the same pinned memory.
     /// </summary>
@@ -79,6 +93,19 @@ public static class SecretJsonBody
     {
         ArgumentNullException.ThrowIfNull(objectPath);
         return ReadAsync(body, value, objectPath, new Target(null, null, value), cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="CaptureKeys(Stream, SecretValueSink, ReadOnlySpan{string}, string[])"/>, reading body
+    /// asynchronously into the same pinned memory.
+    /// </summary>
+    /// <exception cref="InvalidDataException">As for <see cref="CaptureKeys(Stream, SecretValueSink, ReadOnlySpan{string}, string[])"/></exception>
+    public static Task CaptureKeysAsync(Stream body, SecretValueSink value, string[] objectPath, string[] requiredObject,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(objectPath);
+        ArgumentNullException.ThrowIfNull(requiredObject);
+        return ReadAsync(body, value, objectPath, new Target(null, null, value) { RequiredObject = requiredObject }, cancellationToken);
     }
 
     // Reads body into pinned memory and walks it for target; returns the body redacted, for a target
@@ -120,6 +147,9 @@ public static class SecretJsonBody
                 if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
                     throw new InvalidDataException("The response body isn't a JSON object.");
 
+                if (target.RequiredObject is { } required && !HasObject(json, required))
+                    throw new InvalidDataException($"The response body has no '{string.Join('.', required)}' object.");
+
                 ReadObject(ref reader, objectPath, target);
             }
             catch (JsonException e)
@@ -146,6 +176,32 @@ public static class SecretJsonBody
         public List<(int Start, int End)> Secrets { get; } = new(2);
         public HashSet<string> Keys { get; } = new(StringComparer.Ordinal);
         public bool HandedOver { get; set; }
+        public string[]? RequiredObject { get; init; }
+    }
+
+    // Whether the JSON object json holds an object at path's property names. Reads no values.
+    private static bool HasObject(ReadOnlySpan<byte> json, ReadOnlySpan<string> path)
+    {
+        var reader = new Utf8JsonReader(json);
+        reader.Read();
+        foreach (var name in path)
+        {
+            var found = false;
+            while (!found && reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isNext = reader.ValueTextEquals(name);
+                reader.Read();
+                if (isNext && reader.TokenType == JsonTokenType.StartObject)
+                    found = true;
+                else
+                    reader.Skip();
+            }
+
+            if (!found)
+                return false;
+        }
+
+        return true;
     }
 
     // Reads the properties of the object reader is at the start of, descending objectPath; returns

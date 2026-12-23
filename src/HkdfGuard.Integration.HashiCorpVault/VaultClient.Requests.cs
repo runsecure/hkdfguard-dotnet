@@ -28,7 +28,7 @@ public sealed partial class VaultClient
     public async Task<HttpResponseMessage> ReadRawAsync(string path, VaultRequestOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(path);
-        var (response, _) = await SendCoreAsync(HttpMethod.Get, GenericPath(path), null, QueryParameters(options), options, cancellationToken)
+        var (response, _, _) = await SendCoreAsync(HttpMethod.Get, GenericPath(path), null, QueryParameters(options), options, cancellationToken)
             .ConfigureAwait(false);
         return response;
     }
@@ -125,7 +125,7 @@ public sealed partial class VaultClient
         var token = timeout?.Token ?? cancellationToken;
         try
         {
-            var (response, request) = await SendCoreAsync(method, path, body, query, options, token).ConfigureAwait(false);
+            var (response, request, sentToken) = await SendCoreAsync(method, path, body, query, options, token).ConfigureAwait(false);
             using (request)
             using (response)
             {
@@ -156,8 +156,7 @@ public sealed partial class VaultClient
                 if (!IsSuccess(response.StatusCode) && path != HealthPath)
                     throw VaultResponseException.Create(response, content.WrittenSpan, request.Method, request.RequestUri!);
 
-                if (IsTokenLookup(path))
-                    RedactLookedUpToken(content.WrittenBytes);
+                await RedactTokensAsync(content.WrittenWritableMemory, request.RequestUri!, sentToken, token).ConfigureAwait(false);
 
                 return Parse<T>(content.WrittenSpan);
             }
@@ -169,24 +168,118 @@ public sealed partial class VaultClient
     }
 
     // auth/token/lookup and lookup-self, under any namespace prefix: the two endpoints that answer
-    // with the token itself, as data.id.
-    private static bool IsTokenLookup(string path)
-        => path.EndsWith("/auth/token/lookup", StringComparison.Ordinal) || path.EndsWith("/auth/token/lookup-self", StringComparison.Ordinal);
+    // with the token itself, as data.id. Judged by the path the request was finally sent to (after
+    // any redirect), unescaped as Vault unescapes it: a mount or path segment sent as one escaped
+    // segment ("auth%2Ftoken") reaches the same endpoint.
+    internal static bool IsTokenLookup(Uri requestUri)
+    {
+        var path = Uri.UnescapeDataString(requestUri.AbsolutePath).TrimEnd('/');
+        return path.EndsWith("/auth/token/lookup", StringComparison.Ordinal) || path.EndsWith("/auth/token/lookup-self", StringComparison.Ordinal);
+    }
 
-    // Overwrites the token a lookup response repeats (data.id) with '*', in the pinned buffer and
-    // before it is parsed. Every other token a response carries is protected as it's read; this one
-    // comes back as plain data, which would leave the token the caller already holds - and only
-    // holds protected - as an ordinary string on the heap. Its length is kept, so the JSON stays as
-    // it was. A body that isn't JSON is left for Parse to refuse.
+    // Overwrites with '*', in the pinned buffer and before it is parsed, every data.id string in a
+    // token lookup's response, and in any other response every data.id string equal to the token
+    // the request was sent with or the client's own token (an unwrapped lookup's response, or a
+    // lookup reached by a path IsTokenLookup doesn't recognise). Every other token a response
+    // carries is protected as it's read; this one comes back as plain data, which would leave a
+    // token the caller only holds protected as an ordinary string on the heap.
+    private async ValueTask RedactTokensAsync(Memory<byte> body, Uri requestUri, string? sentToken, CancellationToken cancellationToken)
+    {
+        var ids = FindDataIds(body.Span);
+        if (ids.Count == 0)
+            return;
+        if (IsTokenLookup(requestUri))
+        {
+            foreach (var (start, length, _) in ids)
+                body.Span.Slice(start, length).Fill((byte)'*');
+            return;
+        }
+
+        var ownToken = Volatile.Read(ref _modifiers).Token is { } provider
+            ? await provider.GetTokenAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        foreach (var candidate in (string?[])[sentToken, ownToken == sentToken ? null : ownToken])
+        {
+            if (candidate is not null)
+                RedactIdsEqualTo(body.Span, ids, candidate);
+        }
+    }
+
+    // Decrypts protectedToken into pinned memory and overwrites each id equal to it; a token that
+    // doesn't decrypt is no token this client could have sent, so is skipped.
+    private void RedactIdsEqualTo(Span<byte> body, List<(int Start, int Length, bool Escaped)> ids, string protectedToken)
+    {
+        char[] chars;
+        int length;
+        try
+        {
+            chars = VaultHttp.DecryptToken(_tokenProtector, protectedToken, out length);
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        // A token is printable ASCII, so its UTF-8 is one byte a character.
+        var token = ArrayUtility.AllocatePinned<byte>(length);
+        try
+        {
+            for (var i = 0; i < length; i++)
+                token[i] = (byte)chars[i];
+            foreach (var (start, idLength, escaped) in ids)
+            {
+                if (IdEquals(body, start, idLength, escaped, token))
+                    body.Slice(start, idLength).Fill((byte)'*');
+            }
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(chars.AsSpan());
+            ArrayUtility.ZeroMemory(token.AsSpan());
+        }
+    }
+
+    // Whether the JSON string whose raw value is body[start..start+length] is token. An escaped one
+    // is unescaped into pinned memory, zeroed after.
+    private static bool IdEquals(ReadOnlySpan<byte> body, int start, int length, bool escaped, ReadOnlySpan<byte> token)
+    {
+        if (!escaped)
+            return body.Slice(start, length).SequenceEqual(token);
+
+        var reader = new Utf8JsonReader(body.Slice(start - 1, length + 2));
+        reader.Read();
+        var value = ArrayUtility.AllocatePinned<byte>(length);
+        try
+        {
+            var written = reader.CopyString(value);
+            return value.AsSpan(0, written).SequenceEqual(token);
+        }
+        finally
+        {
+            ArrayUtility.ZeroMemory(value.AsSpan());
+        }
+    }
+
+    /// <summary>Overwrites every data.id string in body with '*', keeping its length (a token lookup's response).</summary>
     internal static void RedactLookedUpToken(Span<byte> body)
     {
+        foreach (var (start, length, _) in FindDataIds(body))
+            body.Slice(start, length).Fill((byte)'*');
+    }
+
+    // Where each data.id string's raw value sits in body: a top-level "data" object's "id" members
+    // that are strings, nothing nested deeper. Overwriting one keeps its length, so the JSON stays as
+    // it was. A body that isn't JSON has none; Parse refuses it next.
+    internal static List<(int Start, int Length, bool Escaped)> FindDataIds(ReadOnlySpan<byte> body)
+    {
+        List<(int, int, bool)> ids = [];
         try
         {
             // Malformed JSON throws rather than ending early: the reader is given the whole body.
             var reader = new Utf8JsonReader(body);
             reader.Read();
             if (reader.TokenType != JsonTokenType.StartObject)
-                return;
+                return ids;
 
             for (reader.Read(); reader.TokenType == JsonTokenType.PropertyName; reader.Read())
             {
@@ -203,7 +296,7 @@ public sealed partial class VaultClient
                     var isId = reader.ValueTextEquals("id"u8);
                     reader.Read();
                     if (isId && reader.TokenType == JsonTokenType.String)
-                        body.Slice((int)reader.TokenStartIndex + 1, reader.ValueSpan.Length).Fill((byte)'*');
+                        ids.Add(((int)reader.TokenStartIndex + 1, reader.ValueSpan.Length, reader.ValueIsEscaped));
                     else
                         reader.Skip();
                 }
@@ -211,7 +304,10 @@ public sealed partial class VaultClient
         }
         catch (JsonException)
         {
+            // Malformed: what was found before the fault is still overwritten.
         }
+
+        return ids;
     }
 
     // body as a VaultResponse<T>: the standard envelope when it has a "data" member (as
@@ -222,9 +318,19 @@ public sealed partial class VaultClient
         if (body.IsEmpty)
             return null;
 
-        return IsEnvelope(body)
-            ? VaultJson.Deserialize<VaultResponse<T>>(body, _tokenProtector)
-            : new VaultResponse<T> { Data = VaultJson.Deserialize<T>(body, _tokenProtector) };
+        try
+        {
+            return IsEnvelope(body)
+                ? VaultJson.Deserialize<VaultResponse<T>>(body, _tokenProtector)
+                : new VaultResponse<T> { Data = VaultJson.Deserialize<T>(body, _tokenProtector) };
+        }
+        catch (JsonException e)
+        {
+            // Not chained, and only the position quoted: the reader's and the converters' messages
+            // quote the response's own content, which can be a secret, and exceptions get logged.
+            throw new InvalidDataException(
+                $"Vault's response isn't the JSON expected (at byte {e.BytePositionInLine} of line {e.LineNumber}).");
+        }
     }
 
     private static bool IsEnvelope(ReadOnlySpan<byte> body)
@@ -255,7 +361,7 @@ public sealed partial class VaultClient
 
     // Sends the request, retrying and following a redirect as configured, and calls the response
     // callbacks. The caller disposes the response and request; neither carries the token any more.
-    private async Task<(HttpResponseMessage Response, HttpRequestMessage Request)> SendCoreAsync(HttpMethod method, string path,
+    private async Task<(HttpResponseMessage Response, HttpRequestMessage Request, string? ProtectedToken)> SendCoreAsync(HttpMethod method, string path,
         ReadOnlyMemory<byte>? body, List<KeyValuePair<string, string>>? query, VaultRequestOptions? options, CancellationToken cancellationToken)
     {
         var modifiers = Volatile.Read(ref _modifiers).Merge(options);
@@ -281,11 +387,12 @@ public sealed partial class VaultClient
                     foreach (var callback in modifiers.ResponseCallbacks)
                         callback(request, response);
                     _replicationStates?.Record(response);
-                    return (response, request);
+                    return (response, request, protectedToken);
                 }
 
+                // Without user info, as well as the query: either can hold a secret.
                 if (_logger is not null)
-                    Log.FollowingRedirect(_logger, method, path, target.GetLeftPart(UriPartial.Path));
+                    Log.FollowingRedirect(_logger, method, path, VaultHttp.WithoutQuery(target).GetLeftPart(UriPartial.Path));
                 uri = target;
             }
             catch

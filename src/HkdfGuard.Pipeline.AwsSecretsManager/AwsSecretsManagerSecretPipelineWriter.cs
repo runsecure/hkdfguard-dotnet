@@ -5,6 +5,7 @@ using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Cache;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Pipeline.AwsSecretsManager;
 
@@ -60,12 +61,15 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
     /// <exception cref="ArgumentNullException">protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">secretNames is empty, or holds a null, a name Secrets
     /// Manager can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or
-    /// two with the same file name, in any case</exception>
+    /// two with the same file name, in any case; or config logs responses (LogResponse)</exception>
+    /// <exception cref="InvalidOperationException">AWSConfigs.LoggingConfig.LogResponses isn't Never:
+    /// either would log an error response's body, which can hold a secret's value</exception>
     public AwsSecretsManagerSecretPipelineWriter(IPipelineDataProtector protector, IList<string> secretNames,
         AmazonSecretsManagerConfig? config = null, AWSCredentials? credentials = null)
         : base(protector, secretNames, IsValidSecretName)
     {
         config ??= new AmazonSecretsManagerConfig();
+        AwsClientChecks.Check(config);
         _client = credentials is null
             ? new PipelineSecretsManagerClient(config)
             : new PipelineSecretsManagerClient(credentials, config);
@@ -95,6 +99,8 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
     protected override async Task ReadSecretAsync(string name, IReadOnlyList<SecretRequest> requests, IDictionary<string, string> values,
         CancellationToken cancellationToken)
     {
+        AwsClientChecks.CheckProcessWide();
+
         // Filled by the client's capture handler, from the body in pinned memory; the response the
         // SDK unmarshals holds nothing, so it isn't read here.
         var read = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

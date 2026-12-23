@@ -316,6 +316,12 @@ function New-ProtectedFolder([string] $Path, [hashtable] $Grants) {
 # deleted as the link, never descended into, so a link the test account planted in its folder can't
 # turn an elevated delete onto what it points to. (Remove-Item -Recurse in Windows PowerShell
 # follows directory junctions.)
+#
+# $Path must be in a folder only SYSTEM and Administrators can change (see Move-ToPrivateFolder).
+# Each entry that isn't a link is given to Administrators and reset to inherit only from its parent
+# before it is read or deleted, working down from the top: once a folder is reset, nobody else can
+# create an entry in it, so nobody can swap an entry already checked for a junction. Entries the
+# test account made, which it may have given an access list of its own, are reset the same way.
 function Remove-TreeWithoutFollowingLinks([string] $Path) {
     $attributes = [IO.File]::GetAttributes($Path)
     $isDirectory = [bool]($attributes -band [IO.FileAttributes]::Directory)
@@ -323,6 +329,8 @@ function Remove-TreeWithoutFollowingLinks([string] $Path) {
         if ($isDirectory) { [IO.Directory]::Delete($Path, $false) } else { [IO.File]::Delete($Path) }
         return
     }
+    Invoke-Icacls $Path /L /setowner '*S-1-5-32-544'
+    Invoke-Icacls $Path /L /reset
     # Read-only or hidden entries delete as any other, as Remove-Item -Force deleted them.
     [IO.File]::SetAttributes($Path, [IO.FileAttributes]::Normal)
     if ($isDirectory) {
@@ -342,6 +350,54 @@ function Invoke-Icacls {
     if ($LASTEXITCODE -ne 0) {
         throw "icacls $($args -join ' ') failed with exit code ${LASTEXITCODE}:`n$($output -join "`n")"
     }
+}
+
+# The SIDs with an explicit (not inherited) entry, allow or deny, in $Path's access list.
+function Get-ExplicitSids([string] $Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    return @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+        ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+}
+
+# Gives the folder $Path (the folder itself, never through a link: icacls /L) to Administrators
+# and sets its whole access list: full control, inherited by everything beneath, for $AllowedSids
+# and nobody else. /inheritance:r drops only the inherited entries and /grant:r replaces only the
+# entries of the SIDs it names, so an explicit entry for anyone else survives both; each is removed
+# by name, and the result is checked.
+function Set-FolderAccess([string] $Path, [string[]] $AllowedSids) {
+    Invoke-Icacls $Path /L /setowner '*S-1-5-32-544'
+    $grants = @($AllowedSids | ForEach-Object { "*${_}:(OI)(CI)F" })
+    Invoke-Icacls $Path /L /inheritance:r /grant:r @grants
+    foreach ($sid in (Get-ExplicitSids $Path)) {
+        if ($AllowedSids -notcontains $sid) { Invoke-Icacls $Path /L /remove "*$sid" }
+    }
+    $others = @(Get-ExplicitSids $Path | Where-Object { $AllowedSids -notcontains $_ })
+    if ($others.Count -gt 0) {
+        throw "'$Path' still has entries for $($others -join ', ') after they were removed. Refusing to go on; check who is changing it."
+    }
+}
+
+# Moves the folder $Path into a new folder that only SYSTEM and Administrators can open, in the
+# same key file root, and returns the new parent. Nobody else can create an entry in that parent or
+# list it, so what is beneath it can't be swapped for a link while it is deleted - not even through
+# a handle the test account opened before its access was taken away, which an access-list change
+# doesn't close. The parent's name is random and checked after it is made: a folder someone made
+# first under that name would not be owned by Administrators.
+function Move-ToPrivateFolder([string] $Path, [string] $Root) {
+    $parent = Join-Path $Root ".hkdfguard-remove-$([guid]::NewGuid().ToString('N'))"
+    if ($null -ne (Get-EntryAttributes $parent)) {
+        throw "'$parent' already exists. Refusing to use it; remove it after checking what is in it."
+    }
+    New-ProtectedFolder $parent @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl' }
+    Assert-NoReparsePoint $parent
+    $owner = (Get-Acl -LiteralPath $parent).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $others = @(Get-ExplicitSids $parent | Where-Object { @('S-1-5-18', 'S-1-5-32-544') -notcontains $_ })
+    if ($owner -ne 'S-1-5-32-544' -or $others.Count -gt 0) {
+        throw "'$parent' was not made as this script makes it (owner $owner). Refusing to use it; remove it after checking what is in it."
+    }
+    # Moves the entry named, as it is: a link would move as the link.
+    [IO.Directory]::Move($Path, (Join-Path $parent 'folder'))
+    return $parent
 }
 
 # Whether $Sid is a direct member of the local group $Group (false if the group doesn't exist).
@@ -381,13 +437,17 @@ if ($Remove) {
         Assert-TrustedKeyRoot $keyRoots[0]
         Assert-NoReparsePoint $testFolder
         if ($PSCmdlet.ShouldProcess($testFolder, 'Remove the test key file folder and everything in it')) {
-            # First take the test account's access away - its full control, inherited by everything
-            # in the folder - so it can't swap the folder or what is in it between the check above
-            # and the delete; then check again. icacls acts on the folder named (/L), never through a link.
-            Invoke-Icacls $testFolder /L /setowner '*S-1-5-32-544'
-            Invoke-Icacls $testFolder /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+            # First take the test account's access to the folder away - its own explicit entry
+            # included, which /inheritance:r and /grant:r leave - so it can no longer rename the
+            # folder and put a junction in its place; then check again. icacls acts on the folder
+            # named (/L), never through a link.
+            Set-FolderAccess $testFolder @('S-1-5-18', 'S-1-5-32-544')
             Assert-NoReparsePoint $testFolder
-            Remove-TreeWithoutFollowingLinks $testFolder
+            # Then move it where nobody else can create an entry, so nothing beneath it can be
+            # swapped for a junction, even through a handle opened earlier; and delete it there,
+            # resetting each entry before it is read or deleted.
+            $parked = Move-ToPrivateFolder $testFolder $keyRoots[0]
+            Remove-TreeWithoutFollowingLinks $parked
             Write-Host "Removed $testFolder."
         }
     }
@@ -427,10 +487,11 @@ $testGrants = @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl'; $te
 if ($null -eq (Get-EntryAttributes $testFolder)) {
     New-ProtectedFolder $testFolder $testGrants
 }
-# Every run, so a folder from an older run gets the current ACL: SYSTEM, Administrators and the
-# test account, full control, inherited by what the tests create in it; nobody else anything.
-Invoke-Icacls $testFolder /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($testSid.Value):(OI)(CI)F"
-Invoke-Icacls $testFolder /L /setowner '*S-1-5-32-544'
+# Every run, so a folder from an older run (or one found here) gets the current ACL: SYSTEM,
+# Administrators and the test account, full control, inherited by what the tests create in it;
+# every other entry is removed, so nobody else has anything.
+Set-FolderAccess $testFolder @('S-1-5-18', 'S-1-5-32-544', $testSid.Value)
+Assert-NoReparsePoint $testFolder
 Write-Host "The tests write key files in $testFolder."
 
 # Who the library trusts to own a key file and the folders above it, besides SYSTEM,

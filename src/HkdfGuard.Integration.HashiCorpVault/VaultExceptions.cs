@@ -35,11 +35,15 @@ public sealed class VaultResponseException : HttpRequestException
     /// <summary>The URI of the request Vault refused, without its query or fragment, which can hold secrets.</summary>
     public Uri RequestUri { get; }
 
+    // HTTP's own reason phrases are at most 31 characters ("HTTP Version Not Supported").
+    private const int MaxReasonLength = 64;
+
     // The errors body lists, as {"errors":[...]} or {"error":"..."}; failing those, the body itself.
     internal static VaultResponseException Create(HttpResponseMessage response, ReadOnlySpan<byte> body, HttpMethod method, Uri uri)
     {
         var status = response.StatusCode;
-        var reason = string.IsNullOrEmpty(response.ReasonPhrase) ? status.ToString() : response.ReasonPhrase;
+        // The server's own words, which reach logs: cut short and made safe to log, as its errors are.
+        var reason = string.IsNullOrEmpty(response.ReasonPhrase) ? status.ToString() : VaultHttp.QuoteServerText(response.ReasonPhrase, MaxReasonLength);
         var errors = ReadErrors(body);
         if (errors is { Count: > 0 })
             return new VaultResponseException($"{(int)status} {reason}: {VaultHttp.QuoteErrors(errors, ", ")}", status, errors, null, method, uri);

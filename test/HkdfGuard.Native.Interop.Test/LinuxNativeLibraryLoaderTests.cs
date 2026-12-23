@@ -871,6 +871,9 @@ public class ElfDependenciesTests
         BitConverter.TryWriteBytes(hugeOffset.AsSpan(32), ulong.MaxValue);
         var hugeDynamic = Elf(["x.so"]);
         BitConverter.TryWriteBytes(hugeDynamic.AsSpan(64 + 56 + 32), (ulong)(2 << 20));
+        // A PT_LOAD at the largest file offset: the string table's offset would overflow a long.
+        var hugeLoadOffset = Elf(["x.so"]);
+        BitConverter.TryWriteBytes(hugeLoadOffset.AsSpan(64 + 8), (ulong)long.MaxValue);
 
         return new TheoryData<string, byte[]>
         {
@@ -880,6 +883,7 @@ public class ElfDependenciesTests
             { "program header table is malformed", noProgramHeaders },
             { "out of range", hugeOffset },
             { "implausibly large", hugeDynamic },
+            { "string table's file offset is out of range", hugeLoadOffset },
             { "runs past the end", Elf(["x.so"])[..40] },
             { "runs past the end", Elf(["x.so"])[..^3] },
             { "no string table", Elf(["x.so"], withStringTable: false) },
@@ -898,6 +902,31 @@ public class ElfDependenciesTests
 
         Assert.Contains("test.so", ex.Message);
         Assert.Contains(reason, ex.Message);
+    }
+
+    [Fact]
+    public void AFileThatCantBeRead_IsRefused_AsAnyOtherFailedCheck()
+    {
+        var missing = Path.Join(Path.GetTempPath(), $"hkdfguard-missing-{Guid.NewGuid():N}.so");
+
+        foreach (var read in new Action[] { () => ElfDependencies.ReadNeeded(missing), () => ElfDependencies.ReadSearchPaths(missing), () => ElfDependencies.ReadInterpreter(missing) })
+        {
+            var ex = Assert.Throws<SecurityException>(read);
+            Assert.Contains(missing, ex.Message);
+            Assert.IsAssignableFrom<IOException>(ex.InnerException);
+        }
+
+        // A read that fails part way, as well as an open.
+        var path = Path.GetTempFileName();
+        try
+        {
+            var thrown = Assert.Throws<SecurityException>(() => ElfDependencies.ReadFile<int>(path, (_, _) => throw new UnauthorizedAccessException("no")));
+            Assert.IsType<UnauthorizedAccessException>(thrown.InnerException);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     // FileStream's own open takes a shared flock on Unix, which any reader holding an exclusive one

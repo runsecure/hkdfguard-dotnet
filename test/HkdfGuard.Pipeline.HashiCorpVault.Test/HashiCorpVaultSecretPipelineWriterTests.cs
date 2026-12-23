@@ -109,6 +109,12 @@ public sealed class HashiCorpVaultSecretPipelineWriterTests : SecretPipelineWrit
     [InlineData("""[]""")]
     [InlineData("")]
     [InlineData("""{"data":""")]
+    // Y11: Vault never answers 200 without its envelope; such a body is no secret, not an empty one.
+    [InlineData("{}")]
+    [InlineData("""{"message":"ok"}""")]
+    [InlineData("""{"data":null}""")]
+    [InlineData("""{"data":{}}""")]
+    [InlineData("""{"data":{"data":{"item":"a"}}}""")]
     public async Task ASuccessThatIsntVaultsJson_IsRefused(string body)
     {
         _vault.Answer = (HttpStatusCode.OK, body);

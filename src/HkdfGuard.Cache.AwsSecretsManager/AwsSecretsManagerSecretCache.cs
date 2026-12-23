@@ -4,6 +4,7 @@ using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
 using HkdfGuard.Abstractions;
 using Microsoft.Extensions.Logging;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Cache.AwsSecretsManager;
 
@@ -59,11 +60,15 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
     /// <param name="credentials">Authorizes every call; null for the SDK's default credential chain.</param>
     /// <param name="logger">Optional; see RemoteSecretCache.</param>
     /// <exception cref="ArgumentNullException">keyRing is null</exception>
+    /// <exception cref="ArgumentException">config logs responses (LogResponse)</exception>
+    /// <exception cref="InvalidOperationException">AWSConfigs.LoggingConfig.LogResponses isn't Never:
+    /// either would log an error response's body, which can hold a secret's value</exception>
     public AwsSecretsManagerSecretCache(IKeyRing keyRing, AmazonSecretsManagerConfig? config = null, AWSCredentials? credentials = null,
         ILogger<AwsSecretsManagerSecretCache>? logger = null)
         : base(keyRing, SecretNameMatching.Exact, logger)
     {
         config ??= new AmazonSecretsManagerConfig();
+        AwsClientChecks.Check(config);
         _client = credentials is null
             ? new CapturingSecretsManagerClient(config)
             : new CapturingSecretsManagerClient(credentials, config);
@@ -88,6 +93,7 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
     {
         // The value reaches the sink through the client's SecretCaptureHandler; the response holds
         // it blanked, so it isn't read here.
+        AwsClientChecks.CheckProcessWide();
         var request = new CapturingGetSecretValueRequest(value) { SecretId = name };
         GetSecretValueResponse response;
         try

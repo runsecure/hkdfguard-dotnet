@@ -10,7 +10,7 @@ namespace HkdfGuard.Test.TestHelpers;
 /// </summary>
 internal static class HandMadePfx
 {
-    public static byte[] Build(X509Certificate2 certificate, RSA key, bool withMac, bool berConstructedOctets = false)
+    public static byte[] Build(X509Certificate2 certificate, RSA key, bool withMac, bool berConstructedOctets = false, int nesting = 0)
     {
         var rules = berConstructedOctets ? AsnEncodingRules.BER : AsnEncodingRules.DER;
 
@@ -28,12 +28,7 @@ internal static class HandMadePfx
                         safeContents.WriteOctetString(certificate.RawData);
                 }
             }
-            using (safeContents.PushSequence())
-            {
-                safeContents.WriteObjectIdentifier("1.2.840.113549.1.12.10.1.1"); // keyBag
-                using (safeContents.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
-                    safeContents.WriteEncodedValue(key.ExportPkcs8PrivateKey());
-            }
+            WriteKeyBag(safeContents, key, nesting);
         }
 
         var authenticatedSafe = new AsnWriter(rules);
@@ -64,6 +59,26 @@ internal static class HandMadePfx
             }
         }
         return pfx.Encode();
+    }
+
+    // The keyBag, inside nesting safeContentsBags: SafeBag { safeContentsBag, [0] SafeContents }.
+    private static void WriteKeyBag(AsnWriter writer, RSA key, int nesting)
+    {
+        using (writer.PushSequence())
+        {
+            if (nesting == 0)
+            {
+                writer.WriteObjectIdentifier("1.2.840.113549.1.12.10.1.1"); // keyBag
+                using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+                    writer.WriteEncodedValue(key.ExportPkcs8PrivateKey());
+                return;
+            }
+
+            writer.WriteObjectIdentifier("1.2.840.113549.1.12.10.1.6"); // safeContentsBag
+            using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)))
+            using (writer.PushSequence())
+                WriteKeyBag(writer, key, nesting - 1);
+        }
     }
 
     // ContentInfo { id-data, [0] EXPLICIT OCTET STRING }: in BER's constructed form when asked,

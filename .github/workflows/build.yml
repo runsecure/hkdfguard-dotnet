@@ -2,14 +2,22 @@
 # request) and release.yml (version tags), so a release ships exactly what CI
 # built and tested - there is one definition of "the build", not two.
 #
-# Restores the locked dependency graph, builds Release with the given version
-# stamped in, uploads every src project's bin\ and obj\ UNSIGNED as
-# "unsigned-build", and only then runs the tests. Uploading first means test
-# code and its dependencies, which run in this same workspace, cannot change
-# what gets signed: the artifact is captured before any of them run. The next job packs from that output with
-# `dotnet pack --no-build`, so it must run on the same runner image (the
+# Two jobs. build restores the locked dependency graph, builds Release with
+# the given version stamped in, and uploads every src project's bin\ and obj\
+# UNSIGNED as "unsigned-build". It runs no test code at all, and passes on the
+# artifact's id and a SHA-256 digest of its files (Get-HkdfGuardFilesDigest),
+# computed before the upload, as outputs: every job that downloads it takes
+# that id and checks that digest. Any job in the run can delete an artifact
+# and upload another under its name, and test code runs with the runner's own
+# rights, so test code in the same job could have replaced the artifact, or
+# what the job reports, after the upload. The next job packs from that output
+# with `dotnet pack --no-build`, so it must run on the same runner image (the
 # restore paths in obj\ are absolute). Holds no signing access at all;
 # signing happens only in release.yml's sign job.
+#
+# test builds the same commit again on its own runner (deterministic, as
+# Directory.Build.props sets in CI) and runs the tests. A caller's jobs that
+# need this workflow wait for both, so a failing test still signs nothing.
 #
 # Windows, because the sign job that consumes this output must be Windows x64
 # (signtool and the Artifact Signing plugin), and because the Windows native
@@ -23,6 +31,13 @@ on:
         description: Package version to stamp into the assemblies, e.g. 1.2.3
         required: true
         type: string
+    outputs:
+      unsigned-build-id:
+        description: The unsigned-build artifact's id, to download it by
+        value: ${{ jobs.build.outputs.artifact-id }}
+      unsigned-build-digest:
+        description: SHA-256 digest of the unsigned-build files (Get-HkdfGuardFilesDigest), to check a download against
+        value: ${{ jobs.build.outputs.digest }}
 
 permissions:
   contents: read
@@ -34,6 +49,9 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.digest.outputs.digest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -56,10 +74,22 @@ jobs:
           . .\scripts\HkdfGuardPackaging.ps1
           Invoke-HkdfGuardBuild -RepoRoot (Get-Location).Path -Version $env:VERSION -SkipTests
 
+      # Just before the upload, so the digest is of exactly what is uploaded.
+      - name: Digest the build output
+        id: digest
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          . .\scripts\HkdfGuardPackaging.ps1
+          $root = (Get-Location).Path
+          $digest = Get-HkdfGuardFilesDigest -Root $root -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $root)
+          Write-Host "unsigned-build digest: $digest"
+          "digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       # Unsigned here on purpose: signing happens once, in release.yml's sign
-      # job, so build jobs never hold signing access. Before the tests, so
-      # nothing the tests run can alter it.
+      # job, so build jobs never hold signing access.
       - name: Upload the unsigned build output
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-build
@@ -69,11 +99,28 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # A failure here still fails the job, so release.yml signs nothing: the
-      # sign job needs this job to succeed.
-      - name: Test
+  # Its own runner, so test code never shares one with the build output that
+  # gets signed.
+  test:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json # the SDK every build uses, pinned
+
+      - name: Restore, build (Release) and test
         shell: powershell
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           . .\scripts\HkdfGuardPackaging.ps1
-          Invoke-HkdfGuardTest -RepoRoot (Get-Location).Path
+          Invoke-HkdfGuardBuild -RepoRoot (Get-Location).Path -Version $env:VERSION

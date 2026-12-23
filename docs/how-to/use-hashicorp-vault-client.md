@@ -34,11 +34,12 @@ Or take every setting from the environment variables vault-client-go and the `va
 (`VAULT_ADDR`, `VAULT_TOKEN`, `VAULT_NAMESPACE`, `VAULT_CACERT` and the rest):
 
 ```csharp
-using var vault = new VaultClient(tokenProtector, VaultClientOptions.FromEnvironment(tokenProtector));
+using var vault = new VaultClient(tokenProtector, VaultClientOptions.FromEnvironment(tokenProtector, keyRing));
 ```
 
 `FromEnvironment` protects `VAULT_TOKEN` with the protector you pass. Without a protector it ignores
-`VAULT_TOKEN`.
+`VAULT_TOKEN`. Given the ring too, it keeps the token encrypted under the ring's current key as the
+ring rotates (see [Tokens and key rotation](#tokens-and-key-rotation)).
 
 To trust a private CA or present a client certificate, set `Tls` to a `VaultTlsOptions`. It takes
 PEM, as vault-client-go does, or a password-protected PKCS#12 trust store (`TrustStoreFile`) and
@@ -110,15 +111,29 @@ var login = await vault.Auth.AppRoleLoginAsync(new AppRoleLoginRequest
     RoleId = roleId,
     SecretId = secretId,
 });
-vault.SetToken(login!.Auth!.ClientToken!);
+vault.SetToken(login!.Auth!.ClientToken!.KeepCurrent(tokenProtector, keyRing));
 ```
 
-For a token you already hold, `vault.SetToken(token)` protects it and keeps only the protected form.
+For a token you already hold, `vault.SetToken(StaticVaultToken.Protect(tokenProtector, keyRing, token))`
+protects it and keeps only the protected form.
 These are the same token types `HashiCorpVaultSecretCache` takes. A protected token only works for the
 protector it was protected with, though, and the cache's purpose (`HashiCorpVaultSecretCache.TokenPurpose`)
 isn't the client's, so protect a token separately for each.
 Clear your own copy afterwards. To log in, renew and replace tokens on your own schedule, implement
 `IVaultTokenProvider`; the client asks it for a protected token on every request.
+
+### Tokens and key rotation
+
+A protected token is encrypted under the key that was current when it was protected. If the ring
+rotates and retires keys, as an ephemeral key does, a token protected once stops decrypting when
+that key retires (2-3 days at the defaults), and every request fails with
+`InvalidOperationException` ("a key version the key ring no longer holds") until the process
+restarts. `StaticVaultToken.KeepCurrent(tokenProtector, keyRing)`, and the `Protect` and
+`FromEnvironment` overloads that take the ring, have the ring encrypt the token again on each
+rotation, while the old key still decrypts. The client has no ring of its own, so it can't do this
+for you; `SetToken(token)` with a plain token, `ProtectToken` and a login's `ClientToken` are
+protected once. `HashiCorpVaultSecretCache` keeps a `StaticVaultToken` it's given current itself.
+An `IVaultTokenProvider` of your own must protect afresh, or re-encrypt, on rotation.
 
 ## 3. Call Vault
 

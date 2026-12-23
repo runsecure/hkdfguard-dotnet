@@ -62,6 +62,19 @@ public class ProtectedConfigurationRootTests
     }
 
     [Fact]
+    public async Task Decrypt_Bytes_IntoABufferTooSmall_WritesNothing()
+    {
+        var keyRing = await CreateKeyRingAsync();
+        var sut = CreateSut(keyRing, out _, ("Secrets:ApiKey", "SECRET-VALUE"));
+
+        var result = new byte[8];
+        var e = Assert.Throws<ArgumentException>(() => sut.Decrypt("Secrets:ApiKey", result));
+
+        Assert.Equal("result", e.ParamName);
+        Assert.All(result, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
     public async Task Decrypt_Chars_HandlesMultiByteUtf8()
     {
         var keyRing = await CreateKeyRingAsync();

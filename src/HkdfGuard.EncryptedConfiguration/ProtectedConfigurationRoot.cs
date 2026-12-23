@@ -2,6 +2,7 @@ using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Primitives;
 
@@ -94,7 +95,8 @@ public sealed class ProtectedConfigurationRoot(IConfigurationRoot configurationR
             try
             {
                 var charsWritten = protector.Decrypt(value, charBuffer);
-                return Encoding.UTF8.GetBytes(charBuffer[..charsWritten], result);
+                // Counted first: a too-small buffer is never written, not left holding the secret's start.
+                return Utf8Plaintext.GetBytes(charBuffer[..charsWritten], result);
             }
             finally
             {

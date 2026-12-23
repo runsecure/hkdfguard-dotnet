@@ -37,32 +37,35 @@ internal static class ElfDependencies
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>The DT_NEEDED names of the ELF file at <paramref name="path"/>, in file order.</summary>
-    /// <exception cref="SecurityException">The file is not a well-formed 64-bit little-endian ELF object.</exception>
-    public static IReadOnlyList<string> ReadNeeded(string path)
-    {
-        using var file = UnlockedFile.OpenForReading(path);
-        return ReadNeeded(path, Reader(file));
-    }
+    /// <exception cref="SecurityException">The file can't be read, or is not a well-formed 64-bit little-endian ELF object.</exception>
+    public static IReadOnlyList<string> ReadNeeded(string path) => ReadFile(path, ReadNeeded);
 
     /// <summary>
     /// The DT_RPATH and DT_RUNPATH of the ELF file at <paramref name="path"/>, each null if it has none.
     /// </summary>
-    /// <exception cref="SecurityException">The file is not a well-formed 64-bit little-endian ELF object.</exception>
-    public static (string? RPath, string? RunPath) ReadSearchPaths(string path)
-    {
-        using var file = UnlockedFile.OpenForReading(path);
-        return ReadSearchPaths(path, Reader(file));
-    }
+    /// <exception cref="SecurityException">The file can't be read, or is not a well-formed 64-bit little-endian ELF object.</exception>
+    public static (string? RPath, string? RunPath) ReadSearchPaths(string path) => ReadFile(path, ReadSearchPaths);
 
     /// <summary>
     /// The PT_INTERP path of the ELF file at <paramref name="path"/> - for an executable, the
     /// dynamic linker the kernel started it with - or null if it has none.
     /// </summary>
-    /// <exception cref="SecurityException">The file is not a well-formed 64-bit little-endian ELF object.</exception>
-    public static string? ReadInterpreter(string path)
+    /// <exception cref="SecurityException">The file can't be read, or is not a well-formed 64-bit little-endian ELF object.</exception>
+    public static string? ReadInterpreter(string path) => ReadFile(path, ReadInterpreter);
+
+    // Opens path and parses it with parse, reporting a file that can't be opened or read as the
+    // SecurityException every caller handles: the check fails closed, with the exception it documents.
+    internal static T ReadFile<T>(string path, Func<string, Func<long, int, byte[]?>, T> parse)
     {
-        using var file = UnlockedFile.OpenForReading(path);
-        return ReadInterpreter(path, Reader(file));
+        try
+        {
+            using var file = UnlockedFile.OpenForReading(path);
+            return parse(path, Reader(file));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new SecurityException($"'{path}' could not be read to check it: {e.Message}", e);
+        }
     }
 
     // Reads exactly count bytes at offset, or returns null if the file is shorter.
@@ -178,7 +181,11 @@ internal static class ElfDependencies
         if (containing == default)
             throw Malformed(path, "its string table lies outside every loaded segment");
 
-        var strings = Read(path, read, checked(containing.Offset + (long)(address - containing.VirtualAddress)), ToSize(path, size, "string table"), "string table");
+        // Both terms come from the file: a sum past a file offset's range is malformed, not an overflow.
+        var stringsOffset = address - containing.VirtualAddress <= (ulong)(long.MaxValue - containing.Offset)
+            ? containing.Offset + (long)(address - containing.VirtualAddress)
+            : throw Malformed(path, "its string table's file offset is out of range");
+        var strings = Read(path, read, stringsOffset, ToSize(path, size, "string table"), "string table");
         string String(ulong offset, string what)
         {
             var end = offset < (ulong)strings.Length ? Array.IndexOf(strings, (byte)0, (int)offset) : -1;
