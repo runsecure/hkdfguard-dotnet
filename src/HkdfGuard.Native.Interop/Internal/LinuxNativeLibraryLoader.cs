@@ -448,7 +448,10 @@ internal static class LinuxNativeLibraryLoader
             return;
 
         var rpath = searchPaths.RPath;
-        var origin = Path.GetDirectoryName(executable) ?? "/";
+        // The folder up to the last '/', not Path.GetDirectoryName, which on Windows (where these
+        // checks are unit tested) would return it with backslashes.
+        var slash = executable.LastIndexOf('/');
+        var origin = slash > 0 ? executable[..slash] : "/";
         foreach (var raw in rpath.Split(':'))
         {
             var entry = raw.Replace("${ORIGIN}", origin, StringComparison.Ordinal).Replace("$ORIGIN", origin, StringComparison.Ordinal);

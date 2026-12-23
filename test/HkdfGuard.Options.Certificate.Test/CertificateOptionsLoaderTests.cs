@@ -358,7 +358,9 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         }
     }
 
-    [Fact]
+    // A TPM key blob path is a Linux absolute path ('/'); elsewhere a temporary file's path isn't
+    // one, so the loader rightly takes it for a provider URI.
+    [LinuxFact]
     public void ATpm2KeyPath_ThatHoldsAKeyInTheClear_IsRefused_BeforeTheProviderOpensIt()
     {
         using var key = NewKey();
@@ -374,7 +376,7 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         Assert.Contains("isn't a TPM key blob", ex.Message);
     }
 
-    [Fact]
+    [LinuxFact]
     public void ATpm2KeyPath_IsReadThroughTrustedFile()
     {
         using var key = NewKey();
