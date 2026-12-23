@@ -13,9 +13,13 @@
 # "docker buildx imagetools inspect mcr.microsoft.com/dotnet/sdk:10.0" and replace it here.
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e
 
+# Built and run as the image's unprivileged "app" user, not root: the tests need no privilege, and
+# the file-trust tests then check folders as an ordinary service account would see them. /src is
+# made and owned by app so the build can write its output there.
+USER app
 WORKDIR /src
 # Only what .dockerignore allows: the solution, its sources and tests, and the build settings.
-COPY . .
+COPY --chown=app:app . .
 
 # Locked: the restore must match the committed packages.lock.json files exactly.
 RUN dotnet restore HkdfGuard.sln --locked-mode
