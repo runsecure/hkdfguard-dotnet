@@ -282,10 +282,7 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         var secretName = _matching == SecretNameMatching.Exact ? SecretName(secretEntryName) : secretEntryName;
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.Populate);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
-        {
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.Populate, (AttributeNames.Name, secretName));
-            _logger?.SensitiveOperationLogged(ActivityNames.Cache.Populate, secretName);
-        }
 
         var sink = new SecretValueSink(_store, secretEntryName);
         try
@@ -295,6 +292,9 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
             else
                 await FetchAsync(secretName, sink, cancellationToken).ConfigureAwait(false);
             sink.Close();
+            // Only once the fetch has returned: an entry that says "completed" must not precede the outcome.
+            if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
+                _logger?.SensitiveOperationLogged(ActivityNames.Cache.Populate, secretName);
             if (sink.Values.Count == 0)
             {
                 RecordOperation("not_found");
@@ -332,6 +332,9 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         private readonly ConcurrentDictionary<string, long> _misses = new(NameComparer);
 
         internal int RememberedMissCount => _misses.Count;
+
+        protected override void OnDecryptFailed(Exception exception)
+            => owner._logger?.OperationFailed(ActivityNames.Cache.Decrypt, HkdfGuardTelemetry.Cache.LoggedException(exception));
 
         internal KeyTrackingValue EncryptEntry(string entryName, Span<byte> plaintext) => Encrypt(entryName, plaintext);
 

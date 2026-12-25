@@ -318,6 +318,25 @@ public class RemoteSecretCacheTests
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Debug && e.Message.Contains("prod/Item", StringComparison.Ordinal));
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Exception is TimeoutException);
         Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("never-logged", StringComparison.Ordinal));
+
+        // A fetch that failed never "completed".
+        Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("completed for other", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ACachedValueThatCantBeDecrypted_IsLogged_AndAFailedFetchIsLoggedOnce()
+    {
+        var logger = new FakeLogger<RemoteSecretCache>();
+        var cache = await CreateAsync(SecretNameMatching.Exact, logger);
+        cache.Set("item", "value");
+        Assert.Equal("value", DecryptString(cache, "item"));
+
+        Assert.ThrowsAny<Exception>(() => cache.Decrypt("item", new byte[1]));
+        Assert.Equal("hkdfguard.cache.decrypt failed.", Assert.Single(logger.Entries).Message);
+
+        cache.OnFetch = (_, _) => throw new TimeoutException("boom");
+        Assert.Throws<TimeoutException>(() => cache.Decrypt("other", new byte[16]));
+        Assert.Equal(["hkdfguard.cache.decrypt failed.", "hkdfguard.cache.populate failed."], logger.Entries.Select(e => e.Message));
     }
 
     [Fact]

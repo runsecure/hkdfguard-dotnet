@@ -59,11 +59,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
     {
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.Add);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
-        {
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.Add,
                 (AttributeNames.Name, name), (AttributeNames.PlaintextLength, plaintext.Length));
-            logger?.SensitiveOperationLogged(ActivityNames.Cache.Add, name);
-        }
 
         try
         {
@@ -71,6 +68,7 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
                 throw new ArgumentException("An item with the same name has already been added.", nameof(name));
 
             RecordOperation(ActivityNames.Cache.Add, success: true);
+            LogCompleted(ActivityNames.Cache.Add, name);
         }
         catch (Exception ex)
         {
@@ -86,11 +84,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
     {
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.Add);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
-        {
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.Add,
                 (AttributeNames.Name, name), (AttributeNames.PlaintextLength, plaintext.Length));
-            logger?.SensitiveOperationLogged(ActivityNames.Cache.Add, name);
-        }
 
         try
         {
@@ -98,6 +93,7 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
                 throw new ArgumentException("An item with the same name has already been added.", nameof(name));
 
             RecordOperation(ActivityNames.Cache.Add, success: true);
+            LogCompleted(ActivityNames.Cache.Add, name);
         }
         catch (Exception ex)
         {
@@ -113,16 +109,14 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
     {
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.AddOrUpdate);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
-        {
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.AddOrUpdate,
                 (AttributeNames.Name, name), (AttributeNames.PlaintextLength, plaintext.Length));
-            logger?.SensitiveOperationLogged(ActivityNames.Cache.AddOrUpdate, name);
-        }
 
         try
         {
             Data[name] = Encrypt(name, plaintext);
             RecordOperation(ActivityNames.Cache.AddOrUpdate, success: true);
+            LogCompleted(ActivityNames.Cache.AddOrUpdate, name);
         }
         catch (Exception ex)
         {
@@ -138,16 +132,14 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
     {
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.AddOrUpdate);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
-        {
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.AddOrUpdate,
                 (AttributeNames.Name, name), (AttributeNames.PlaintextLength, plaintext.Length));
-            logger?.SensitiveOperationLogged(ActivityNames.Cache.AddOrUpdate, name);
-        }
 
         try
         {
             Data[name] = EncryptChars(name, plaintext);
             RecordOperation(ActivityNames.Cache.AddOrUpdate, success: true);
+            LogCompleted(ActivityNames.Cache.AddOrUpdate, name);
         }
         catch (Exception ex)
         {
@@ -156,6 +148,17 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
             RecordOperation(ActivityNames.Cache.AddOrUpdate, success: false);
             throw;
         }
+    }
+
+    /// <inheritdoc/>
+    protected override void OnDecryptFailed(Exception exception)
+        => logger?.OperationFailed(ActivityNames.Cache.Decrypt, HkdfGuardTelemetry.Cache.LoggedException(exception));
+
+    // Only once it has: an entry that says "completed" must not precede the outcome.
+    private void LogCompleted(string operationName, string name)
+    {
+        if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
+            logger?.SensitiveOperationLogged(operationName, name);
     }
 
     private static void RecordOperation(string operationName, bool success)

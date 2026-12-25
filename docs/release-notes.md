@@ -297,6 +297,13 @@ non-zero unused bits) with `FormatException`, as the native library does.
   needs `EnableSensitiveLogging`, or the text. On an activity, `exception.type` is still the
   original's. Exceptions thrown to callers are unchanged. New on `ComponentTelemetry`:
   `LoggedException`, `RecordFailure`, `NoteQuotedNames` and `RedactedName`.
+- **Decrypts are counted.** `hkdfguard.cache.operations` now also counts each decrypt of a
+  `ProtectedCache` or a remote secret cache, as operation `hkdfguard.cache.decrypt` with result
+  `success`, `not_found` or `error`, so its total rises. A cached value that can't be decrypted is
+  also logged as event 2. A cache derived from `ProtectedCacheBase` can log it by overriding
+  `OnDecryptFailed`, and leave its lookups uncounted by overriding `CountsDecrypts`.
+- **"Completed" is logged only once the operation has.** Event 1 was logged before the operation
+  ran, so it also appeared for one that then failed.
 - The managed provider's activity source is `HkdfGuard.CryptoProvider.Managed`
   (`HkdfGuardTelemetry.CryptoProviderManaged`), with activities
   `hkdfguard.crypto_provider_managed.encrypt` and `.decrypt`.

@@ -186,13 +186,15 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     public int Decrypt(string name, Span<byte> result)
     {
         using var activity = StartDecryptActivity(name);
+        var found = false;
         try
         {
-            return TryGetEntry(name, out var entry) ? DecryptEntry(name, entry, result) : 0;
+            found = TryGetEntry(name, out var entry);
+            return Decrypted(found ? DecryptEntry(name, entry, result) : 0);
         }
         catch (Exception ex)
         {
-            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
+            DecryptFailed(activity, ex, name, found);
             throw;
         }
     }
@@ -202,13 +204,15 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     public int Decrypt(string name, Span<char> result)
     {
         using var activity = StartDecryptActivity(name);
+        var found = false;
         try
         {
-            return TryGetEntry(name, out var entry) ? DecryptEntry(name, entry, result) : 0;
+            found = TryGetEntry(name, out var entry);
+            return Decrypted(found ? DecryptEntry(name, entry, result) : 0);
         }
         catch (Exception ex)
         {
-            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
+            DecryptFailed(activity, ex, name, found);
             throw;
         }
     }
@@ -218,15 +222,16 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     public async ValueTask<int> DecryptAsync(string name, Memory<byte> result, CancellationToken cancellationToken = default)
     {
         using var activity = StartDecryptActivity(name);
+        var found = false;
         try
         {
-            return await GetEntryAsync(name, cancellationToken).ConfigureAwait(false) is { } entry
-                ? DecryptEntry(name, entry, result.Span)
-                : 0;
+            var entry = await GetEntryAsync(name, cancellationToken).ConfigureAwait(false);
+            found = entry is not null;
+            return Decrypted(entry is not null ? DecryptEntry(name, entry, result.Span) : 0);
         }
         catch (Exception ex)
         {
-            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
+            DecryptFailed(activity, ex, name, found);
             throw;
         }
     }
@@ -236,15 +241,16 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     public async ValueTask<int> DecryptAsync(string name, Memory<char> result, CancellationToken cancellationToken = default)
     {
         using var activity = StartDecryptActivity(name);
+        var found = false;
         try
         {
-            return await GetEntryAsync(name, cancellationToken).ConfigureAwait(false) is { } entry
-                ? DecryptEntry(name, entry, result.Span)
-                : 0;
+            var entry = await GetEntryAsync(name, cancellationToken).ConfigureAwait(false);
+            found = entry is not null;
+            return Decrypted(entry is not null ? DecryptEntry(name, entry, result.Span) : 0);
         }
         catch (Exception ex)
         {
-            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
+            DecryptFailed(activity, ex, name, found);
             throw;
         }
     }
@@ -267,6 +273,47 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         => await GetEntryAsync(name, cancellationToken).ConfigureAwait(false) is { } entry
             ? AeadValue.GetMaxPlaintextLength(entry.Value.Length)
             : 0;
+
+    /// <summary>
+    /// Whether each Decrypt is counted in CacheMetrics.Operations. True unless overridden, for a
+    /// store that is only part of another cache, whose lookups aren't an application's.
+    /// </summary>
+    protected virtual bool CountsDecrypts => true;
+
+    /// <summary>
+    /// Called when an entry this cache holds couldn't be decrypted - it failed authentication, or its
+    /// key version is no longer in the ring - before the exception is thrown to the caller. A cache
+    /// with a logger overrides it to log <paramref name="exception"/>, through
+    /// ComponentTelemetry.LoggedException so the name is left out. A failure to populate a missing
+    /// name isn't reported here: whatever populates it logs that. The default does nothing.
+    /// </summary>
+    protected virtual void OnDecryptFailed(Exception exception)
+    {
+    }
+
+    private int Decrypted(int written)
+    {
+        RecordDecrypt(written > 0 ? "success" : "not_found");
+        return written;
+    }
+
+    private void DecryptFailed(System.Diagnostics.Activity? activity, Exception exception, string name, bool found)
+    {
+        HkdfGuardTelemetry.Root.RecordFailure(activity, exception, name);
+        if (found)
+            OnDecryptFailed(exception);
+        RecordDecrypt("error");
+    }
+
+    private void RecordDecrypt(string result)
+    {
+        if (CountsDecrypts)
+        {
+            CacheMetrics.Operations.Add(1,
+                new KeyValuePair<string, object?>(AttributeNames.OperationName, ActivityNames.Cache.Decrypt),
+                new KeyValuePair<string, object?>(AttributeNames.Result, result));
+        }
+    }
 
     private static System.Diagnostics.Activity? StartDecryptActivity(string name)
     {

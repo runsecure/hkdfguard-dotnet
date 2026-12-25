@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using ConfigurationResolver.Exceptions;
@@ -44,6 +45,35 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.True(collection.TryGetMaxDecryptedLength(name, out var maxLength));
         var result = new byte[maxLength];
         return Encoding.UTF8.GetString(result, 0, collection.Decrypt(name, result));
+    }
+
+    // Its private store is looked in first for every name, and would count each as a decrypt not found.
+    [Fact]
+    public async Task ItsOwnLookups_ArentCountedAsCacheDecrypts()
+    {
+        // Counted on this test's own async flow: other tests record to the same meter meanwhile.
+        var flow = new AsyncLocal<StrongBox<int>?>();
+        var count = flow.Value = new StrongBox<int>();
+        using var listener = new System.Diagnostics.Metrics.MeterListener
+        {
+            InstrumentPublished = (instrument, l) =>
+            {
+                if (instrument.Name == HkdfGuard.Diagnostics.MetricNames.Cache.Operations)
+                    l.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
+        {
+            if (flow.Value is { } counted)
+                counted.Value++;
+        });
+        listener.Start();
+        var (collection, _) = await CreateAsync();
+
+        Assert.Equal("Host=db.internal;Password=s3cret", DecryptChars(collection, "conn"));
+        Assert.Equal("db.internal", DecryptBytes(collection, "host"));
+
+        Assert.Equal(0, count.Value); // PlainSource counts nothing itself
     }
 
     // The buffer a template is read into holds plaintext as soon as the source starts writing it.

@@ -571,6 +571,9 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <summary>The resolved values, encrypted and bound to their (store-key) names.</summary>
     private sealed class ResolvedStore(IKeyRing keyRing) : ProtectedCacheBase(keyRing)
     {
+        // Part of the collection's own lookup, and a miss for every name with no template.
+        protected override bool CountsDecrypts => false;
+
         public void Set(string key, Span<byte> plaintext) => Data[key] = Encrypt(key, plaintext);
 
         public bool Remove(string key) => Data.TryRemove(key, out _);

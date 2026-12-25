@@ -665,4 +665,74 @@ public class ProtectedCacheTests
 
         Assert.Equal(value, new string(result, 0, written));
     }
+
+    [Fact]
+    public Task AddThatFails_WithSensitiveLoggingEnabled_IsNeverLoggedAsCompleted()
+        => WithCacheSensitiveLoggingAsync(async () =>
+        {
+            var (cache, logger) = await CreateLoggingCacheAsync();
+
+            Assert.Throws<ArgumentException>(() => cache.Add("item", Span<byte>.Empty));
+            Assert.Throws<ArgumentException>(() => cache.Add("item", Span<char>.Empty));
+            Assert.Throws<ArgumentException>(() => cache.AddOrUpdate("item", Span<byte>.Empty));
+            Assert.Throws<ArgumentException>(() => cache.AddOrUpdate("item", Span<char>.Empty));
+
+            Assert.Equal(4, logger.Entries.Count);
+            Assert.All(logger.Entries, e => Assert.Equal(LogLevel.Error, e.Level));
+        });
+
+    [Fact]
+    public async Task Decrypt_IsCountedAsSuccessNotFoundOrError_AndAFailureIsLogged()
+    {
+        // Counted on this thread's own async flow: other tests record to the same meter meanwhile.
+        var flow = new AsyncLocal<System.Collections.Concurrent.ConcurrentQueue<string?>?>();
+        var results = flow.Value = new();
+        using var meterListener = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == HkdfGuardTelemetry.Cache.SourceName && instrument.Name == MetricNames.Cache.Operations)
+                    listener.EnableMeasurementEvents(instrument);
+            },
+        };
+        meterListener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var values = new Dictionary<string, object?>();
+            foreach (var tag in tags)
+                values[tag.Key] = tag.Value;
+            if (Equals(values[AttributeNames.OperationName], ActivityNames.Cache.Decrypt))
+                flow.Value?.Enqueue(values[AttributeNames.Result]?.ToString());
+        });
+        meterListener.Start();
+
+        var (cache, logger) = await CreateLoggingCacheAsync();
+        cache.Add("item", "value"u8.ToArray());
+
+        cache.Decrypt("item", new byte[64]);
+        cache.Decrypt("item", new char[64]);
+        await cache.DecryptAsync("item", new byte[64].AsMemory());
+        await cache.DecryptAsync("item", new char[64].AsMemory());
+        Assert.Equal(["success", "success", "success", "success"], results);
+
+        results.Clear();
+        cache.Decrypt("absent", new byte[64]);
+        cache.Decrypt("absent", new char[64]);
+        await cache.DecryptAsync("absent", new byte[64].AsMemory());
+        await cache.DecryptAsync("absent", new char[64].AsMemory());
+        Assert.Equal(["not_found", "not_found", "not_found", "not_found"], results);
+        Assert.Empty(logger.Entries);
+
+        results.Clear();
+        Assert.ThrowsAny<Exception>(() => cache.Decrypt("item", new byte[1]));
+        Assert.ThrowsAny<Exception>(() => cache.Decrypt("item", new char[1]));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await cache.DecryptAsync("item", new byte[1].AsMemory()));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await cache.DecryptAsync("item", new char[1].AsMemory()));
+        Assert.Equal(["error", "error", "error", "error"], results);
+        Assert.Equal(4, logger.Entries.Count);
+        Assert.All(logger.Entries, e =>
+        {
+            Assert.Equal(LogLevel.Error, e.Level);
+            Assert.Equal("hkdfguard.cache.decrypt failed.", e.Message);
+        });
+    }
 }

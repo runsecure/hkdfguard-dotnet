@@ -1186,7 +1186,8 @@ meant to translate identically into each Java/Node/Python/Go port's own OpenTele
 it accepts an optional, nullable `ILogger<ProtectedCache>` (via `HkdfGuardLoggerExtensions`'
 source-generated `[LoggerMessage]` methods) alongside its existing `Activity` telemetry, and
 increments `CacheMetrics.Operations` (a `Counter<long>` on `HkdfGuardTelemetry.Cache.Meter`) on
-every Add/AddOrUpdate, and on each re-encryption after a rotation (`hkdfguard.cache.re_encrypt`). Rolling the same optional-logger/metrics pattern out to every other
+every Add/AddOrUpdate, on every Decrypt (`success`, `not_found` or `error`), and on each
+re-encryption after a rotation (`hkdfguard.cache.re_encrypt`). Rolling the same optional-logger/metrics pattern out to every other
 component is deliberate future work, not yet done everywhere.
 
 ## Testing
