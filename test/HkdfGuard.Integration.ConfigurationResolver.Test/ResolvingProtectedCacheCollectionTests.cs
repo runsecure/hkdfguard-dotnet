@@ -507,4 +507,24 @@ public class ResolvingProtectedCacheCollectionTests
 
         Assert.Equal("pa$${ss}word", DecryptChars(collection, "value"));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailureAboutATemplatesItem_IsTracedWithoutItsName(bool async)
+    {
+        var source = new PlainSource { ["conn"] = "Password=${admin-password}", ["admin-password"] = "x" };
+        source.OnFirstDecrypt = ("admin-password", () => throw new IOException("can't read 'admin-password'"));
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+        using var recorded = new RecordedFailures();
+
+        var thrown = async
+            ? await Assert.ThrowsAsync<IOException>(async () => await collection.DecryptAsync("conn", new byte[64]))
+            : Assert.Throws<IOException>(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.Contains("admin-password", thrown.Message, StringComparison.Ordinal);
+        var text = Assert.Single(recorded.Texts);
+        Assert.Contains(ComponentTelemetry.RedactedName, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("admin-password", text, StringComparison.Ordinal);
+    }
 }

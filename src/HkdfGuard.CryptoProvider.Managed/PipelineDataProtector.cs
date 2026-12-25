@@ -207,7 +207,7 @@ public sealed class PipelineDataProtector : IPipelineDataProtector
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.DataProtection.RecordFailure(activity, ex, secretIdentifier.ToString());
             throw;
         }
     }
@@ -262,7 +262,7 @@ public sealed class PipelineDataProtector : IPipelineDataProtector
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.DataProtection.RecordFailure(activity, ex, secretIdentifier.ToString());
             throw;
         }
     }

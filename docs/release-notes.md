@@ -290,6 +290,13 @@ non-zero unused bits) with `FormatException`, as the native library does.
 
 ### Telemetry and logging
 
+- **Failures no longer name secrets while sensitive logging is off.** In a failure that is logged or
+  recorded on an activity, each secret or key name it could quote is replaced with `[redacted]`, in
+  any ASCII case and as URLs and JSON escape it. Such an entry's exception is a stand-in with the
+  original's type and text but no `InnerException`: a log filter that tests the exception's type
+  needs `EnableSensitiveLogging`, or the text. On an activity, `exception.type` is still the
+  original's. Exceptions thrown to callers are unchanged. New on `ComponentTelemetry`:
+  `LoggedException`, `RecordFailure`, `NoteQuotedNames` and `RedactedName`.
 - The managed provider's activity source is `HkdfGuard.CryptoProvider.Managed`
   (`HkdfGuardTelemetry.CryptoProviderManaged`), with activities
   `hkdfguard.crypto_provider_managed.encrypt` and `.decrypt`.

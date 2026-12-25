@@ -506,7 +506,7 @@ public class ProtectedCacheTests
         Assert.Throws<ArgumentException>(() => cache.Add("item", "second"u8.ToArray()));
 
         var entry = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
-        Assert.IsType<ArgumentException>(entry.Exception);
+        Assert.StartsWith("System.ArgumentException: ", entry.Exception!.ToString()); // a stand-in, sensitive logging being off
     }
 
     private static async Task<(ProtectedCache Cache, FakeLogger<ProtectedCache> Logger)> CreateLoggingCacheAsync()
@@ -579,7 +579,7 @@ public class ProtectedCacheTests
         Assert.Throws<ArgumentException>(() => cache.Add("item", "second".ToCharArray()));
 
         var entry = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
-        Assert.IsType<ArgumentException>(entry.Exception);
+        Assert.StartsWith("System.ArgumentException: ", entry.Exception!.ToString()); // a stand-in, sensitive logging being off
     }
 
     [Fact]
@@ -591,7 +591,7 @@ public class ProtectedCacheTests
         Assert.Throws<ArgumentException>(() => cache.AddOrUpdate("item", Span<byte>.Empty));
 
         var entry = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
-        Assert.IsType<ArgumentException>(entry.Exception);
+        Assert.StartsWith("System.ArgumentException: ", entry.Exception!.ToString()); // a stand-in, sensitive logging being off
     }
 
     [Fact]
@@ -602,7 +602,7 @@ public class ProtectedCacheTests
         Assert.Throws<ArgumentException>(() => cache.AddOrUpdate("item", Span<char>.Empty));
 
         var entry = Assert.Single(logger.Entries, e => e.Level == LogLevel.Error);
-        Assert.IsType<ArgumentException>(entry.Exception);
+        Assert.StartsWith("System.ArgumentException: ", entry.Exception!.ToString()); // a stand-in, sensitive logging being off
     }
 
     [Fact]

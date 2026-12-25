@@ -16,4 +16,8 @@
     <ProjectReference Include="..\..\src\HkdfGuard.CryptoProvider.Managed\HkdfGuard.CryptoProvider.Managed.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\RecordedFailures.cs" Link="TestHelpers\RecordedFailures.cs" />
+  </ItemGroup>
+
 </Project>

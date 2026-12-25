@@ -48,8 +48,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         var failures = ReEncryptUnderCurrentKey();
         foreach (var failure in failures)
         {
-            ComponentTelemetry.RecordException(activity, failure);
-            logger?.OperationFailed(ActivityNames.Cache.ReEncrypt, failure);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, failure); // its entry's name is noted on it
+            logger?.OperationFailed(ActivityNames.Cache.ReEncrypt, HkdfGuardTelemetry.Cache.LoggedException(failure));
         }
 
         RecordOperation(ActivityNames.Cache.ReEncrypt, success: failures.Count == 0);
@@ -74,8 +74,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
-            logger?.OperationFailed(ActivityNames.Cache.Add, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
+            logger?.OperationFailed(ActivityNames.Cache.Add, HkdfGuardTelemetry.Cache.LoggedException(ex));
             RecordOperation(ActivityNames.Cache.Add, success: false);
             throw;
         }
@@ -101,8 +101,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
-            logger?.OperationFailed(ActivityNames.Cache.Add, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
+            logger?.OperationFailed(ActivityNames.Cache.Add, HkdfGuardTelemetry.Cache.LoggedException(ex));
             RecordOperation(ActivityNames.Cache.Add, success: false);
             throw;
         }
@@ -126,8 +126,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
-            logger?.OperationFailed(ActivityNames.Cache.AddOrUpdate, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
+            logger?.OperationFailed(ActivityNames.Cache.AddOrUpdate, HkdfGuardTelemetry.Cache.LoggedException(ex));
             RecordOperation(ActivityNames.Cache.AddOrUpdate, success: false);
             throw;
         }
@@ -151,8 +151,8 @@ public sealed class ProtectedCache : ProtectedCacheBase, IProtectedCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
-            logger?.OperationFailed(ActivityNames.Cache.AddOrUpdate, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
+            logger?.OperationFailed(ActivityNames.Cache.AddOrUpdate, HkdfGuardTelemetry.Cache.LoggedException(ex));
             RecordOperation(ActivityNames.Cache.AddOrUpdate, success: false);
             throw;
         }

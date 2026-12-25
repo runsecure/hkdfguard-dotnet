@@ -16,4 +16,8 @@
     <None Include="Vectors\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\RecordedFailures.cs" Link="TestHelpers\RecordedFailures.cs" />
+  </ItemGroup>
+
 </Project>

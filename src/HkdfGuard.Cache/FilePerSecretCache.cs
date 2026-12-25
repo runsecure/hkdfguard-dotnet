@@ -145,7 +145,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -164,7 +164,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -196,7 +196,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -217,7 +217,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -296,7 +296,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             RecordOperation("error");
             throw;
         }

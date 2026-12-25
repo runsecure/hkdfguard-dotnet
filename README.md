@@ -339,7 +339,7 @@ files elsewhere, list that folder in the policy.
 
 | Project | Purpose |
 |---|---|
-| `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
+| `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `RecordFailure`, `LoggedException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
 | `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `ICryptoProvider`, `ICryptoProviderFactory`, `AeadAlgorithm`, `EphemeralKeyStorage`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ServiceNames`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
 | `HkdfGuard.Native.Interop` | Every call into the native HkdfGuard library, and every protection around loading it: the per-platform loaders and resolver (see [Where each platform's library comes from](#1-install-the-native-library-and-provision-a-service)), `HkdfGuardNative` (span-in, status-out methods for the library's AEAD, wrapped-key and protected-secret functions, and `Capabilities`), `NativeStatus` and its descriptions, and `NativeProcessHardening`. Depends on `HkdfGuard.Abstractions`. |
 | `HkdfGuard.Native` | The native library's keys. `NativeCryptoProviderFactory` (an `ICryptoProviderFactory`) opens key files and native ephemeral keys in the library, which alone reads key files, and refuses to open one key file under two algorithms in a process; `NativeCryptoProvider` encrypts and decrypts through it in the value form, mapping every native status to the exception .NET code expects. `NativeSecretSource` is an `IProtectedReadOnlyCache` over passwords written by `hkdfguard protect` - for `CertificateOptionsLoader`'s password, say. `NativeLockedMemory.Reserve` raises a Windows process's working set for the memory the library locks (4 KiB plus 28 KiB a session). Depends on `HkdfGuard.Native.Interop`, `HkdfGuard.CryptoProvider.Managed` and `HkdfGuard.Diagnostics`. |
@@ -1145,10 +1145,15 @@ decide before turning it on in production whether your tracing backend may hold 
 - **Key versions**: which version encrypted a value, and whether an added version became current.
 
 Failures are different: an operation that fails is logged at Error with its exception, and the
-exception recorded on its activity, whether or not the flag is on. A remote cache's failure
-message names the secret it asked for - a name that passed the cache's name rule - and never
-quotes what the store sent back: a name, an id or a body from the response is any text, line
-breaks included.
+exception recorded on its activity, whether or not the flag is on. While it is off, every
+occurrence of the secret's name in what is logged or recorded - the message, inner exceptions and
+stack trace, with the name as written or as a URL or JSON escapes it - is replaced with
+`[redacted]`; the exception's type stays visible. The exception your code catches is unchanged and
+may name the secret, so a logger of your own that writes it writes the name. A cache or provider of
+your own gets the same from `ComponentTelemetry.LoggedException` and `RecordFailure`, given the
+names a failure could quote. A remote cache's failure message names the secret it asked for - a
+name that passed the cache's name rule - and never quotes what the store sent back: a name, an id
+or a body from the response is any text, line breaks included.
 
 Activities come from `HkdfGuard.Abstractions` (`ProtectedCacheBase`, on `Root`), `HkdfGuard.Cache`
 (`Cache`), `HkdfGuard.DataEncryptionKey` (`DataProtection`), `HkdfGuard.CryptoProvider.Managed`

@@ -155,6 +155,8 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
             }
             catch (Exception ex)
             {
+                // So a caller logging it (ComponentTelemetry.LoggedException) leaves the entry's name out.
+                ComponentTelemetry.NoteQuotedNames(ex, name);
                 (failures ??= []).Add(ex);
             }
         }
@@ -190,7 +192,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -206,7 +208,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -224,7 +226,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -242,7 +244,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Root.RecordFailure(activity, ex, name);
             throw;
         }
     }

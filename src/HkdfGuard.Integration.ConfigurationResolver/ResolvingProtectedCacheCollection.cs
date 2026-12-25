@@ -192,7 +192,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -218,7 +218,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -264,7 +264,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -291,7 +291,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -360,6 +360,12 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
 
             return Resolve(name, template.AsSpan(0, length), reader, bound, generation);
         }
+        catch (Exception ex)
+        {
+            // The failure may be about one of the items, not name.
+            ComponentTelemetry.NoteQuotedNames(ex, reader!.Keys());
+            throw;
+        }
         finally
         {
             ArrayUtility.ZeroMemory(template);
@@ -392,6 +398,12 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
                 bound += (await FindSourceAsync(key, cancellationToken).ConfigureAwait(false)).MaxLength;
 
             return (Resolve(name, template.AsSpan(0, length), reader, bound, generation), null);
+        }
+        catch (Exception ex)
+        {
+            // The failure may be about one of the items, not name.
+            ComponentTelemetry.NoteQuotedNames(ex, reader!.Keys());
+            throw;
         }
         finally
         {

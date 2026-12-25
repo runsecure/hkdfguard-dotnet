@@ -17,6 +17,7 @@
 
   <!-- A real key ring, and a remote cache that records its fetches; shared with Cache's tests. -->
   <ItemGroup>
+    <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\RecordedFailures.cs" Link="TestHelpers\RecordedFailures.cs" />
     <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\FakeRemoteSecretCache.cs" Link="TestHelpers\FakeRemoteSecretCache.cs" />
     <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\TestRing.cs" Link="TestHelpers\TestRing.cs" />
     <Compile Include="..\HkdfGuard.Cache.Test\TestHelpers\RetiringRing.cs" Link="TestHelpers\RetiringRing.cs" />

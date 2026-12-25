@@ -118,7 +118,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -138,7 +138,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -173,7 +173,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -195,7 +195,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -293,7 +293,7 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
             }
             catch (Exception ex)
             {
-                ComponentTelemetry.RecordException(activity, ex);
+                HkdfGuardTelemetry.Cache.RecordFailure(activity, ex); // a member it quotes is noted on it
                 RecordOperation("error");
                 throw;
             }
@@ -338,14 +338,14 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
 
                 var name = reader.GetString()!;
                 if (!FilePerSecretCache.IsValidName(name))
-                    throw Invalid($"names a secret '{name}', which isn't a secret's name");
+                    throw Invalid($"names a secret '{name}', which isn't a secret's name", name);
 
                 reader.Read();
                 var encrypted = reader.TokenType == JsonTokenType.String ? reader.GetString()!.Trim() : "";
                 if (encrypted.Length == 0)
-                    throw Invalid($"holds no value for '{name}': each must be a non-empty string");
+                    throw Invalid($"holds no value for '{name}': each must be a non-empty string", name);
                 if (!values.TryAdd(name, _formatProvider.Parse(encrypted)))
-                    throw Invalid($"names '{name}' more than once");
+                    throw Invalid($"names '{name}' more than once", name);
             }
 
             // Anything after the object - a second value, stray text - throws here.
@@ -359,7 +359,13 @@ public sealed class JsonSecretsFileReadOnlyCache : IProtectedReadOnlyCache
         return values.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
-    private InvalidDataException Invalid(string problem) => new($"The secrets file '{FilePath}' {problem}.");
+    // member is the name problem quotes, if any: noted, so a failure that is logged or traced leaves it out.
+    private InvalidDataException Invalid(string problem, string? member = null)
+    {
+        var invalid = new InvalidDataException($"The secrets file '{FilePath}' {problem}.");
+        ComponentTelemetry.NoteQuotedNames(invalid, member);
+        return invalid;
+    }
 
     // Decrypts value once into a buffer that is zeroed at once, so only values that authenticate
     // under their names - and key versions the ring holds - are ever kept.

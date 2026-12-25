@@ -68,7 +68,7 @@ public sealed class ProtectedConfigurationRoot(IConfigurationRoot configurationR
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.EncryptedConfiguration.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -105,7 +105,7 @@ public sealed class ProtectedConfigurationRoot(IConfigurationRoot configurationR
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.EncryptedConfiguration.RecordFailure(activity, ex, name);
             throw;
         }
     }

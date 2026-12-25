@@ -310,8 +310,8 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         catch (Exception ex)
         {
             sink.Close();
-            ComponentTelemetry.RecordException(activity, ex);
-            _logger?.OperationFailed(ActivityNames.Cache.Populate, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, secretEntryName, secretName);
+            _logger?.OperationFailed(ActivityNames.Cache.Populate, HkdfGuardTelemetry.Cache.LoggedException(ex));
             RecordOperation("error");
             throw;
         }
@@ -520,7 +520,11 @@ public sealed class SecretValueSink
         try
         {
             if (!RemoteSecretCache.IsValidKey(key))
-                throw new ArgumentException($"'{key}' isn't a key: 1-{RemoteSecretCache.MaxKeyLength} printable ASCII characters other than space, '!' and '#'.", nameof(key));
+            {
+                var invalid = new ArgumentException($"'{key}' isn't a key: 1-{RemoteSecretCache.MaxKeyLength} printable ASCII characters other than space, '!' and '#'.", nameof(key));
+                ComponentTelemetry.NoteQuotedNames(invalid, key);
+                throw invalid;
+            }
 
             Set(_secretEntryName + RemoteSecretCache.KeySeparator + RemoteSecretCache.EntryName(key), plaintext);
         }
