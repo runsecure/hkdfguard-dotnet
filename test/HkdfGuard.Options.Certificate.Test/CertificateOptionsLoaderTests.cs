@@ -220,7 +220,7 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task APfxItsPasswordDoesntProtect_IsRefused_UnlessAllowed(bool withMac)
+    public async Task APfxItsPasswordDoesntProtect_IsRefused_UnlessAllowedWithNoPasswordNamed(bool withMac)
     {
         using var key = NewKey();
         using var original = SelfSigned(key);
@@ -231,9 +231,15 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
         Assert.Contains("isn't protected by its password", e.Message, StringComparison.Ordinal);
         Assert.Contains(withMac ? "keyBag" : "no MAC", async.Message, StringComparison.Ordinal);
 
+        // Allowing an unprotected file doesn't allow one a password is named for.
+        e = Assert.Throws<CryptographicException>(() => Loader().Load(Pfx(path, allowUnprotected: true)));
+        async = await Assert.ThrowsAsync<CryptographicException>(() => Loader().LoadAsync(Pfx(path, allowUnprotected: true)));
+        Assert.Contains("isn't protected by its password", e.Message, StringComparison.Ordinal);
+        Assert.Contains("leave File.PasswordSecretName unset", async.Message, StringComparison.Ordinal);
+
         if (withMac)
             return; // its placeholder MAC is wrong, so it opens with no password
-        using var loaded = Loader().Load(Pfx(path, allowUnprotected: true));
+        using var loaded = Loader().Load(Pfx(path, passwordSecretName: null, allowUnprotected: true));
         Assert.Equal(original.Thumbprint, loaded.Thumbprint);
         AssertSigns(loaded);
     }
@@ -249,6 +255,31 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
 
         AssertSigns(loaded);
         AssertSigns(loadedAsync);
+    }
+
+    [Fact]
+    public async Task APfxThatOpensWithNoPassword_GivesItsKeyOnlyWhenAllowed()
+    {
+        var path = Write("tls.pfx", StoreEntry(-1, 100));
+
+        using var alone = Loader().Load(Pfx(path, passwordSecretName: null, requirePrivateKey: false));
+        using var aloneAsync = await Loader().LoadAsync(Pfx(path, passwordSecretName: null, requirePrivateKey: false));
+        using var allowed = Loader().Load(Pfx(path, passwordSecretName: null, allowUnprotected: true, requirePrivateKey: false));
+
+        Assert.False(alone.HasPrivateKey);
+        Assert.False(aloneAsync.HasPrivateKey);
+        Assert.True(allowed.HasPrivateKey);
+        Assert.Equal(allowed.Thumbprint, alone.Thumbprint);
+    }
+
+    [Fact]
+    public async Task AnEmptyPasswordSecret_IsAMissingPassword_NotTheEmptyOne()
+    {
+        var path = Write("tls.pfx", StoreEntry(-1, 100)); // opens with the empty password
+        _passwords["empty"] = "";
+
+        Assert.Throws<KeyNotFoundException>(() => Loader().Load(Pfx(path, "empty")));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => Loader().LoadAsync(Pfx(path, "empty")));
     }
 
     [Fact]
@@ -601,7 +632,8 @@ public sealed class CertificateOptionsLoaderTests : IDisposable
 
         public bool TryGetMaxDecryptedLength(string name, out int maxLength)
         {
-            maxLength = TryGetValue(name, out var value) ? value.Length : 0;
+            // Only a bound, as a real source's is: an empty secret isn't known to be until it is read.
+            maxLength = TryGetValue(name, out var value) ? Math.Max(1, value.Length) : 0;
             return maxLength > 0;
         }
 

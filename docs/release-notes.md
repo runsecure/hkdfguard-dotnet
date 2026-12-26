@@ -229,7 +229,12 @@ non-zero unused bits) with `FormatException`, as the native library does.
   `FollowRedirects`.
 - **A PKCS#12 file its password doesn't protect is refused.** .NET opens a file with no MAC, or
   with its key in a plain keyBag, whatever password it is given. Such a file now needs
-  `AllowUnprotectedPrivateKey` (Options.Certificate) and is always refused as a Vault key store.
+  `AllowUnprotectedPrivateKey` with no `PasswordSecretName` (Options.Certificate): where a password is
+  named, the file must be protected by it. It is always refused as a Vault key store.
+- **An unprotected private key loads only with `AllowUnprotectedPrivateKey`.** An empty password secret
+  now throws `KeyNotFoundException`, as a missing one does, instead of opening the file with the empty
+  password. A PKCS#12 file that opens with no password, read with `RequirePrivateKey` false, now gives
+  its certificate without the key.
 - **Windows: an explicitly distrusted signer refuses the native library**, as a revoked one does.
 - **Windows: more is guarded on a trusted file's path.** Write-attributes rights, and four more
   broad groups (Terminal Server Users, NTLM Authentication, asserted identities, All Services), now
