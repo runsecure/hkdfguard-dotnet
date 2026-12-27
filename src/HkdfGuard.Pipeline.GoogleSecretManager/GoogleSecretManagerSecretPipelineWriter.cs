@@ -44,8 +44,8 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 /// a list permission. On GKE, Workload Identity supplies the application default credential.
 /// </para>
 /// <para>
-/// A payload whose CRC32C doesn't match the checksum Google returns, or a response naming a
-/// different secret, is refused with a CryptographicException. The payload is encrypted straight
+/// A payload whose CRC32C doesn't match the checksum Google returns, or that comes without one, or a
+/// response naming a different secret, is refused with a CryptographicException. The payload is encrypted straight
 /// from the ByteString gRPC deserialized it into, which is then zeroed, refused or not; the
 /// writer's client also zeroes the pooled buffer gRPC received the message into (see
 /// ReceiveBufferScrubber). What can't be zeroed is below gRPC: the HTTP/2 stack's own buffers.
@@ -143,8 +143,8 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// <inheritdoc/>
     /// <exception cref="RpcException">Any Secret Manager failure but NOT_FOUND (permission denied, a
     /// disabled or destroyed latest version, Google unreachable, no credentials)</exception>
-    /// <exception cref="CryptographicException">The payload doesn't match its CRC32C, or the response
-    /// names a different secret</exception>
+    /// <exception cref="CryptographicException">The payload doesn't match its CRC32C or came without
+    /// one, or the response names a different secret</exception>
     /// <exception cref="InvalidDataException">The payload isn't UTF-8 text, or a JSON object payload
     /// holds a key twice</exception>
     protected override async Task ReadSecretAsync(string name, IReadOnlyList<SecretRequest> requests, IDictionary<string, string> values,
@@ -175,12 +175,15 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     }
 
     // The response must be a version of the secret asked for (its project comes back as a number,
-    // so only the secret ID can be compared), and match its checksum when it has one.
+    // so only the secret ID can be compared), and match its checksum. Secret Manager sends one with
+    // every payload, so data without one can't be told from data corrupted in transit.
     private static void CheckResponse(AccessSecretVersionResponse response, string name, ByteString payload)
     {
         if (!SecretVersionName.TryParse(response.Name, out var version) || version.SecretId != name)
             throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with another secret.");
 
+        if (payload.Length > 0 && !response.Payload.HasDataCrc32C)
+            throw new CryptographicException($"The payload of secret '{name}' came without its CRC32C, so it can't be checked for corruption in transit.");
         if (response.Payload is { HasDataCrc32C: true } && response.Payload.DataCrc32C != Crc32C(payload.Span))
             throw new CryptographicException($"The payload of secret '{name}' doesn't match its CRC32C: it was corrupted in transit.");
     }

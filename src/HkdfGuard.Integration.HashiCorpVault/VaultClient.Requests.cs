@@ -444,12 +444,20 @@ public sealed partial class VaultClient
         return location;
     }
 
-    // One request, sent until it succeeds, fails in a way not worth retrying, or runs out of retries.
+    // Whether path (under /v1/) uses up the token it is sent with - sys/wrapping/unwrap or rewrap - as
+    // Vault reads it: percent-decoded, with empty segments ignored, under any namespace given in it.
+    private static bool IsSingleUse(string path)
+        => Uri.UnescapeDataString(path).Split('/', StringSplitOptions.RemoveEmptyEntries) is ["v1", .., "sys", "wrapping", "unwrap" or "rewrap"];
+
+    // One request, sent until it succeeds, fails in a way not worth retrying, or runs out of retries. A
+    // write is sent again only when Vault can't have acted on it, unless VaultRetryOptions.ReplayWrites.
     // Each attempt is a new HttpRequestMessage: one can't be sent twice.
     private async Task<(HttpResponseMessage Response, HttpRequestMessage Request)> SendWithRetriesAsync(HttpMethod method, Uri uri, string path,
         ReadOnlyMemory<byte>? body, RequestModifiers modifiers, string[] states, string? protectedToken, CancellationToken cancellationToken)
     {
         var retry = _options.Retry;
+        var replayable = method != HttpMethod.Post && method != HttpMethod.Put && method != HttpMethod.Patch
+                         || (retry.ReplayWrites && !IsSingleUse(path));
         for (var attempt = 0; ; attempt++)
         {
             var request = CreateRequest(method, uri, body, modifiers, states);
@@ -462,7 +470,8 @@ public sealed partial class VaultClient
                 response = await SendOnceAsync(request, protectedToken, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is HttpRequestException or IOException && !cancellationToken.IsCancellationRequested
-                                      && attempt < retry.RetryMax && _checkRetry(null, e))
+                                      && attempt < retry.RetryMax
+                                      && (replayable || VaultRetryOptions.NeverSent(e)) && _checkRetry(null, e))
             {
                 failure = e;
             }
@@ -473,7 +482,7 @@ public sealed partial class VaultClient
                 throw;
             }
 
-            if (failure is not null || (attempt < retry.RetryMax && _checkRetry(response, null)))
+            if (failure is not null || (attempt < retry.RetryMax && (replayable || VaultRetryOptions.NotTakenUp(response!)) && _checkRetry(response, null)))
             {
                 var delay = _backoff(retry.RetryWaitMin, retry.RetryWaitMax, attempt, response);
                 if (delay < TimeSpan.Zero)

@@ -88,8 +88,9 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
            && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
 
     /// <inheritdoc/>
-    /// <exception cref="RequestFailedException">Any Key Vault failure but 404 (access denied, a
-    /// disabled secret, the vault unreachable); a credential that can't get a token throws its own
+    /// <exception cref="RequestFailedException">Any Key Vault failure but its own 404 for a
+    /// secret that doesn't exist (error code SecretNotFound): access denied, a
+    /// disabled secret, the vault unreachable, another 404; a credential that can't get a token throws its own
     /// exception</exception>
     /// <exception cref="InvalidDataException">The response isn't Key Vault's JSON, or a JSON object
     /// value holds a key twice</exception>
@@ -109,7 +110,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
             {
                 await _client.GetSecretAsync(name, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
-            catch (RequestFailedException e) when (e.Status == 404)
+            catch (RequestFailedException e) when (KeyVaultErrorBody.IsSecretNotFound(e))
             {
                 // Missing: nothing handed over.
                 return;

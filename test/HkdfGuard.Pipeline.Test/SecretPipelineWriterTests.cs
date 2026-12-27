@@ -97,7 +97,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     [Fact]
     public void ATemporaryFile_IsHidden_AndNamedApartFromTheFileItReplaces()
     {
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         var path = Path.Join(Folder, "api-key");
         string[] during = [];
 
@@ -113,7 +113,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     [Fact]
     public void AWriteThatFails_LeavesTheOldFileIntact_AndRemovesItsTemporaryFile()
     {
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         var path = Path.Join(Folder, "api-key");
         File.WriteAllText(path, "old");
 
@@ -130,7 +130,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     [Fact]
     public async Task ASymbolicLinkAtAFilesName_IsReplaced_NotWrittenThrough()
     {
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         var outside = Path.Join(Folder, "..", $"outside-{Guid.NewGuid():N}");
         File.WriteAllText(outside, "untouched");
         try
@@ -189,7 +189,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
         using var writer = CreateWriter("api-key");
         await writer.PullSecretsAsync();
         var target = Path.Join(Folder, "real");
-        Directory.CreateDirectory(target);
+        CreateFolder(target);
         var link = Path.Join(Folder, "link");
         try
         {
@@ -220,7 +220,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
         using var writer = CreateWriter("api-key");
         await writer.PullSecretsAsync();
         var folder = Path.Join(Folder, "shared");
-        Directory.CreateDirectory(folder);
+        CreateFolder(folder);
         File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
             | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute | extra);
 
@@ -338,7 +338,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     {
         SetText("api-key", "mine");
         SetText("db-login", "mine");
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         await File.WriteAllTextAsync(Path.Join(Folder, "db-login"), "theirs");
         using var writer = CreateWriter("api-key", "db-login");
         await writer.PullSecretsAsync();
@@ -354,7 +354,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     public async Task WritingWithoutReplacing_RefusesAFileDifferingOnlyInCase()
     {
         SetText("api-key", "mine");
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         await File.WriteAllTextAsync(Path.Join(Folder, "API-KEY"), "theirs");
         using var writer = CreateWriter("api-key");
         await writer.PullSecretsAsync();
@@ -399,7 +399,7 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     [Fact]
     public void ARenameWithoutReplacing_FailsIfAFileAppearedInTheMeantime_AndRemovesItsTemporaryFile()
     {
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         var path = Path.Join(Folder, "api-key");
 
         Assert.Throws<IOException>(() => SecretPipelineWriter.ReplaceFile(path, stream =>

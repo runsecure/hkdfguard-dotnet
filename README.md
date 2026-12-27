@@ -809,10 +809,10 @@ Span<char> buffer = stackalloc char[256];
 int written = secrets.Decrypt("Db-Password", buffer); // 0 if the secret doesn't exist
 ```
 
-A missing (404) or empty secret returns 0, and is remembered as missing for `MissLifetime` (30
+A missing secret (Key Vault's own 404, whose error code is `SecretNotFound`) or an empty one returns 0, and is remembered as missing for `MissLifetime` (30
 seconds by default, zero to turn it off, at most 1,024 names at once) so repeated lookups of it don't
 each call Key Vault - the same holds for every remote cache here; any other failure
-(access denied, a disabled secret, the vault unreachable) throws the Azure exception. A name Key
+(access denied, a disabled secret, the vault unreachable, a 404 from anything else) throws the Azure exception. A name Key
 Vault can't hold (anything but 1-127 ASCII letters, digits and hyphens, e.g.
 `ConnectionStrings:Admin`) returns 0 without a call, so the cache can go last in a
 `ProtectedCacheCollection` behind other sources. Put it last: a collection asks its sources in
@@ -892,8 +892,8 @@ returns 0 without a call. The payload is cached as its bytes. `Create` makes and
 to use your own, pass its `CallInvoker` to the constructor instead, and make that channel with
 `GrpcChannelOptions.CompressionProviders` set to an empty list as `Create` does: gRPC reads a
 compressed response into a pooled buffer the cache can't zero. A payload whose
-CRC32C doesn't match the checksum Google returns, or a response naming a different secret, is
-refused with a `CryptographicException`. A secret that doesn't exist or has no versions returns 0;
+CRC32C doesn't match the checksum Google returns, or that comes without one, or a response naming a
+different secret, is refused with a `CryptographicException`. A secret that doesn't exist or has no versions returns 0;
 a disabled or destroyed latest version, like any other failure, throws the gRPC `RpcException`.
 Refresh behavior is as for Key Vault above.
 

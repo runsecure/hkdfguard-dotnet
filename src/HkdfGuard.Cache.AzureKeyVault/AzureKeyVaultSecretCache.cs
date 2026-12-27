@@ -26,7 +26,8 @@ namespace HkdfGuard.Cache.AzureKeyVault;
 /// (see RemoteSecretCache). Keys are matched exactly, though secret names aren't.
 /// </para>
 /// <para>
-/// A secret that doesn't exist (404) or whose value is empty is reported missing. Any other failure
+/// A secret that doesn't exist (Key Vault's own 404, whose error code is SecretNotFound; any other 404,
+/// a proxy's or a gateway's, is a failure) or whose value is empty is reported missing. Any other failure
 /// (access denied, a disabled secret, the vault unreachable, a credential that can't get a token)
 /// propagates as the Azure exception.
 /// </para>
@@ -95,7 +96,7 @@ public sealed class AzureKeyVaultSecretCache : RemoteSecretCache
             {
                 secret = _client.GetSecret(name).Value;
             }
-            catch (RequestFailedException e) when (e.Status == 404)
+            catch (RequestFailedException e) when (KeyVaultErrorBody.IsSecretNotFound(e))
             {
                 // Missing: nothing handed over.
                 return;
@@ -116,7 +117,7 @@ public sealed class AzureKeyVaultSecretCache : RemoteSecretCache
             {
                 secret = (await _client.GetSecretAsync(name, cancellationToken: cancellationToken).ConfigureAwait(false)).Value;
             }
-            catch (RequestFailedException e) when (e.Status == 404)
+            catch (RequestFailedException e) when (KeyVaultErrorBody.IsSecretNotFound(e))
             {
                 // Missing: nothing handed over.
                 return;

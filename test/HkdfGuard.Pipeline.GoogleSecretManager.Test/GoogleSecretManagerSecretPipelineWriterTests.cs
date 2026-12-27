@@ -190,22 +190,33 @@ public sealed class GoogleSecretManagerSecretPipelineWriterTests : SecretPipelin
     }
 
     [Fact]
-    public async Task AResponseWithoutAPayload_HoldsNothing_AndOneWithoutAChecksum_IsAccepted()
+    public async Task AResponseWithoutAPayload_HoldsNothing()
     {
         _google.Set("none", "x");
-        _google.Set("unchecked", "s3cret");
+        _google.Set("item", "s3cret");
         _google.Tamper = r =>
         {
             if (r.Name.Contains("/none/"))
                 r.Payload = null;
-            else
-                r.Payload.ClearDataCrc32C();
         };
-        using var writer = Create(Protector, ["none", "unchecked"]);
+        using var writer = Create(Protector, ["none", "item"]);
 
         await Assert.ThrowsAsync<KeyNotFoundException>(() => writer.PullSecretsAsync());
 
-        Assert.Equal("s3cret", Decrypt(writer.ProtectedSecrets["unchecked"], "unchecked"));
+        Assert.Equal("s3cret", Decrypt(writer.ProtectedSecrets["item"], "item"));
+    }
+
+    [Fact]
+    public async Task APayloadWithoutAChecksum_IsRefused_AndZeroed()
+    {
+        _google.Set("item", "s3cret");
+        _google.Tamper = r => r.Payload.ClearDataCrc32C();
+        using var writer = Create(Protector, ["item"]);
+
+        await Assert.ThrowsAsync<CryptographicException>(() => writer.PullSecretsAsync());
+
+        Assert.Empty(writer.ProtectedSecrets);
+        Assert.All(Assert.Single(_google.Payloads).ToByteArray(), b => Assert.Equal(0, b));
     }
 
     [Fact]

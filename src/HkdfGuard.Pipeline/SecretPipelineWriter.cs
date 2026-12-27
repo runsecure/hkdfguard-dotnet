@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -246,9 +247,20 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
         if (OperatingSystem.IsWindows())
             Directory.CreateDirectory(folder);
         else
-            Directory.CreateDirectory(folder, SecretFolderMode);
+            CreateUnixFolder(folder);
 
         SecureFileSystem.VerifyPrivateFolder(folder);
+    }
+
+    // Directory.CreateDirectory gives its mode to the last folder only: the missing ones above it would
+    // take the umask's, and one that leaves the group's write permission (002) would have
+    // VerifyPrivateFolder refuse the folder just created.
+    [UnsupportedOSPlatform("windows")]
+    private static void CreateUnixFolder(string folder)
+    {
+        if (Path.GetDirectoryName(folder) is { Length: > 0 } above && !Directory.Exists(above))
+            CreateUnixFolder(above);
+        Directory.CreateDirectory(folder, SecretFolderMode);
     }
 
     /// <summary>
