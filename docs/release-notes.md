@@ -87,6 +87,8 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **Native ephemeral keys** (`EphemeralKeyStorage.Native`): the library generates and wraps the
   DEK, and the ring holds only the wrapped payload. They count against the policy's
   `max_wrapped_sessions` (16 by default).
+- **`RemoteSecretCache.MissLifetime`** now defaults to 5 seconds (was 30), as in every port, so a
+  secret created after a lookup missed it appears sooner. Set it to keep a longer one.
 - **Early rotation.** When the current ephemeral key can no longer encrypt, the ring rotates at
   once instead of waiting for its schedule.
 - **Signed DEK delivery.** `PipelineDataProtector.WriteDekAsync` feeds `hkdfguard seal-dek`. The

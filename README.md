@@ -809,7 +809,7 @@ Span<char> buffer = stackalloc char[256];
 int written = secrets.Decrypt("Db-Password", buffer); // 0 if the secret doesn't exist
 ```
 
-A missing secret (Key Vault's own 404, whose error code is `SecretNotFound`) or an empty one returns 0, and is remembered as missing for `MissLifetime` (30
+A missing secret (Key Vault's own 404, whose error code is `SecretNotFound`) or an empty one returns 0, and is remembered as missing for `MissLifetime` (5
 seconds by default, zero to turn it off, at most 1,024 names at once) so repeated lookups of it don't
 each call Key Vault - the same holds for every remote cache here; any other failure
 (access denied, a disabled secret, the vault unreachable, a 404 from anything else) throws the Azure exception. A name Key
@@ -949,7 +949,7 @@ Paths match exactly, as Vault's do. A name whose path segments aren't ASCII lett
 `_` and `.` - or that holds a `.`/`..` segment, e.g. `ConnectionStrings:Admin` - returns 0
 without a call. A secret that doesn't exist (404 with no errors), whose latest version is deleted
 or destroyed, or that lacks the key or holds no value there that is cached, returns 0 and is
-remembered as missing for `MissLifetime` (30 seconds by default), then looked up again. Any other answer (403, a 404 naming an error such as a missing
+remembered as missing for `MissLifetime` (5 seconds by default), then looked up again. Any other answer (403, a 404 naming an error such as a missing
 mount, a sealed Vault) throws an `HttpRequestException` carrying Vault's status and errors, never
 the token. A request that fails transiently - no answer (connection refused or reset, DNS), a
 connection lost mid-response, an attempt that took longer than `Timeout`, or 429 or a 5xx other than

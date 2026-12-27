@@ -154,11 +154,11 @@ public class RemoteSecretCacheTests
     }
 
     [Fact]
-    public async Task MissLifetime_DefaultsToThirtySeconds_AndAcceptsZeroToAnHour()
+    public async Task MissLifetime_DefaultsToFiveSeconds_AndAcceptsZeroToAnHour()
     {
         var ring = await NewRingAsync();
 
-        Assert.Equal(TimeSpan.FromSeconds(30), new FakeRemoteSecretCache(ring, SecretNameMatching.Exact).MissLifetime);
+        Assert.Equal(TimeSpan.FromSeconds(5), new FakeRemoteSecretCache(ring, SecretNameMatching.Exact).MissLifetime);
         Assert.Equal(TimeSpan.FromHours(1), new FakeRemoteSecretCache(ring, SecretNameMatching.Exact) { MissLifetime = TimeSpan.FromHours(1) }.MissLifetime);
         Assert.Throws<ArgumentOutOfRangeException>(() => new FakeRemoteSecretCache(ring, SecretNameMatching.Exact) { MissLifetime = TimeSpan.FromSeconds(-1) });
         Assert.Throws<ArgumentOutOfRangeException>(() => new FakeRemoteSecretCache(ring, SecretNameMatching.Exact) { MissLifetime = TimeSpan.FromHours(1) + TimeSpan.FromTicks(1) });

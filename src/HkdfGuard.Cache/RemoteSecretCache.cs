@@ -42,7 +42,7 @@ public enum SecretNameMatching
 /// A name whose secret <see cref="IsValidName"/> rejects, or whose key isn't one, is reported
 /// missing without a fetch, so a cache can sit in a ProtectedCacheCollection beside sources with
 /// other naming rules. A name the fetch hands no value for, or an empty one, is reported missing -
-/// Decrypt returns 0 - and that is remembered for <see cref="MissLifetime"/> (30 seconds unless
+/// Decrypt returns 0 - and that is remembered for <see cref="MissLifetime"/> (5 seconds unless
 /// configured otherwise): lookups of it in that time are answered missing without a fetch, so a
 /// name that doesn't exist - or a key a cached secret doesn't hold - costs one call to the store
 /// per lifetime rather than one per lookup. At most <see cref="MaxRememberedMisses"/> misses are
@@ -92,8 +92,8 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
 
     private const char UpperCaseMarker = '!';
 
-    /// <summary>How long a missing name is remembered, unless configured otherwise: 30 seconds.</summary>
-    public static readonly TimeSpan DefaultMissLifetime = TimeSpan.FromSeconds(30);
+    /// <summary>How long a missing name is remembered, unless configured otherwise: 5 seconds.</summary>
+    public static readonly TimeSpan DefaultMissLifetime = TimeSpan.FromSeconds(5);
 
     /// <summary>The longest <see cref="MissLifetime"/> accepted: 1 hour.</summary>
     public static readonly TimeSpan MaxMissLifetime = TimeSpan.FromHours(1);
