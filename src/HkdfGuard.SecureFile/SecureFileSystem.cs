@@ -108,8 +108,12 @@ public static class SecureFileSystem
         using var identity = WindowsIdentity.GetCurrent();
         WindowsFolderChecks.VerifyPrivateFolder(folders, identity.User!.Value, WindowsSecurityOf,
             item => File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint),
-            sid => WindowsKeyFileChecks.Describe(new SecurityIdentifier(sid)));
+            DescribeSid);
     }
+
+    [SupportedOSPlatform("windows")]
+    [ExcludeFromCodeCoverage(Justification = "Asks Windows for the account's name; exercised by the Windows-only real-file tests.")]
+    private static string DescribeSid(string sid) => WindowsKeyFileChecks.Describe(new SecurityIdentifier(sid));
 
     // Inherit-only entries don't apply to the folder itself, and Deny entries can only remove access.
     [SupportedOSPlatform("windows")]

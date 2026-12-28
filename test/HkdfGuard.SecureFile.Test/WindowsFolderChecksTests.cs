@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.AccessControl;
 using HkdfGuard.SecureFile;
 using HkdfGuard.SecureFile.Test.TestHelpers;
 
@@ -19,6 +18,9 @@ public class WindowsFolderChecksTests
     private const string User = "S-1-5-21-1-2-3-1001";
     private const string Other = "S-1-5-21-1-2-3-1002";
 
+    private const int FullControl = 0x1f01ff;
+    private const int Modify = 0x1301bf;
+
     private const string Root = @"C:\";
     private const string Parent = @"C:\build";
     private const string Out = @"C:\build\out";
@@ -32,9 +34,9 @@ public class WindowsFolderChecksTests
 
     private static WindowsFolderSecurity Folder(string? owner, params WindowsGrant[] extra) => new(owner,
     [
-        new(System, (int)FileSystemRights.FullControl), new(Administrators, (int)FileSystemRights.FullControl),
-        new(User, (int)FileSystemRights.FullControl), new(OwnerRights, (int)FileSystemRights.FullControl),
-        new(AuthenticatedUsers, (int)(FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize)), .. extra,
+        new(System, FullControl), new(Administrators, FullControl),
+        new(User, FullControl), new(OwnerRights, FullControl),
+        new(AuthenticatedUsers, 0x1200a9), .. extra,
     ]);
 
     private void Verify() => WindowsFolderChecks.VerifyPrivateFolder([Root, Parent, Out], User, path => _folders[path], path => path == _link, sid => sid);
@@ -88,17 +90,17 @@ public class WindowsFolderChecksTests
     [Fact]
     public void TheDriveRoot_MayGrantModify_ButNotDeletingWhatIsInIt()
     {
-        _folders[Root] = Folder(System, new WindowsGrant(AuthenticatedUsers, (int)FileSystemRights.Modify));
+        _folders[Root] = Folder(System, new WindowsGrant(AuthenticatedUsers, Modify));
         Verify();
 
-        _folders[Root] = Folder(System, new WindowsGrant(AuthenticatedUsers, (int)FileSystemRights.DeleteSubdirectoriesAndFiles));
+        _folders[Root] = Folder(System, new WindowsGrant(AuthenticatedUsers, 0x40));
         Refused($"'{Root}' grants ");
     }
 
     [Fact]
     public void ADriveRoot_WrittenInto_IsHeldToTheFoldersRule()
     {
-        _folders[Root] = Folder(System, new WindowsGrant(AuthenticatedUsers, (int)FileSystemRights.Modify));
+        _folders[Root] = Folder(System, new WindowsGrant(AuthenticatedUsers, Modify));
         Assert.Throws<IOException>(() => WindowsFolderChecks.VerifyPrivateFolder([Root], User, path => _folders[path], _ => false, sid => sid));
     }
 

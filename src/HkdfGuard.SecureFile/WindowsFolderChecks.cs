@@ -36,20 +36,22 @@ internal static class WindowsFolderChecks
     // Whoever owns the folder, which is one of the trusted: Python's mkdir(0o700) grants it, say.
     private const string OwnerRights = "S-1-3-4";
 
+    // FileSystemRights' values (winnt.h), as numbers since that type is for Windows only; then the
+    // generic bits, which an entry can carry unmapped.
+    private const int WriteData = 0x2; // on a folder, create files
+    private const int AppendData = 0x4; // on a folder, create folders
+    private const int WriteExtendedAttributes = 0x10;
+    private const int DeleteSubdirectoriesAndFiles = 0x40;
+    private const int WriteAttributes = 0x100;
+    private const int Delete = 0x10000;
+    private const int ChangePermissions = 0x40000;
+    private const int TakeOwnership = 0x80000;
     private const int GenericAll = 0x10000000;
     private const int GenericWrite = 0x40000000;
 
-    internal const int GuardedRootRights = (int)(FileSystemRights.DeleteSubdirectoriesAndFiles
-                                                 | FileSystemRights.ChangePermissions
-                                                 | FileSystemRights.TakeOwnership) | GenericAll;
-
-    internal const int GuardedParentRights = GuardedRootRights | (int)FileSystemRights.Delete;
-
-    internal const int GuardedFolderRights = GuardedParentRights
-                                             | (int)(FileSystemRights.WriteData
-                                                     | FileSystemRights.AppendData
-                                                     | FileSystemRights.WriteExtendedAttributes
-                                                     | FileSystemRights.WriteAttributes) | GenericWrite;
+    private const int GuardedRootRights = DeleteSubdirectoriesAndFiles | ChangePermissions | TakeOwnership | GenericAll;
+    private const int GuardedParentRights = GuardedRootRights | Delete;
+    private const int GuardedFolderRights = GuardedParentRights | WriteData | AppendData | WriteExtendedAttributes | WriteAttributes | GenericWrite;
 
     /// <param name="folders">The drive root, then each folder down to the one to write into.</param>
     /// <param name="user">The SID of the user writing.</param>
