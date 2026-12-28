@@ -17,10 +17,12 @@ namespace HkdfGuard.SecureFile;
 /// the buffer is allocated at that size up front, so keep it close to the largest file expected.
 /// </para>
 /// <para>
-/// On Linux and macOS the checks trust what the file system reports. A network file system (NFS,
-/// SMB) or a FUSE mount reports owners and modes its server or daemon chooses, so keep trusted
-/// files on a local disk; Windows refuses anything but a local fixed drive itself. A read takes no
-/// lock on Unix, so no other reader of the file can stop it being read.
+/// Keep trusted files on a local disk. A network file system (NFS, SMB, a virtual machine's shared
+/// folder) or a FUSE mount reports owners and modes its server or daemon chooses, so on Linux and
+/// macOS a file on one is refused - unless, for FUSE, root or a trusted user mounted it - as is one on a
+/// macOS volume that ignores ownership or that an ordinary user mounted. Windows refuses anything but
+/// a local fixed drive. A read takes no lock on Unix, so no other reader of the file can stop it
+/// being read.
 /// </para>
 /// <para>
 /// On Windows it can: any account that may read a trusted file may also open it with no sharing,

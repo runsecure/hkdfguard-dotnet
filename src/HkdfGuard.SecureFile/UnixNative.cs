@@ -6,8 +6,8 @@ using HkdfGuard.Internal;
 namespace HkdfGuard.SecureFile;
 
 /// <summary>
-/// The one system call UnixKeyFileChecks needs that .NET doesn't expose: the owner, group,
-/// permissions and type of a path itself, never what a symbolic link points to. Linux uses statx
+/// The system calls UnixKeyFileChecks needs that .NET doesn't expose: the owner, group, permissions
+/// and type of a path itself, never what a symbolic link points to, and the filesystem it is on. Linux uses statx
 /// from glibc's libc.so.6 (2.28 or later), whose struct has one layout on every architecture; macOS
 /// uses lstat from libSystem, on arm64 only, whose struct stat this reads.
 /// </summary>
@@ -29,6 +29,11 @@ internal static unsafe partial class UnixNative
 
     // macOS arm64 struct stat: st_mode u16 @4, st_uid u32 @16, st_gid u32 @20; 144 bytes.
     private const int StatBufferSize = 256;
+
+    // struct statfs, larger on macOS (2168 bytes) than on Linux (120).
+    // Linux, 64-bit: f_type is a word @0, whose low 32 bits - first, on every architecture .NET runs
+    // on here - are all the kernel sets. macOS arm64: f_owner u32 @56, f_flags u32 @64, f_fstypename char[16] @72.
+    private const int StatfsBufferSize = 4096;
 
     private const ushort FileTypeMask = 0xF000;  // S_IFMT
     private const ushort RegularFile = 0x8000;   // S_IFREG
@@ -148,8 +153,53 @@ internal static unsafe partial class UnixNative
         // A symbolic link's own ACL decides nothing (Linux gives links none): only its owner is
         // checked, then its target.
         if (status.Type != UnixFileType.SymbolicLink)
-            status = status with { AclWriteGrants = LinuxAclWriteGrants(path) };
+        {
+            // stx_dev_major u32 @136, stx_dev_minor u32 @140.
+            status = status with
+            {
+                AclWriteGrants = LinuxAclWriteGrants(path),
+                Filesystem = LinuxFilesystem(path, *(uint*)(buffer + 136), *(uint*)(buffer + 140)),
+            };
+        }
+
         return 0;
+    }
+
+    // The filesystem of path, which isn't a symbolic link (statfs would follow one).
+    private static UnixFilesystem LinuxFilesystem(string path, uint major, uint minor)
+    {
+        var buffer = stackalloc byte[StatfsBufferSize];
+        Statfs(path, buffer);
+        return UnixFilesystem.FromLinux(*(uint*)buffer, () =>
+        {
+            try
+            {
+                return UnixFilesystem.FuseMountUser(File.ReadAllText("/proc/self/mountinfo"), major, minor);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null; // no /proc: an unknown user, which the checks refuse
+            }
+        });
+    }
+
+    private static UnixFilesystem MacOsFilesystem(string path)
+    {
+        var buffer = stackalloc byte[StatfsBufferSize];
+        Statfs(path, buffer);
+        var name = new ReadOnlySpan<byte>(buffer + 72, 16);
+        var end = name.IndexOf((byte)0);
+        return UnixFilesystem.FromMacOs(*(uint*)(buffer + 64), System.Text.Encoding.UTF8.GetString(end < 0 ? name : name[..end]), *(uint*)(buffer + 56));
+    }
+
+    private static void Statfs(string path, byte* buffer)
+    {
+        while ((OperatingSystem.IsLinux() ? LinuxStatfs(path, buffer) : MacOsStatfs(path, buffer)) != 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno != EINTR)
+                throw new IOException($"Could not examine the filesystem '{path}' is on (errno {errno}).");
+        }
     }
 
     // The path's own POSIX access ACL, read without following a link (lgetxattr).
@@ -188,7 +238,7 @@ internal static unsafe partial class UnixNative
         status = Decode(*(ushort*)(buffer + 4), *(uint*)(buffer + 16), *(uint*)(buffer + 20));
         // A symbolic link's own ACL decides nothing: only its owner is checked, then its target.
         if (status.Type != UnixFileType.SymbolicLink && OperatingSystem.IsMacOS())
-            status = status with { AclWriteGrants = MacOsAcl.WriteGrants(path) };
+            status = status with { AclWriteGrants = MacOsAcl.WriteGrants(path), Filesystem = MacOsFilesystem(path) };
         return 0;
     }
 
@@ -216,6 +266,13 @@ internal static unsafe partial class UnixNative
     [LibraryImport(LinuxLibC, EntryPoint = "lgetxattr", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     private static partial nint lgetxattr(string path, string name, byte* value, nuint size);
+
+    [LibraryImport(LinuxLibC, EntryPoint = "statfs", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial int LinuxStatfs(string path, byte* buffer);
+
+    [LibraryImport(MacOsLibSystem, EntryPoint = "statfs", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MacOsStatfs(string path, byte* buffer);
 
     // open is variadic; without O_CREAT its mode argument is never read, so none is passed.
     [LibraryImport(LinuxLibC, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]

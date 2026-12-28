@@ -10,7 +10,10 @@ namespace HkdfGuard.SecureFile;
 /// writable by others, and may be writable by its group only if that is a
 /// <see cref="KeyFileTrust.UnixGroupIds"/> group. On macOS an extended ACL counts too: an entry that
 /// lets anyone else change a file or directory - not root, a trusted user or a trusted group -
-/// refuses it, as the same grant in the mode bits would. A symbolic link is followed only if a trusted user
+/// refuses it, as the same grant in the mode bits would. Each must also be on a filesystem whose owners
+/// and modes mean what they say here: not a network filesystem or a folder shared by a virtual
+/// machine's host, not a macOS volume mounted with ownership ignored, and not a FUSE filesystem or macOS
+/// volume that anyone but root or a trusted user mounted. A symbolic link is followed only if a trusted user
 /// owns it, and its target is then checked in turn - so macOS's root-owned /etc to private/etc
 /// works, and a link anyone else made doesn't. Nothing under /tmp, /var/tmp or another
 /// world-writable directory passes, sticky or not.
@@ -94,6 +97,18 @@ internal static class UnixKeyFileChecks
 
     private static void RequireTrusted(string candidate, UnixFileStatus status, KeyFileTrust trust, string path)
     {
+        // First: on these, the owner and mode checked below aren't what decides who can write.
+        var filesystem = status.Filesystem;
+        switch (filesystem.Kind)
+        {
+            case UnixFilesystemKind.Network:
+                throw Untrusted(path, $"'{candidate}' is on a network or host-shared filesystem ({filesystem.Name}), where another machine decides who may write a file, whatever owner and mode it shows here");
+            case UnixFilesystemKind.OwnersIgnored:
+                throw Untrusted(path, $"'{candidate}' is on a volume ({filesystem.Name}) mounted with ownership ignored, where whoever asks is treated as each file's owner");
+            case UnixFilesystemKind.UserMounted when filesystem.MountedBy is not { } user || !IsTrustedUser(user, trust):
+                throw Untrusted(path, $"'{candidate}' is on a filesystem ({filesystem.Name}) mounted by {(filesystem.MountedBy is { } uid ? $"uid {uid}" : "an unknown account")}, not root or a trusted user, and whoever mounts one decides the owners and modes it shows");
+        }
+
         if (!IsTrustedUser(status.OwnerId, trust))
             throw Untrusted(path, $"'{candidate}' is owned by uid {status.OwnerId}, not root or a trusted user");
 
