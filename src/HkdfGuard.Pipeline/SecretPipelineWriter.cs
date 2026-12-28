@@ -171,7 +171,9 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <para>
     /// Only encrypted values are written, but FilePerSecretCache refuses a folder or file anyone but
     /// administrators and the principals it trusts can modify: write them where the deployment can
-    /// set that, or set it once they're written.
+    /// set that. The folder must already be one only this user and administrators can change, all the
+    /// way up: on Windows, one made directly under a drive's root usually lets every signed-in user
+    /// modify it, and is refused.
     /// </para>
     /// </summary>
     /// <param name="folderPath">The folder to write to, absolute or relative to the working directory</param>
@@ -181,8 +183,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <exception cref="ArgumentException">folderPath is empty</exception>
     /// <exception cref="InvalidOperationException">No pull has completed</exception>
     /// <exception cref="IOException">replaceExisting is false and a file is already there, or the
-    /// folder is a symbolic link or reparse point, or on Unix it, or a folder above it, can be
-    /// changed by someone other than this user and root (see SecureFileSystem.VerifyPrivateFolder)</exception>
+    /// folder is a symbolic link or reparse point, or it, or a folder above it, can be changed by
+    /// someone other than this user and administrators (see SecureFileSystem.VerifyPrivateFolder)</exception>
     public void WriteProtectedSecretFiles(string folderPath, bool replaceExisting = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(folderPath);
@@ -239,7 +241,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
 
     // Creates folder (and any missing parents) if it doesn't exist; an existing one is used only if
     // it is a real folder - not a symbolic link, junction or other reparse point, which would send
-    // the files wherever it points - and, on Unix, one only this user (or root) can change, all the
+    // the files wherever it points - and one only this user (or an administrator) can change, all the
     // way up (SecureFileSystem.VerifyPrivateFolder): whoever can write it, or a folder above it, can
     // replace or remove what is written, or swap the folder for another after this check.
     internal static void CreateFolder(string folder)

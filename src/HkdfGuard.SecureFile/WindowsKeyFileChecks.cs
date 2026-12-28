@@ -212,7 +212,7 @@ internal static class WindowsKeyFileChecks
     private static UnauthorizedAccessException Untrusted(string path, string why)
         => new($"'{path}' is not trusted: {why}. Keep it in a folder of its own that only administrators (or a trusted deployer, see KeyFileTrust) can modify, with inherited permissions removed.");
 
-    private static string Describe(IdentityReference? identity)
+    internal static string Describe(IdentityReference? identity)
     {
         if (identity is null)
             return "an unknown principal";

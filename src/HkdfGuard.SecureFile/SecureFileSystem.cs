@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace HkdfGuard.SecureFile;
 
@@ -71,12 +73,16 @@ public static class SecureFileSystem
     /// owned by root or the user and writable by no one else, but for a root-owned sticky folder such
     /// as /tmp; and a symbolic link on the way is followed only if root or the user owns it. Nobody
     /// else can then swap it, or a folder above it, for another between this check and the writes.
-    /// On Windows: the folder isn't a symbolic link, junction or other reparse point. Its access
-    /// control list isn't checked there.
+    /// On Windows: the folder and every folder above it are owned by the user, SYSTEM,
+    /// Administrators or TrustedInstaller; the folder grants no one else the right to change it or
+    /// what is in it; no folder above it grants anyone else the right to delete or rename what is in
+    /// it, or to take control of it; and none is a symbolic link, junction or other reparse point.
     /// </summary>
     /// <exception cref="DirectoryNotFoundException">The folder, or one above it, doesn't exist.</exception>
     /// <exception cref="IOException">The folder, or a folder above it, could be changed by someone else,
     /// or it is a link or reparse point to somewhere else.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read the permissions of the folder,
+    /// or of one above it.</exception>
     [ExcludeFromCodeCoverage(Justification = "Wires the covered UnixFolderChecks policy to the real file system; exercised by the real-file tests.")]
     public static void VerifyPrivateFolder(string folder)
     {
@@ -90,10 +96,31 @@ public static class SecureFileSystem
             return;
         }
 
-        var info = new DirectoryInfo(fullPath);
-        if (!info.Exists)
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("A folder to write into can be checked on Windows, Linux and macOS only.");
+
+        if (!Directory.Exists(fullPath))
             throw new DirectoryNotFoundException($"'{fullPath}' does not exist.");
-        if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException($"'{fullPath}' is a symbolic link, junction or other reparse point: nothing was written. Write to the folder itself.");
+
+        var folders = new List<string>();
+        for (var item = new DirectoryInfo(Path.TrimEndingDirectorySeparator(fullPath)); item is not null; item = item.Parent)
+            folders.Insert(0, item.FullName);
+        using var identity = WindowsIdentity.GetCurrent();
+        WindowsFolderChecks.VerifyPrivateFolder(folders, identity.User!.Value, WindowsSecurityOf,
+            item => File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint),
+            sid => WindowsKeyFileChecks.Describe(new SecurityIdentifier(sid)));
+    }
+
+    // Inherit-only entries don't apply to the folder itself, and Deny entries can only remove access.
+    [SupportedOSPlatform("windows")]
+    [ExcludeFromCodeCoverage(Justification = "Reads a real folder; exercised by the Windows-only real-file tests.")]
+    private static WindowsFolderSecurity WindowsSecurityOf(string folder)
+    {
+        var security = new DirectoryInfo(folder).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+        var grants = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>()
+            .Where(rule => rule.AccessControlType == AccessControlType.Allow && !rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly))
+            .Select(rule => new WindowsGrant(rule.IdentityReference.Value, (int)rule.FileSystemRights));
+        return new WindowsFolderSecurity(security.GetOwner(typeof(SecurityIdentifier))?.Value, [.. grants]);
     }
 }
