@@ -460,8 +460,12 @@ system install that merely can't be examined (say, a directory this process may 
   user.
 - No component is writable by anyone but its owner. The one exception is the system directories
   above an install (`/`, `/Library`, `/Library/Application Support`, `/Users`), which may also be
-  writable by the `wheel` or `admin` group when root owns them, as `/Library/Application Support`
-  often is. The install's own directories and the library file never are.
+  writable by the `wheel` or `admin` group when root owns them and they are sticky: otherwise an
+  administrator's process could, with no password, swap the install's folder while it is being
+  loaded. If one is refused, run `sudo chmod g-w` on it. The install's own directories and the
+  library file never are.
+- No component has an extended ACL entry letting anyone but its trusted owners change it. An entry
+  for a group is always refused, `admin` included; remove it with `chmod -a`.
 - The file's code signature is valid, carries the identifier `libhkdfguard`, and was made with
   a Developer ID Application certificate issued through Apple's CA to the HkdfGuard team
   (`MFW3T8R8J3`). A development-signed build, or any other binary the team signs, is refused.

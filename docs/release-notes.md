@@ -280,6 +280,19 @@ non-zero unused bits) with `FormatException`, as the native library does.
   compiles, but gets no re-encryption until it implements it. The re-encryption is recorded as
   the `hkdfguard.cache.re_encrypt` activity and operation.
 
+- **macOS: the native loader no longer trusts a folder administrators can rearrange.** `/`, `/Library`,
+  `/Library/Application Support` and `/Users` could be writable by `wheel` or `admin`, so a process
+  of an administrator's could, with no password, rename the install's folder aside between its
+  verification and its loading. **Group write is now accepted there only if the folder is also
+  sticky, and an extended ACL entry for a group is refused on every folder.** The folders macOS
+  27.3 ships pass as they are. If one is refused, run `sudo chmod g-w` on it, or `chmod -a` for an
+  ACL entry.
+
+- **`SecureFileSystem.VerifyPrivateFolder` refuses a path holding `..`** on Linux and macOS, with an `ArgumentException`. It checked the
+  path with `..` removed as text, but the system resolves `..` after following symbolic links, so a
+  caller that then wrote to the path it had passed could write to a folder that wasn't checked. Pass
+  `Path.GetFullPath`'s result, and write to that same path. The pipeline writers already did.
+
 - **Windows: the pipeline writers check who can change the output folder.** `SecureFileSystem.VerifyPrivateFolder`
   looked only for a link or junction there. It now also reads the owner and access control list of the
   folder and of every folder above it, as it already did on Linux and macOS, and refuses one that

@@ -78,6 +78,11 @@ public static class SecureFileSystem
     /// what is in it; no folder above it grants anyone else the right to delete or rename what is in
     /// it, or to take control of it; and none is a symbolic link, junction or other reparse point.
     /// </summary>
+    /// <param name="folder">The folder, absolute or relative to the working directory. On Linux and macOS
+    /// it may hold no <c>..</c>: after a symbolic link the system takes that as the parent of the link's
+    /// target, so the folder checked need not be the one written to. Pass <see cref="Path.GetFullPath(string)"/>'s
+    /// result, and write to that same path.</param>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is null or empty or, on Linux and macOS, holds <c>..</c>.</exception>
     /// <exception cref="DirectoryNotFoundException">The folder, or one above it, doesn't exist.</exception>
     /// <exception cref="IOException">The folder, or a folder above it, could be changed by someone else,
     /// or it is a link or reparse point to somewhere else.</exception>
@@ -87,6 +92,9 @@ public static class SecureFileSystem
     public static void VerifyPrivateFolder(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
+        // GetFullPath removes ".." as text; the system resolves it after following links. (Windows removes it as text too.)
+        if (!OperatingSystem.IsWindows() && folder.Split('/').Contains(".."))
+            throw new ArgumentException($"'{folder}' holds '..', which the system resolves only after following symbolic links, so the folder checked might not be the one written to. Pass the full path, and write to that same path.", nameof(folder));
         var fullPath = Path.GetFullPath(folder);
 
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())

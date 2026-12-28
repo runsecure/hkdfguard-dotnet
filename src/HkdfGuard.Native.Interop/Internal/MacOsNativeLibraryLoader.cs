@@ -24,11 +24,13 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// <item><b>Path integrity.</b> No component of the path, from the file up to /, may be a symbolic
 /// link, or writable by anyone other than its owner - except that the system directories above
 /// an install (/, /Library, /Library/Application Support, /Users) may also be writable by the
-/// wheel or admin group when root owns them, as /Library/Application Support often is. The
-/// install's own directories and the file get no such exception. Every component of a system install must be owned
+/// wheel or admin group when root owns them and they are sticky. Without the sticky bit a member of
+/// admin could, with no password, rename the install's folder aside between these checks and dlopen.
+/// The install's own directories and the file get no such exception. Every component of a system install must be owned
 /// by root; of a user install, by root or the current user. So only root, or for a user install
 /// the user themselves, could have put the file there. An extended ACL entry that lets anyone
-/// else change a component refuses it too, as the same grant in the mode bits would.</item>
+/// else change a component refuses it too, and one for a group always does: it can grant deleting
+/// what is in a folder, which the sticky bit doesn't stop.</item>
 /// <item><b>Code signature.</b> The file's signature must be valid and satisfy
 /// <see cref="CodeRequirement"/> - signed through Apple's CA by the HkdfGuard team. A second pass
 /// checks revocation with Apple's servers and refuses a certificate or notarization macOS reports
@@ -92,8 +94,8 @@ internal static class MacOsNativeLibraryLoader
         + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" // Developer ID Application leaf
         + $" and certificate leaf[subject.OU] = \"{TeamId}\"";
 
-    // gid 0 (wheel) and 80 (admin): on macOS, root-owned system directories such as
-    // /Library/Application Support may be writable by these groups. Both are administrators.
+    // gid 0 (wheel) and 80 (admin), which may write to a root-owned, sticky system directory: in
+    // one, only root can rename or remove what root owns.
     private static readonly uint[] AdministrativeGroups = [0, 80];
 
     // The only directories that exception applies to: the system ones above the two installs,
@@ -587,17 +589,16 @@ internal static class MacOsNativeLibraryLoader
             throw new SecurityException($"'{path}' is writable by every user; the HkdfGuard native library is only loaded from a location only its owner can modify.");
 
         if (status.Permissions.HasFlag(UnixFileMode.GroupWrite)
-            && !(status.OwnerId == 0 && AdministrativeGroups.Contains(status.GroupId) && SharedSystemDirectories.Contains(path)))
+            && !(status.OwnerId == 0 && status.Permissions.HasFlag(UnixFileMode.StickyBit) && AdministrativeGroups.Contains(status.GroupId) && SharedSystemDirectories.Contains(path)))
             throw new SecurityException(
-                $"'{path}' is writable by group {status.GroupId}; the HkdfGuard native library is only loaded from a location only its owner can modify (administrators may also write only to the system directories above an install: {string.Join(", ", SharedSystemDirectories.Order(StringComparer.Ordinal))}).");
+                $"'{path}' is writable by group {status.GroupId}; the HkdfGuard native library is only loaded from a location only its owner can modify (administrators may also write to the system directories above an install, but only if sticky: {string.Join(", ", SharedSystemDirectories.Order(StringComparer.Ordinal))}). Remove group write (chmod g-w).");
 
-        // An extended ACL entry grants what the mode bits don't show; the same rule applies to it.
+        // An extended ACL entry grants what the mode bits don't show, so only a trusted owner may
+        // hold one. A group never may, not even an administrative one on a shared system directory:
+        // the entry can grant deleting what is in it, whatever the sticky bit says.
         foreach (var grant in status.AclWriteGrants ?? [])
         {
-            var allowed = grant.IsGroup
-                ? AdministrativeGroups.Contains(grant.Id) && SharedSystemDirectories.Contains(path)
-                : grant != AclWriteGrant.Unknown && trustedOwners.Contains(grant.Id);
-            if (!allowed)
+            if (grant.IsGroup || grant == AclWriteGrant.Unknown || !trustedOwners.Contains(grant.Id))
                 throw new SecurityException(
                     $"'{path}' has an access control list entry that lets {grant} change it; the HkdfGuard native library is only loaded from a location only its owner can modify. Remove the entry (chmod -a).");
         }
