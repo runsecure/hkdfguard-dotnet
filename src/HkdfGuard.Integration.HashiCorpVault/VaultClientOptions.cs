@@ -112,33 +112,42 @@ public sealed class VaultClientOptions
     /// <item>VAULT_TOKEN - <see cref="Token"/>, protected with tokenProtector; ignored without one</item>
     /// <item>VAULT_NAMESPACE - <see cref="Namespace"/></item>
     /// <item>VAULT_SKIP_VERIFY, VAULT_CACERT, VAULT_CACERT_BYTES, VAULT_CAPATH, VAULT_CLIENT_CERT,
-    /// VAULT_CLIENT_KEY, VAULT_TLS_SERVER_NAME - <see cref="Tls"/></item>
+    /// VAULT_CLIENT_KEY, VAULT_TLS_SERVER_NAME - <see cref="Tls"/>. VAULT_SKIP_VERIFY turning
+    /// verification off is refused unless allowInsecureFromEnvironment is true: unlike
+    /// vault-client-go, a variable alone never turns off the check that the server is Vault.</item>
     /// <item>VAULT_RETRY_WAIT_MIN, VAULT_RETRY_WAIT_MAX, VAULT_MAX_RETRIES - <see cref="Retry"/></item>
     /// </list>
     /// </summary>
     /// <param name="tokenProtector">The protector the client will be given, to protect VAULT_TOKEN
     /// with; null to ignore VAULT_TOKEN. The token is protected once: with a ring that retires keys,
     /// use the overload taking the ring.</param>
-    /// <exception cref="FormatException">A variable is set to a value that isn't one</exception>
-    public static VaultClientOptions FromEnvironment(IDataProtector? tokenProtector = null)
-        => FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector);
+    /// <param name="allowInsecureFromEnvironment">True to let VAULT_SKIP_VERIFY turn TLS certificate
+    /// verification off - for development only.</param>
+    /// <exception cref="FormatException">A variable is set to a value that isn't one, or
+    /// VAULT_SKIP_VERIFY is true without allowInsecureFromEnvironment</exception>
+    public static VaultClientOptions FromEnvironment(IDataProtector? tokenProtector = null, bool allowInsecureFromEnvironment = false)
+        => FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, allowInsecureFromEnvironment: allowInsecureFromEnvironment);
 
     /// <summary>
-    /// As <see cref="FromEnvironment(IDataProtector?)"/>, keeping VAULT_TOKEN encrypted under
+    /// As <see cref="FromEnvironment(IDataProtector?, bool)"/>, keeping VAULT_TOKEN encrypted under
     /// keyRing's current key as it rotates (<see cref="StaticVaultToken.KeepCurrent"/>).
     /// </summary>
     /// <param name="tokenProtector">The protector the client will be given, a protector on keyRing.</param>
     /// <param name="keyRing">The ring tokenProtector is on.</param>
+    /// <param name="allowInsecureFromEnvironment">True to let VAULT_SKIP_VERIFY turn TLS certificate
+    /// verification off - for development only.</param>
     /// <exception cref="ArgumentNullException">tokenProtector or keyRing is null</exception>
-    /// <exception cref="FormatException">A variable is set to a value that isn't one</exception>
-    public static VaultClientOptions FromEnvironment(IDataProtector tokenProtector, IKeyRing keyRing)
+    /// <exception cref="FormatException">A variable is set to a value that isn't one, or
+    /// VAULT_SKIP_VERIFY is true without allowInsecureFromEnvironment</exception>
+    public static VaultClientOptions FromEnvironment(IDataProtector tokenProtector, IKeyRing keyRing, bool allowInsecureFromEnvironment = false)
     {
         ArgumentNullException.ThrowIfNull(tokenProtector);
         ArgumentNullException.ThrowIfNull(keyRing);
-        return FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, keyRing);
+        return FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, keyRing, allowInsecureFromEnvironment);
     }
 
-    internal static VaultClientOptions FromEnvironment(Func<string, string?> variable, IDataProtector? tokenProtector, IKeyRing? keyRing = null)
+    internal static VaultClientOptions FromEnvironment(Func<string, string?> variable, IDataProtector? tokenProtector, IKeyRing? keyRing = null,
+        bool allowInsecureFromEnvironment = false)
     {
         var options = new VaultClientOptions();
 
@@ -173,7 +182,12 @@ public sealed class VaultClientOptions
 
         var tls = options.Tls;
         if (Value(variable, "VAULT_SKIP_VERIFY") is { } skipVerify)
+        {
             tls.InsecureSkipVerify = Parse("VAULT_SKIP_VERIFY", skipVerify, ParseBool);
+            if (tls.InsecureSkipVerify && !allowInsecureFromEnvironment)
+                throw new FormatException("VAULT_SKIP_VERIFY turns off the check that the server is Vault, and is taken from the environment only with FromEnvironment's allowInsecureFromEnvironment parameter - for development only. Unset it, or set it to false.");
+        }
+
         tls.ServerCertificateFile = Value(variable, "VAULT_CACERT") ?? tls.ServerCertificateFile;
         if (Value(variable, "VAULT_CACERT_BYTES") is { } caBytes)
             tls.ServerCertificatePem = Encoding.UTF8.GetBytes(caBytes);

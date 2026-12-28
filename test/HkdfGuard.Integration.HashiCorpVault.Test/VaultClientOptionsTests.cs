@@ -174,7 +174,21 @@ public class VaultClientOptionsTests
     [InlineData("false", false)]
     [InlineData("False", false)]
     public void FromEnvironment_ReadsBooleansAsGoDoes(string value, bool expected)
-        => Assert.Equal(expected, VaultClientOptions.FromEnvironment(n => n == "VAULT_SKIP_VERIFY" ? value : null, null).Tls.InsecureSkipVerify);
+        => Assert.Equal(expected, VaultClientOptions.FromEnvironment(n => n == "VAULT_SKIP_VERIFY" ? value : null, null, allowInsecureFromEnvironment: true).Tls.InsecureSkipVerify);
+
+    [Fact]
+    public void FromEnvironment_TurnsVerificationOff_OnlyWhenTheCallerAllowsIt()
+    {
+        static string? True(string name) => name == "VAULT_SKIP_VERIFY" ? "true" : null;
+        static string? False(string name) => name == "VAULT_SKIP_VERIFY" ? "false" : null;
+
+        var refused = Assert.Throws<FormatException>(() => VaultClientOptions.FromEnvironment(True, null));
+
+        Assert.Contains("VAULT_SKIP_VERIFY", refused.Message);
+        Assert.Contains("allowInsecureFromEnvironment", refused.Message);
+        Assert.True(VaultClientOptions.FromEnvironment(True, null, allowInsecureFromEnvironment: true).Tls.InsecureSkipVerify);
+        Assert.False(VaultClientOptions.FromEnvironment(False, null).Tls.InsecureSkipVerify);
+    }
 
     [Fact]
     public void AnIntermediateVaultSendsAlong_ChainsToTheTrustedCa()
@@ -355,7 +369,7 @@ public class VaultClientOptionsTests
             ["VAULT_MAX_RETRIES"] = "-1",
         };
 
-        var options = VaultClientOptions.FromEnvironment(name => variables.GetValueOrDefault(name), null);
+        var options = VaultClientOptions.FromEnvironment(name => variables.GetValueOrDefault(name), null, allowInsecureFromEnvironment: true);
 
         Assert.Equal(new Uri("https://from-agent:8200"), options.Address);
         Assert.Equal(TimeSpan.FromSeconds(90), options.RequestTimeout);

@@ -70,7 +70,10 @@ A few rules keep these settings from reaching further than you meant:
   each client a handler of its own.
 - **`InsecureSkipVerify` (`VAULT_SKIP_VERIFY`) is logged and contained.** The client logs a warning
   whenever certificate verification is off, and refuses it for a handler you supply, where it would
-  turn off verification for everything else that handler serves.
+  turn off verification for everything else that handler serves. `FromEnvironment` refuses
+  `VAULT_SKIP_VERIFY=true` with a `FormatException` unless you pass
+  `allowInsecureFromEnvironment: true`, for development only, so a variable alone never turns
+  verification off.
 - **A handler must say it doesn't follow redirects.** The client reads `AllowAutoRedirect`, or
   `AutomaticRedirection` for handlers such as `WinHttpHandler`. A handler with neither property
   counts as following redirects and is refused, since one that did would send the token along.
