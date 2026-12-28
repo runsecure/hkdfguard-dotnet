@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Diagnostics;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
 
@@ -390,9 +391,11 @@ public sealed partial class VaultClient
                     return (response, request, protectedToken);
                 }
 
-                // Without user info, as well as the query: either can hold a secret.
+                // Without user info, as well as the query: either can hold a secret. The target's path names
+                // the secret as the request's does, so only the server is logged with sensitive logging off.
                 if (_logger is not null)
-                    Log.FollowingRedirect(_logger, method, path, VaultHttp.WithoutQuery(target).GetLeftPart(UriPartial.Path));
+                    Log.FollowingRedirect(_logger, method, LoggedPath(path), VaultHttp.WithoutQuery(target)
+                        .GetLeftPart(HkdfGuardTelemetry.Root.EnableSensitiveLogging ? UriPartial.Path : UriPartial.Authority));
                 uri = target;
             }
             catch
@@ -444,6 +447,15 @@ public sealed partial class VaultClient
         return location;
     }
 
+    // path as a log entry may show it: a KV path ends in the secret's name, and a secret's name is logged
+    // only while sensitive logging is on.
+    private static string LoggedPath(string path)
+        => HkdfGuardTelemetry.Root.EnableSensitiveLogging ? path : ComponentTelemetry.RedactedName;
+
+    // failure's message as a log entry may show it: a handler of the application's may quote the request.
+    private static string? LoggedFailure(Exception? failure, string path)
+        => failure is null ? null : HkdfGuardTelemetry.Root.LoggedException(failure, path, path.StartsWith("/v1/", StringComparison.Ordinal) ? path[4..] : null).Message;
+
     // Whether path (under /v1/) uses up the token it is sent with - sys/wrapping/unwrap or rewrap - as
     // Vault reads it: percent-decoded, with empty segments ignored, under any namespace given in it.
     private static bool IsSingleUse(string path)
@@ -488,7 +500,8 @@ public sealed partial class VaultClient
                 if (delay < TimeSpan.Zero)
                     delay = TimeSpan.Zero;
                 if (_logger is not null)
-                    Log.Retrying(_logger, method, path, failure?.Message ?? $"{(int)response!.StatusCode} {response.StatusCode}", attempt + 1, retry.RetryMax, delay);
+                    Log.Retrying(_logger, method, LoggedPath(path), LoggedFailure(failure, path) ?? $"{(int)response!.StatusCode} {response.StatusCode}",
+                        attempt + 1, retry.RetryMax, delay);
 
                 response?.Dispose();
                 request.Dispose();

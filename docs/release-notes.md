@@ -311,6 +311,9 @@ non-zero unused bits) with `FormatException`, as the native library does.
   needs `EnableSensitiveLogging`, or the text. On an activity, `exception.type` is still the
   original's. Exceptions thrown to callers are unchanged. New on `ComponentTelemetry`:
   `LoggedException`, `RecordFailure`, `NoteQuotedNames` and `RedactedName`.
+- **`VaultClient` logs paths only while sensitive logging is on.** A KV path ends in the secret's name,
+  and events 1 (`Retrying`) and 2 (`FollowingRedirect`) logged it. With sensitive logging off they show
+  `[redacted]` in its place, and a redirect's scheme, host and port alone.
 - **Decrypts are counted.** `hkdfguard.cache.operations` now also counts each decrypt of a
   `ProtectedCache` or a remote secret cache, as operation `hkdfguard.cache.decrypt` with result
   `success`, `not_found` or `error`, so its total rises. A cached value that can't be decrypted is

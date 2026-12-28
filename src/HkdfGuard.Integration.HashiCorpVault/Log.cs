@@ -2,7 +2,8 @@ using Microsoft.Extensions.Logging;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
 
-// Paths only: a query can hold credentials (secret_id, token), so it is never logged.
+// A query can hold credentials (secret_id, token), so it is never logged. A path can name a secret, so
+// it is given only while sensitive logging is on, as is a redirect's beyond its server.
 internal static partial class Log
 {
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning,

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Authentication;
 using System.Text;
+using HkdfGuard.Diagnostics;
 using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
 
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
@@ -206,13 +207,17 @@ public class VaultClientResilienceTests
         Assert.Equal(3, t.Vault.Requests.Count);
     }
 
-    [Fact]
-    public async Task Retries_AreLogged_WithoutTheQuery()
+    // P-2: a KV path ends in the secret's name. The flag is process-wide; only this class's tests, which
+    // run one at a time, depend on it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retries_AreLogged_WithoutTheQuery_AndWithThePathOnlyWhileSensitiveLoggingIsOn(bool sensitive)
     {
         var logger = new ListLogger();
         var ring = await TestRing.CreateAsync();
         var protector = ring.CreateProtector(VaultClient.TokenPurpose);
-        var vault = new FakeVault().Then(HttpStatusCode.BadGateway).ThenThrow(new HttpRequestException("connection reset"));
+        var vault = new FakeVault().Then(HttpStatusCode.BadGateway).ThenThrow(new HttpRequestException("connection reset: https://vault.test/v1/secret/data/db"));
         using var client = new VaultClient(protector, new VaultClientOptions
         {
             Address = FakeVault.Address,
@@ -220,10 +225,19 @@ public class VaultClientResilienceTests
             Retry = { RetryWaitMin = TimeSpan.Zero, RetryWaitMax = TimeSpan.Zero },
         }, logger);
 
-        await client.ReadAsync("a", new VaultRequestOptions { QueryParameters = [new("secret_id", "s3cret")] });
+        HkdfGuardTelemetry.Root.EnableSensitiveLogging = sensitive;
+        try
+        {
+            await client.ReadAsync("secret/data/db", new VaultRequestOptions { QueryParameters = [new("secret_id", "s3cret")] });
+        }
+        finally
+        {
+            HkdfGuardTelemetry.Root.EnableSensitiveLogging = false;
+        }
 
         Assert.Equal(2, logger.Entries.Count);
-        Assert.All(logger.Entries, e => Assert.Contains("/v1/a", e));
+        Assert.All(logger.Entries, e => Assert.Equal(sensitive, e.Contains("secret/data/db", StringComparison.Ordinal)));
+        Assert.All(logger.Entries, e => Assert.Contains(sensitive ? "GET /v1/secret/data/db failed" : "GET [redacted] failed", e));
         Assert.All(logger.Entries, e => Assert.DoesNotContain("s3cret", e));
         Assert.Contains("502", logger.Entries[0]);
         Assert.Contains("connection reset", logger.Entries[1]);
@@ -268,8 +282,10 @@ public class VaultClientResilienceTests
         Assert.Single(t.Vault.Requests);
     }
 
-    [Fact]
-    public async Task AFollowedRedirect_IsLoggedWithoutUserInfoOrQuery()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFollowedRedirect_IsLoggedWithoutUserInfoOrQuery_AndWithPathsOnlyWhileSensitiveLoggingIsOn(bool sensitive)
     {
         var logger = new ListLogger();
         using var t = await TestClient.CreateAsync(o =>
@@ -281,10 +297,18 @@ public class VaultClientResilienceTests
         t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", "https://admin:hunter2@active.test:8200/v1/b?secret=1"))
             .Then(HttpStatusCode.OK, "{}");
 
-        await client.ReadAsync("a");
+        HkdfGuardTelemetry.Root.EnableSensitiveLogging = sensitive;
+        try
+        {
+            await client.ReadAsync("a");
+        }
+        finally
+        {
+            HkdfGuardTelemetry.Root.EnableSensitiveLogging = false;
+        }
 
         var entry = Assert.Single(logger.Entries);
-        Assert.Contains("active.test", entry, StringComparison.Ordinal);
+        Assert.Contains(sensitive ? "GET /v1/a to https://active.test:8200/v1/b;" : "GET [redacted] to https://active.test:8200;", entry, StringComparison.Ordinal);
         Assert.DoesNotContain("hunter2", entry, StringComparison.Ordinal);
         Assert.DoesNotContain("admin", entry, StringComparison.Ordinal);
         Assert.DoesNotContain("secret=1", entry, StringComparison.Ordinal);
