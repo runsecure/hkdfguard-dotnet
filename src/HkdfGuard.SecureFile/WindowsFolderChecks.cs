@@ -2,8 +2,9 @@ using System.Security.AccessControl;
 
 namespace HkdfGuard.SecureFile;
 
-/// <summary>What an Allow entry that applies to the folder itself grants, and to whom.</summary>
-internal readonly record struct WindowsGrant(string Sid, int Rights);
+/// <summary>What an Allow entry grants, and to whom: on the folder itself, or, if it is inherit-only, on
+/// what is created in it and not the folder.</summary>
+internal readonly record struct WindowsGrant(string Sid, int Rights, bool InheritOnly = false);
 
 /// <summary>A folder's owner (null if it has none) and the grants in its access control list.</summary>
 internal sealed record WindowsFolderSecurity(string? Owner, IReadOnlyList<WindowsGrant> Grants);
@@ -16,7 +17,8 @@ internal sealed record WindowsFolderSecurity(string? Owner, IReadOnlyList<Window
 /// or the user.</item>
 /// <item>The folder grants no one else any right to create, change or delete what is in it, to
 /// delete or rename it, or to change its attributes (enough to turn an empty folder into a
-/// junction), permissions or owner.</item>
+/// junction), permissions or owner; nor any of those rights on what is created in it, through an
+/// entry only that inherits, since each file written there would take it.</item>
 /// <item>A folder above it grants no one else the right to delete or rename it or what is in it,
 /// or to change its permissions or owner. Creating new entries there is allowed: it can't affect
 /// a folder that already exists. On the drive root, Delete is ignored, since a root can't be
@@ -35,6 +37,10 @@ internal static class WindowsFolderChecks
 
     // Whoever owns the folder, which is one of the trusted: Python's mkdir(0o700) grants it, say.
     private const string OwnerRights = "S-1-3-4";
+
+    // In an inherit-only entry, replaced by whoever creates the file: the user writing. (CREATOR GROUP
+    // becomes that user's primary group, which can be every user of a domain, so it isn't trusted.)
+    private const string CreatorOwner = "S-1-3-0";
 
     // FileSystemRights' values (winnt.h), as numbers since that type is for Windows only; then the
     // generic bits, which an entry can carry unmapped.
@@ -74,11 +80,15 @@ internal static class WindowsFolderChecks
             if (security.Owner is not { } owner || !IsTrusted(owner, user))
                 throw Refused(path, $"'{folder}' is owned by {(security.Owner is null ? "an unknown principal" : describe(security.Owner))}, not this user, SYSTEM, Administrators or TrustedInstaller");
 
-            var guarded = i == folders.Count - 1 ? GuardedFolderRights : i == 0 ? GuardedRootRights : GuardedParentRights;
-            foreach (var (sid, rights) in security.Grants)
+            var isLast = i == folders.Count - 1;
+            var guarded = isLast ? GuardedFolderRights : i == 0 ? GuardedRootRights : GuardedParentRights;
+            foreach (var (sid, rights, inheritOnly) in security.Grants)
             {
+                // Above the folder written into, what is created takes nothing to the folder that exists.
+                if (inheritOnly && (!isLast || sid == CreatorOwner))
+                    continue;
                 if ((rights & guarded) != 0 && sid != OwnerRights && !IsTrusted(sid, user))
-                    throw Refused(path, $"'{folder}' grants {(FileSystemRights)rights} to {describe(sid)}");
+                    throw Refused(path, $"'{folder}' grants {(FileSystemRights)rights} to {describe(sid)}{(inheritOnly ? ", on what is created in it" : "")}");
             }
         }
     }

@@ -75,7 +75,7 @@ public static class SecureFileSystem
     /// else can then swap it, or a folder above it, for another between this check and the writes.
     /// On Windows: the folder and every folder above it are owned by the user, SYSTEM,
     /// Administrators or TrustedInstaller; the folder grants no one else the right to change it or
-    /// what is in it; no folder above it grants anyone else the right to delete or rename what is in
+    /// what is in it, or is created in it; no folder above it grants anyone else the right to delete or rename what is in
     /// it, or to take control of it; and none is a symbolic link, junction or other reparse point.
     /// </summary>
     /// <param name="folder">The folder, absolute or relative to the working directory. On Linux and macOS
@@ -123,7 +123,7 @@ public static class SecureFileSystem
     [ExcludeFromCodeCoverage(Justification = "Asks Windows for the account's name; exercised by the Windows-only real-file tests.")]
     private static string DescribeSid(string sid) => WindowsKeyFileChecks.Describe(new SecurityIdentifier(sid));
 
-    // Inherit-only entries don't apply to the folder itself, and Deny entries can only remove access.
+    // Deny entries can only remove access.
     [SupportedOSPlatform("windows")]
     [ExcludeFromCodeCoverage(Justification = "Reads a real folder; exercised by the Windows-only real-file tests.")]
     private static WindowsFolderSecurity WindowsSecurityOf(string folder)
@@ -131,8 +131,9 @@ public static class SecureFileSystem
         var security = new DirectoryInfo(folder).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
         var grants = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
             .Cast<FileSystemAccessRule>()
-            .Where(rule => rule.AccessControlType == AccessControlType.Allow && !rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly))
-            .Select(rule => new WindowsGrant(rule.IdentityReference.Value, (int)rule.FileSystemRights));
+            .Where(rule => rule.AccessControlType == AccessControlType.Allow)
+            .Select(rule => new WindowsGrant(rule.IdentityReference.Value, (int)rule.FileSystemRights,
+                rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)));
         return new WindowsFolderSecurity(security.GetOwner(typeof(SecurityIdentifier))?.Value, [.. grants]);
     }
 }

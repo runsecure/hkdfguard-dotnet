@@ -14,6 +14,8 @@ public class WindowsFolderChecksTests
     private const string Administrators = "S-1-5-32-544";
     private const string TrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
     private const string OwnerRights = "S-1-3-4";
+    private const string CreatorOwner = "S-1-3-0";
+    private const string CreatorGroup = "S-1-3-1";
     private const string AuthenticatedUsers = "S-1-5-11";
     private const string User = "S-1-5-21-1-2-3-1001";
     private const string Other = "S-1-5-21-1-2-3-1002";
@@ -69,6 +71,32 @@ public class WindowsFolderChecksTests
     }
 
     [Theory]
+    [InlineData(0x2)]
+    [InlineData(0x100)]
+    [InlineData(0x10000)]
+    [InlineData(0x40000)]
+    [InlineData(0x10000000)]
+    [InlineData(0x40000000)]
+    [InlineData(Modify)]
+    public void TheFolder_GrantingAnyoneElseAWayToChangeWhatIsCreatedInIt_IsRefused(int rights)
+    {
+        foreach (var sid in (string[])[AuthenticatedUsers, CreatorGroup])
+        {
+            _folders[Out] = Folder(User, new WindowsGrant(sid, rights, InheritOnly: true));
+            Refused($"'{Out}' grants ");
+            Assert.Contains($" to {sid}, on what is created in it. ", Assert.Throws<IOException>(Verify).Message);
+        }
+    }
+
+    [Fact]
+    public void TheFolder_MayPassOnFullControlToTheTrusted_AndReadToAnyone()
+    {
+        _folders[Out] = Folder(User, [.. ((string[])[System, Administrators, User, OwnerRights, CreatorOwner])
+            .Select(sid => new WindowsGrant(sid, FullControl, InheritOnly: true)), new WindowsGrant(AuthenticatedUsers, 0x1200a9, InheritOnly: true)]);
+        Verify();
+    }
+
+    [Theory]
     [InlineData(0x40)]
     [InlineData(0x10000)]
     [InlineData(0x40000)]
@@ -81,9 +109,9 @@ public class WindowsFolderChecksTests
     }
 
     [Fact]
-    public void AFolderAbove_MayLetOthersCreateEntries()
+    public void AFolderAbove_MayLetOthersCreateEntries_AndPassOnWhatDoesNotApplyToIt()
     {
-        _folders[Parent] = Folder(Administrators, new WindowsGrant(AuthenticatedUsers, 0x116));
+        _folders[Parent] = Folder(Administrators, new WindowsGrant(AuthenticatedUsers, 0x116), new WindowsGrant(AuthenticatedUsers, Modify, InheritOnly: true));
         Verify();
     }
 
@@ -134,13 +162,16 @@ public class WindowsFolderChecksTests
             var folder = Directory.CreateDirectory(Path.Join(parent, "out")).FullName;
             SecureFileSystem.VerifyPrivateFolder(folder);
 
-            using (var icacls = Process.Start(new ProcessStartInfo("icacls.exe", [parent, "/grant", "*S-1-1-0:M"]) { RedirectStandardOutput = true })!)
-            {
-                icacls.StandardOutput.ReadToEnd();
-                icacls.WaitForExit();
-                Assert.Equal(0, icacls.ExitCode);
-            }
+            Icacls(folder, "/grant", "*S-1-3-0:(OI)(CI)(IO)F");
+            SecureFileSystem.VerifyPrivateFolder(folder);
 
+            // Nothing on the folder itself, but every file written there would be Everyone's to change.
+            Icacls(folder, "/grant", "*S-1-1-0:(OI)(IO)M");
+            Assert.Contains("(S-1-1-0), on what is created in it", Assert.Throws<IOException>(() => SecureFileSystem.VerifyPrivateFolder(folder)).Message);
+            Icacls(folder, "/remove", "*S-1-1-0");
+            SecureFileSystem.VerifyPrivateFolder(folder);
+
+            Icacls(parent, "/grant", "*S-1-1-0:M");
             Assert.Contains("(S-1-1-0)", Assert.Throws<IOException>(() => SecureFileSystem.VerifyPrivateFolder(parent)).Message);
             Assert.Contains($"'{parent}' grants", Assert.Throws<IOException>(() => SecureFileSystem.VerifyPrivateFolder(folder)).Message);
         }
@@ -148,5 +179,13 @@ public class WindowsFolderChecksTests
         {
             Directory.Delete(parent, recursive: true);
         }
+    }
+
+    private static void Icacls(params string[] arguments)
+    {
+        using var icacls = Process.Start(new ProcessStartInfo("icacls.exe", arguments) { RedirectStandardOutput = true })!;
+        icacls.StandardOutput.ReadToEnd();
+        icacls.WaitForExit();
+        Assert.Equal(0, icacls.ExitCode);
     }
 }
