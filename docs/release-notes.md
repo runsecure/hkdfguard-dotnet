@@ -280,6 +280,13 @@ non-zero unused bits) with `FormatException`, as the native library does.
   compiles, but gets no re-encryption until it implements it. The re-encryption is recorded as
   the `hkdfguard.cache.re_encrypt` activity and operation.
 
+- **Windows: the pipeline writers check who can change the output folder.** `SecureFileSystem.VerifyPrivateFolder`
+  looked only for a link or junction there. It now also reads the owner and access control list of the
+  folder and of every folder above it, as it already did on Linux and macOS, and refuses one that
+  anyone but the account writing and administrators could change, or swap for another. That includes
+  most folders made directly under a drive's root. See
+  [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets).
+
 - **Pipeline secret names can no longer make the same file name.** A pipeline file name is the
   secret name with each `/` and `#` replaced by `__`, so `a/b`, `a#b` and `a__b` all wrote
   `a__b`, and runs sharing a folder could replace each other's values. `SecretPipelineWriter` now
