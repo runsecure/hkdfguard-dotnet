@@ -311,6 +311,11 @@ non-zero unused bits) with `FormatException`, as the native library does.
   gains the parameter, defaulting to `true`, as before. See
   [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets).
 
+- **Lookups can't cache one value once per spelling of its name.** `ResolvingProtectedCacheCollection`
+  kept an entry for each spelling looked up, without limit. It now keeps at most eight
+  (`MaxCachedSpellings`) that differ only in ASCII case, forgetting the oldest.
+- **`Invalidate` on a resolving collection forgets every case spelling.** `Invalidate("conn")` left
+  `Conn` holding the value resolved before a rotation.
 - **An escaped item in a template now always reads as literal text.** In a template source,
   `$${name}` reads as `${name}`. A value whose only items were escaped was returned with the `$$`
   still in it, because it wasn't run through the resolver; now it is.

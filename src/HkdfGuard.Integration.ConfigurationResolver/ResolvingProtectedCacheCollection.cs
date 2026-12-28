@@ -53,6 +53,11 @@ namespace HkdfGuard.Integration.ConfigurationResolver;
 /// so it reads the current values of the items it names.
 /// </para>
 /// <para>
+/// Names match exactly, so "conn" and "CONN" are kept apart, though most sources answer both with one
+/// value: <see cref="Invalidate"/> forgets every spelling of a name that differs only in ASCII case,
+/// and at most <see cref="MaxCachedSpellings"/> of them are kept, the oldest forgotten first.
+/// </para>
+/// <para>
 /// A source that throws fails the lookup, as in ProtectedCacheCollection, and the same advice holds:
 /// add local sources before remote ones. DecryptAsync and GetMaxDecryptedLengthAsync find the value
 /// and every value its template names with each source's async members, so a remote source doesn't
@@ -64,6 +69,12 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <summary>The default <see cref="MaxResolvedLength"/>: 1 MiB.</summary>
     public const int DefaultMaxResolvedLength = 1 << 20;
 
+    /// <summary>
+    /// How many spellings of one name, differing only in ASCII case, are remembered at once; a new one
+    /// past that makes the oldest be looked up again.
+    /// </summary>
+    public const int MaxCachedSpellings = 8;
+
     private readonly List<IProtectedReadOnlyCache> _sources = [];
     // The sources whose values are resolved when they hold items, by identity: the same instance
     // added as a plain source and as a template source is one source, and a template source.
@@ -71,6 +82,8 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     private readonly List<IValueProvider> _valueProviders = [];
     private readonly ResolvedStore _resolved;
     private readonly ConcurrentDictionary<string, IProtectedReadOnlyCache> _plain = new(StringComparer.Ordinal);
+    // The names remembered, resolved or plain, by the name in ASCII lower case, oldest first. Guarded by _gate.
+    private readonly Dictionary<string, List<string>> _spellings = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private readonly int _maxResolvedLength = DefaultMaxResolvedLength;
     private long _generation;
@@ -146,19 +159,59 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     }
 
     /// <summary>
-    /// Forgets name's resolved value, or which source holds it, so the next lookup reads it again.
+    /// Forgets name's resolved value, or which source holds it - and those of every spelling of it that
+    /// differs only in ASCII case - so the next lookup reads it again.
     /// </summary>
-    /// <returns>True if anything was remembered for name</returns>
+    /// <returns>True if anything was remembered for name in any spelling</returns>
     public bool Invalidate(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
         lock (_gate)
         {
             _generation++;
-            var resolved = _resolved.Remove(StoreKey(name));
-            return _plain.TryRemove(name, out _) | resolved;
+            if (!_spellings.Remove(AsciiLower(name), out var spellings))
+                return false;
+
+            var forgot = false;
+            foreach (var spelling in spellings)
+                forgot |= Forget(spelling);
+            return forgot;
         }
     }
+
+    // Drops what is remembered for name, in this spelling alone. The caller holds _gate.
+    private bool Forget(string name)
+    {
+        var resolved = _resolved.Remove(StoreKey(name));
+        return _plain.TryRemove(name, out _) | resolved;
+    }
+
+    // Records that something was stored for name, forgetting the oldest of its spellings when that
+    // makes more than MaxCachedSpellings: whoever chooses the names looked up could otherwise have one
+    // value cached once for every way of writing its name. The caller holds _gate.
+    private void Remembered(string name)
+    {
+        var folded = AsciiLower(name);
+        if (!_spellings.TryGetValue(folded, out var spellings))
+            _spellings[folded] = spellings = [];
+        if (spellings.Contains(name))
+            return;
+
+        if (spellings.Count >= MaxCachedSpellings)
+        {
+            Forget(spellings[0]);
+            spellings.RemoveAt(0);
+        }
+        spellings.Add(name);
+    }
+
+    // name with 'A'-'Z' lowered and nothing else changed, as the caches match names.
+    private static string AsciiLower(string name)
+        => string.Create(name.Length, name, static (folded, original) =>
+        {
+            for (var i = 0; i < folded.Length; i++)
+                folded[i] = original[i] is >= 'A' and <= 'Z' ? (char)(original[i] + ('a' - 'A')) : original[i];
+        });
 
     /// <summary>Forgets every resolved value, and every source a value was found in.</summary>
     public void Clear()
@@ -168,6 +221,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
             _generation++;
             _resolved.Clear();
             _plain.Clear();
+            _spellings.Clear();
         }
     }
 
@@ -483,7 +537,10 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         lock (_gate)
         {
             if (generation == _generation)
+            {
                 _plain[name] = source;
+                Remembered(name);
+            }
         }
 
         return Location.Source;
@@ -526,7 +583,10 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
                 lock (_gate)
                 {
                     if (generation == _generation)
+                    {
                         _resolved.Set(StoreKey(name), resolved.AsSpan(0, written));
+                        Remembered(name);
+                    }
                     return Location.Resolved;
                 }
             }

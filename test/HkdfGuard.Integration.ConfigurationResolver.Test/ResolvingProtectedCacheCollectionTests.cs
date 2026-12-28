@@ -294,6 +294,60 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.Equal("first", DecryptChars(collection, "password"));
     }
 
+    // name in its i-th ASCII-case spelling: bit j of i upper-cases letter j.
+    private static string Spelling(string name, int i)
+        => string.Concat(name.Select((c, j) => (i >> j & 1) != 0 ? char.ToUpperInvariant(c) : c));
+
+    [Fact]
+    public async Task Invalidate_ForgetsEverySpellingOfTheName()
+    {
+        string[] spellings = ["conn", "Conn", "CONN"];
+        var source = new PlainSource { ["password"] = "s3cret", ["host"] = "db", ["Host"] = "db", ["conns"] = "${host}" };
+        foreach (var name in spellings)
+            source[name] = "${password}";
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+        foreach (var name in (string[])[.. spellings, "Host", "conns"])
+            DecryptChars(collection, name);
+
+        source["password"] = "rotated";
+        Assert.True(collection.Invalidate("cOnN"));
+        Assert.All(spellings, name => Assert.Equal("rotated", DecryptChars(collection, name)));
+
+        source["Host"] = "a longer name";
+        Assert.True(collection.Invalidate("HOST"));
+        Assert.False(collection.Invalidate("HOST"));
+        DecryptChars(collection, "conns");
+        Assert.Equal(1, source.DecryptCount("conns"));
+    }
+
+    // Security review P-10: one value can't be cached once for every way of writing its name.
+    [Fact]
+    public async Task SpellingsOfOneName_AreKeptUpToALimit_TheOldestForgottenFirst()
+    {
+        const int max = ResolvingProtectedCacheCollection.MaxCachedSpellings;
+        var source = new PlainSource { ["value"] = "v" };
+        for (var i = 0; i <= max; i++)
+        {
+            source[Spelling("template", i)] = "${value}";
+            source[Spelling("literal", i)] = "x";
+        }
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+        var result = new byte[16];
+        foreach (var name in (string[])["template", "literal"])
+        {
+            for (var i = 0; i <= max; i++)
+                collection.Decrypt(Spelling(name, i), result);
+        }
+
+        for (var i = max; i >= 0; i--)
+        {
+            collection.Decrypt(Spelling("template", i), result);
+            Assert.Equal(i == 0 ? 2 : 1, source.DecryptCount(Spelling("template", i)));
+            collection.Decrypt(Spelling("literal", i), result);
+            Assert.Equal(i == 0 ? 2 : 1, source.LengthLookupCount(Spelling("literal", i)));
+        }
+    }
+
     [Fact]
     public async Task Clear_ForgetsEverything()
     {
