@@ -25,9 +25,9 @@ There are no Critical findings and no confirmed High finding. Of the nine origin
 | ID | Affects | Medium finding |
 |---|---|---|
 | M-8 | Linux native and all bindings | Linux packages are unsigned and the library is not authenticated at load |
-| R-2 | All bindings on Linux | The bindings refuse the library from the project's own container overlay (fixed in every binding; five not committed, .NET not compiled) |
+| R-2 | All bindings on Linux | The bindings refuse the library from the project's own container overlay (fixed and committed in every binding; .NET not yet run against the overlay) |
 
-S-1, the release settings, is still unconfirmed and would be High if the settings are missing.
+S-1, the release settings, is still unconfirmed and would be High if the settings are missing. A new release pipeline removes the cause in .NET, but only on its feature branch so far, and it relies on GitHub settings of its own.
 
 IDs from the first version of this report are unchanged. `R-` marks items added by the recheck.
 
@@ -72,19 +72,32 @@ Paths are given as `<repo>/<path>:<line>` unless a section says otherwise.
 ### S-1. Release checks live in the tagged commit's own workflow file
 
 **Severity:** High if the settings below are missing
-**Status:** Reported; the settings can't be seen from the checkouts
-**Affects:** every repository except `hkdfguard-node`, which releases by manual dispatch from `main`
+**Status:** Open. Triggers checked in every repository; the GitHub settings can't be seen from the checkouts
+**Affects:** every repository until its `main` no longer releases from a tag. `hkdfguard-dotnet` and `hkdfguard-node` have the change on their feature branches only
 
 Pushing a `v*` tag runs the copy of `release.yml` in the tagged commit. Someone who can push a tag, but should not be able to release, can tag a branch commit whose workflow has the checks removed. That job still receives the signing credentials and publishing tokens, because those trust the environment and file names and not the file's contents.
 
-- **What holds:** a tag ruleset that limits who can create, move or delete `v*` tags, together with required reviewers on the release environment. Restricting the environment to `v*` tags does not help by itself, because the attacker's tag matches.
+| Repository | Release trigger on the feature branch | On `main` |
+|---|---|---|
+| .NET | Manual, from `main` only (new pipeline, `acbc23b`) | Tag |
+| Node | Manual, from `main` only | Tag |
+| Python, macOS native | Tag, or manual | Tag, or manual |
+| Go, Java, Linux native, Windows native | Tag | Tag |
+| Ruby | Tag | No release workflow |
+
+- **Tag-triggered repositories:** what holds is a tag ruleset that limits who can create, move or delete `v*` tags, together with required reviewers on the release environment. Restricting the environment to `v*` tags does not help by itself, because the attacker's tag matches.
 - **Windows:** signing now happens in `sign.yml`, called from `main`. That closes the gap only once `sign.yml` is on `main`, the Azure sign-in is tied to that workflow, and the old credential that trusts the environment alone is deleted.
-- **Fix:** confirm the settings in all eight repositories. In the longer term, move to the Node model.
+- **.NET:** the new workflow creates the tag itself, after building and verifying, and a pushed tag no longer starts it. That alone does not stop someone pushing a branch or tag that carries an edited or older `release.yml`. Two settings do:
+  - The `release` and `nuget` environments must accept only the `main` branch, and no tags. The previous README told the maintainer to restrict them to `v*` tags, so this setting has to be changed, not just checked.
+  - `main` must accept only pull requests that pass CI, with an empty bypass list.
+- **.NET, remaining limit:** with one maintainer nobody else approves a release, so a takeover of that account is not covered. The README says so.
+- **Fix:** move the other repositories to the .NET pipeline. Until then, confirm the tag ruleset and reviewers in each.
 
 ### Before the next release
 
 - `sign.yml` is not yet on `main` in `hkdfguard-native-windows`, so a release will fail until it is merged. Its header also relies on a `CODEOWNERS` file that does not exist.
-- `.github/release-signers` is not yet on `main` in the Java, Python and Ruby repositories. Any tag is refused until it is.
+- `.github/release-signers` is not yet on `main` in the Java, Python and Ruby repositories. Any tag is refused until it is, unless the new pipeline replaces the file first.
+- The new .NET pipeline is not yet on `main`, and it can't release until the one-time setup in the README is done: both environments, the `main`, tag and release-branch rulesets, and the release app.
 
 ## Medium findings
 
@@ -101,7 +114,7 @@ Every binding now checks the recorded package version, but none checks the libra
 ### R-2. The bindings refuse the library from the project's own container overlay (all bindings on Linux)
 
 **Severity:** Medium, as a loss of function. It fails safely
-**Status:** Fixed, not all committed. Committed for the library (`b849b61`) and Go (`125279c`). In the working trees for .NET, Java, Node, Python and Ruby. The .NET change has not been compiled or tested
+**Status:** Fixed and committed in the library (`b849b61`) and every binding. The .NET change now compiles and its unit tests pass, but it has not been run against the overlay
 **Location:** the Linux version check in each binding
 
 The version check reads the version from dpkg or rpm. The documented `COPY --from=ghcr.io/runsecure/hkdfguard-overlay` leaves no such record, so a container built that way can't load the library from any binding.
@@ -112,7 +125,7 @@ The version check reads the version from dpkg or rpm. The documented `COPY --fro
   1. If there is one, it decides. A malformed note, or two, is refused.
   2. If there is none, use the package record as today, but refuse a package recorded at 0.9.5 or later, because that package's file would have a note. This also closes R-11.
 - **Tested:** the Go, Java, Node, Python and Ruby loaders were run in a sandboxed root filesystem laid out like the overlay, on arm64. Each loads the new library without a package record. A 0.9.4 library still loads from its package, and is refused without a record or with one of 0.9.5. The five note parsers gave the same answer on 20,000 mutated files.
-- **Remaining:** build and test the .NET change, and run each binding's own CI. Rebuild any 0.9.5 packages made before the note was added: the new loaders refuse them. Add a CI test that loads the overlay's library from a binding.
+- **Remaining:** run the .NET loader against the overlay, and run each binding's own CI. Rebuild any 0.9.5 packages made before the note was added: the new loaders refuse them. Add a CI test that loads the overlay's library from a binding.
 
 ## Low findings, language bindings
 
@@ -122,11 +135,7 @@ Paths are under `hkdfguard-go/`.
 
 | ID | Finding | Location | Status | Fix |
 |---|---|---|---|---|
-| G-4 | Vault error bodies are still read without a limit when the application never called `ConfigureTLS`, such as with a local Vault Agent over plain HTTP | `internal/vaultcheck/vaultcheck.go:127`; installed at `tls.go:122` in both Vault modules | Reported, PoC | Install the limit in `New`, or refuse a client without it |
-| G-5 | With `Options.REST`, Google Secret Manager responses are still unlimited. The default, gRPC, is now capped | `cache/googlesecretmanager/cache.go:66`, and the pipeline module | Verified | Limit the HTTP response body too |
-| G-9 | Some names and server messages still reach errors unescaped | `cache/jsonsecretsfile/cache.go:286,321`, the Google modules' `errors.go`, `encryptedconfig/lookup.go:41,83,112`, `dek/options.go:200-231` | Verified for the first, Reported for the rest | Quote them as in the places already fixed |
 | R-3 | **Low to Medium.** With `AllowRedirects`, a plain-HTTP loopback listener that redirects to an HTTPS Vault on another host no longer works: the loopback check is applied to every hop | `internal/loopback/loopback.go:56`, used by both Vault modules | Verified, PoC | Check only plain-HTTP hops, or document that this is unsupported |
-| R-4 | A PKCS#12 file with no password that anyone can read is accepted, and its key returned, when `AllowSharedSecrets` and `AllowUnprotectedPrivateKey` are true and `RequirePrivateKey` is false. The documentation says this never happens | `options/certificate/loader.go:387` | Verified, PoC | Treat the file as protected only if it has a password, or if its key will be discarded |
 
 ### .NET
 
@@ -134,7 +143,6 @@ Paths are under `hkdfguard-dotnet/`.
 
 | ID | Finding | Location | Status | Fix |
 |---|---|---|---|---|
-| D-12 | Template parse errors are still passed on unchanged. A test now shows that four malformed shapes don't leak a value, so safety rests on the pinned library's messages | `src/HkdfGuard.Integration.ConfigurationResolver/ResolvingProtectedCacheCollection.cs` (`ReadTemplate`, `Locate`) | Plausible | Rethrow with only the template name and position |
 | R-6 | A Vault client on a unix socket now fails if given the library's own `VaultHttp.CreateHandler()`, because that handler sets a connect callback | `src/HkdfGuard.Integration.HashiCorpVault/VaultHttp.cs`, `VaultClient.cs:456-457` | Reported | Recognise the library's own callback, or document it |
 | R-7 | With KV version 1, a name such as `auth/jwt-key` now throws instead of reading as missing, so a collection never reaches a later source that holds it | `src/HkdfGuard.Cache.HashiCorpVault/HashiCorpVaultSecretCache.cs:158-166` | Verified (the exception); the effect in a collection is Reported | Decide whether it should read as missing, as in Go. Python behaves like .NET |
 
@@ -149,12 +157,7 @@ Paths are under `hkdfguard-java/`.
 
 ### Python
 
-Paths are under `hkdfguard-python/packages/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| R-9 | **Low to Medium.** TLS contexts built from certificate options still honour `SSLKEYLOGFILE`. Someone who controls the environment and can capture traffic can decrypt those sessions. P-1 fixed this for Vault only | `hkdfguard-options-certificate/.../_loaded.py:318, 320` | Verified, PoC | Set `keylog_filename` to `None` on both paths. Check the Azure client, which probably has the same gap |
-| P-7 | The request timeout still doesn't cover parsing an error response, and no value limit applies there. A 32 MiB error body held a one-second request for 8.7 seconds | `hkdfguard-integration-hashicorpvault/.../_client.py:640`, `_response.py:307-310` | Verified, PoC | Cut the body to `MAX_ERROR_BODY_LENGTH` before parsing |
+None left of its own. R-7 (under .NET) also affects it.
 
 ### Node
 
@@ -162,16 +165,7 @@ Paths are under `hkdfguard-node/packages/`.
 
 | ID | Finding | Location | Status | Fix |
 |---|---|---|---|---|
-| N-8 | `clientOptions.tlsOptions` can still turn off certificate checks for Azure Key Vault. In the PoC a fake vault received the bearer token. The application has to set this itself. Redirects and insecure connections are now refused | `cache-azurekeyvault/src/cache.ts:163-186`, `pipeline-azurekeyvault/src/writer.ts:231-254` | Verified, PoC for the writer | Refuse `rejectUnauthorized` other than `true`, and any `checkServerIdentity`, in both packages |
 | X-1 | The network-filesystem list still lacks BeeGFS, OCFS2 and GFS2. The other bindings have added them | `securefile/src/unix.ts:309-312` | Verified | Add the same types |
-| R-10 | The Google pipeline writer reads `allowPartial` through the prototype chain, so prototype pollution elsewhere can make it write an incomplete set | `pipeline-googlesecretmanager/src/writer.ts:140` | Verified, PoC | Copy own properties first, as the Azure writer does |
-
-### Several bindings
-
-| ID | Finding | Affects | Status | Fix |
-|---|---|---|---|---|
-| R-11 | With dpkg, the version check proves the package is installed, not that it owns the file being loaded. Only root can cause a mismatch. The rpm path does check ownership, and the .NET and Python READMEs say both do | Fixed with R-2: committed for Go, in the working trees for .NET, Java, Python and Ruby | Verified for Go and the .NET README, Reported for the rest | Done, with the READMEs corrected. Remove once committed and the .NET tests pass |
-| R-12 | The GitHub release is created without `--verify-tag`. If the tag is deleted while the run waits for approval, the release page can attach to another commit. The files themselves are not affected | .NET, Go, Java, Windows native | Verified | Add `--verify-tag`, as the Linux, macOS, Python and Ruby workflows do |
 
 ## Low findings, native libraries
 
@@ -221,13 +215,13 @@ The documentation describes these. They are listed so the decision is on record.
 | Area | Removed |
 |---|---|
 | Medium | M-1, M-2, M-3, M-4, M-5, M-6, M-7, M-9; R-1 (`fae2522` in macOS, `621b8c8` in Go) |
-| Go | G-1, G-2, G-3, G-6, G-7, G-8, G-10; R-5 (`8fbbdaf`) |
-| .NET | D-1 to D-11, D-13 |
+| Go | G-1, G-2, G-3, G-6, G-7, G-8, G-10; G-4 and G-5 (`a5e5121`); G-9 (`f8e917d`), also fixed in the AWS modules, `native` and a few settings parsers, which had the same gap; R-5 (`8fbbdaf`); R-4 (`762ef02`) |
+| .NET | D-1 to D-11, D-13; D-12 (not yet committed) |
 | Java | J-1 to J-4, J-6, J-7 |
 | Ruby | B-1 to B-5, B-7; B-6 is now documented |
-| Python | P-1 to P-6, P-8 to P-13 |
-| Node | N-1 to N-7; N-9 is now documented |
-| Several bindings | X-2 to X-5; X-1 remains for Node only |
+| Python | P-1 to P-6, P-8 to P-13; P-7 (`5fcee7c`); R-9 (`5930577`); R-20 (`fae7ac7`), the same `SSLKEYLOGFILE` gap in the Azure Key Vault cache and pipeline writer, found while fixing R-9. For AWS, and Google's sign-in, it is documented instead: those SDKs make connections the library can't reach, and the AWS writer already trusts its environment |
+| Node | N-1 to N-7; N-9 is now documented; N-8 and R-10 (`6106733`) |
+| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 remains for Node only; R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
 | Native | C-1, L-1, L-3 to L-7, W-1, W-3 to W-6, A-1 to A-4 |
 
 Three of these still need a run on the real platform:
@@ -240,24 +234,24 @@ The two Windows areas the first version listed as "not reviewed again", the MSI 
 
 ## Remediation steps
 
-### Step 1. Make releases safe (S-1, R-12)
+### Step 1. Make releases safe (S-1)
 
 1. Get the macOS and Go fixes for R-1 onto `main`. They protect a release only once they are there.
-2. Confirm the tag ruleset and required reviewers in the eight tag-triggered repositories. Consider extending the ruleset to every tag, not only `v*`.
-3. Merge `sign.yml` and the `release-signers` files to `main`, then finish the Windows Azure sign-in change and delete the old credential.
-4. Add `--verify-tag` to the four workflows that lack it.
+2. For .NET, change both environments to accept only `main` and finish the README's one-time setup, then merge the new pipeline to `main`.
+3. For Node, merge the manual workflow to `main` and restrict its `release` environment to `main`.
+4. Move the other seven repositories to the .NET pipeline. Until each has moved, confirm its tag ruleset and required reviewers, and consider extending the ruleset to every tag, not only `v*`.
+5. For any repository that releases before it moves, get what its current workflow needs onto `main`: `sign.yml` and the Azure sign-in change for Windows, `release-signers` for Java, Python and Ruby. Delete the old Azure credential for Windows either way.
 
 ### Step 2. Restore the container overlay (R-2, R-11)
 
-1. Build and test the .NET change, then commit all five bindings. This closes R-11 too.
+1. Run the .NET loader against the overlay, as was done for the other five. It compiles and its unit tests pass.
 2. Rebuild any 0.9.5 packages made before the note was added.
 3. Test loading the overlay's library from at least one binding in CI.
 
 ### Step 3. Close the remaining security gaps in the bindings
 
-1. R-9, N-8, R-10 and R-4 first: each can weaken protection of a key or secret.
-2. Then the size and time limits: P-7, G-4 and G-5.
-3. Then G-9, D-12, J-5 and X-1 for Node.
+1. Commit the fix for D-12 in .NET.
+2. Then J-5 and X-1 for Node.
 
 ### Step 4. Fix what the changes broke (R-3, R-6, R-7, R-8, R-13)
 
@@ -277,7 +271,7 @@ Do this before the next release of each repository, together with any breaking c
 ### Step 7. Verify
 
 1. Add a regression test for each fix.
-2. Run the .NET, Java and Python test suites, and the native suites on macOS and Windows. The recheck could not.
+2. Run the Java test suite, and the native suites on macOS and Windows. The recheck could not. The .NET suite has since passed on Linux (arm64), without the tests that need a provisioned library or a real secret store, and so has the Python suite.
 
 ## Not covered
 

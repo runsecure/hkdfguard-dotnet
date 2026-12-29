@@ -348,6 +348,11 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **A value provider's `ArgumentException` propagates** from `ResolvingProtectedCacheCollection`. It was
   taken for a buffer that was too small, and the value was asked for again and again.
 
+- **A template that can't be read never puts its text in an error.** `ResolvingProtectedCacheCollection`
+  passed the template library's own exceptions on. It now throws an `InvalidDataException` that names the
+  template and the kind of failure, whatever a later version of that library reports.
+  `ConfigurationKeyException` is still passed on: its message gives only the item's position.
+
 ### Telemetry and logging
 
 - **Failures no longer name secrets while sensitive logging is off.** In a failure that is logged or

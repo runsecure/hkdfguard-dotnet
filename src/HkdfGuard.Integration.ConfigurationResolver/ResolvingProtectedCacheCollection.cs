@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using ConfigurationResolver.Exceptions;
 using ConfigurationResolver.Interfaces;
 using ConfigurationResolver.Providers;
 using ConfigurationResolver.Readers;
@@ -38,7 +39,11 @@ namespace HkdfGuard.Integration.ConfigurationResolver;
 /// Items are resolved one level deep: an item whose value is itself a template inserts that
 /// template's text unresolved. A value that is a template but names a value no source or provider
 /// has throws ConfigurationKeyException on lookup, rather than reporting the name missing. One that
-/// resolves to nothing is reported missing, as an empty value can't be cached.
+/// resolves to nothing is reported missing, as an empty value can't be cached. No failure to read or
+/// resolve a template quotes its text, which may be a secret that only looks like one: a
+/// ConfigurationKeyException's message gives an item's position alone, and any other failure of the
+/// template library is replaced by an InvalidDataException. (ConfigurationKeyException.Key holds the
+/// item's name, taken from the text: don't log it.)
 /// </para>
 /// <para>
 /// <b>Resolved values are kept until invalidated.</b> When a value a template uses changes - a
@@ -100,6 +105,9 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
 
     /// <summary>The token that marks an item; <c>${</c>, <c>}</c> and the escape <c>$</c> by default.</summary>
     public ConfigurationItemTokenBase Token { get; init; } = new DefaultToken();
+
+    // Makes the reader of each template's items. Tests replace it.
+    internal Func<ConfigurationItemTokenBase, IConfigurationItemReader> CreateReader { get; init; } = static token => new ConfigurationItemReader(token);
 
     /// <summary>
     /// The most UTF-8 bytes a resolved value may hold; <see cref="DefaultMaxResolvedLength"/> by
@@ -229,6 +237,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <inheritdoc/>
     /// <exception cref="global::ConfigurationResolver.Exceptions.ConfigurationKeyException">name's value is a template naming a value nothing has</exception>
     /// <exception cref="InvalidOperationException">name's value resolves to more than <see cref="MaxResolvedLength"/> bytes</exception>
+    /// <exception cref="InvalidDataException">name's value can't be read as a template</exception>
     public int Decrypt(string name, Span<byte> result)
     {
         using var activity = StartDecryptActivity(name);
@@ -255,6 +264,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <inheritdoc/>
     /// <exception cref="global::ConfigurationResolver.Exceptions.ConfigurationKeyException">name's value is a template naming a value nothing has</exception>
     /// <exception cref="InvalidOperationException">name's value resolves to more than <see cref="MaxResolvedLength"/> bytes</exception>
+    /// <exception cref="InvalidDataException">name's value can't be read as a template</exception>
     public int Decrypt(string name, Span<char> result)
     {
         using var activity = StartDecryptActivity(name);
@@ -281,6 +291,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <inheritdoc/>
     /// <exception cref="global::ConfigurationResolver.Exceptions.ConfigurationKeyException">name's value is a template naming a value nothing has</exception>
     /// <exception cref="InvalidOperationException">name's value resolves to more than <see cref="MaxResolvedLength"/> bytes</exception>
+    /// <exception cref="InvalidDataException">name's value can't be read as a template</exception>
     public bool TryGetMaxDecryptedLength(string name, out int maxLength)
     {
         var key = StoreKey(name);
@@ -300,6 +311,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <inheritdoc/>
     /// <exception cref="global::ConfigurationResolver.Exceptions.ConfigurationKeyException">name's value is a template naming a value nothing has</exception>
     /// <exception cref="InvalidOperationException">name's value resolves to more than <see cref="MaxResolvedLength"/> bytes</exception>
+    /// <exception cref="InvalidDataException">name's value can't be read as a template</exception>
     public async ValueTask<int> DecryptAsync(string name, Memory<byte> result, CancellationToken cancellationToken = default)
     {
         using var activity = StartDecryptActivity(name);
@@ -327,6 +339,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <inheritdoc/>
     /// <exception cref="global::ConfigurationResolver.Exceptions.ConfigurationKeyException">name's value is a template naming a value nothing has</exception>
     /// <exception cref="InvalidOperationException">name's value resolves to more than <see cref="MaxResolvedLength"/> bytes</exception>
+    /// <exception cref="InvalidDataException">name's value can't be read as a template</exception>
     public async ValueTask<int> DecryptAsync(string name, Memory<char> result, CancellationToken cancellationToken = default)
     {
         using var activity = StartDecryptActivity(name);
@@ -354,6 +367,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// <inheritdoc/>
     /// <exception cref="global::ConfigurationResolver.Exceptions.ConfigurationKeyException">name's value is a template naming a value nothing has</exception>
     /// <exception cref="InvalidOperationException">name's value resolves to more than <see cref="MaxResolvedLength"/> bytes</exception>
+    /// <exception cref="InvalidDataException">name's value can't be read as a template</exception>
     public async ValueTask<int> GetMaxDecryptedLengthAsync(string name, CancellationToken cancellationToken = default)
     {
         var key = StoreKey(name);
@@ -495,17 +509,27 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// Reads name's value from source into pinned memory, returning it with a reader that has read its
     /// items - or null, the memory already zeroed, when it holds none.
     /// </summary>
-    private byte[]? ReadTemplate(IProtectedReadOnlyCache source, string name, int maxLength, out int length, out ConfigurationItemReader? reader)
+    private byte[]? ReadTemplate(IProtectedReadOnlyCache source, string name, int maxLength, out int length, out IConfigurationItemReader? reader)
         => ReadTemplate(source, name, ArrayUtility.AllocatePinned<byte>(maxLength), out length, out reader);
 
     // As above, into value - which is zeroed on every path that doesn't return it.
-    internal byte[]? ReadTemplate(IProtectedReadOnlyCache source, string name, byte[] value, out int length, out ConfigurationItemReader? reader)
+    internal byte[]? ReadTemplate(IProtectedReadOnlyCache source, string name, byte[] value, out int length, out IConfigurationItemReader? reader)
     {
         try
         {
             length = source.Decrypt(name, value);
-            reader = new ConfigurationItemReader(Token);
-            if (reader.ReadKeys(value.AsSpan(0, length)).Count > 0 || HasEscapedItem(value.AsSpan(0, length)))
+            reader = CreateReader(Token);
+            int items;
+            try
+            {
+                items = reader.ReadKeys(value.AsSpan(0, length)).Count;
+            }
+            catch (Exception ex)
+            {
+                throw Unreadable(name, ex);
+            }
+
+            if (items > 0 || HasEscapedItem(value.AsSpan(0, length)))
                 return value;
         }
         catch
@@ -520,6 +544,11 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         reader = null;
         return null;
     }
+
+    // The failure of the template library ex, without its message or itself as the inner exception: either
+    // could quote the template, which holds secrets, or is one that only looks like a template.
+    private static InvalidDataException Unreadable(string name, Exception ex)
+        => new($"The value of '{name}' can't be read as a template ({ex.GetType().Name}).");
 
     // Whether value holds an escaped start sequence ("$${" with the default token). Such a value is
     // resolved even with no items, so the escape is removed and it reads as the literal text, as it
@@ -551,11 +580,11 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// Resolves template and caches the result under name - unless Invalidate or Clear was called
     /// since generation was read, when the result is dropped for the lookup to resolve again.
     /// </summary>
-    private Location Resolve(string name, ReadOnlySpan<byte> template, ConfigurationItemReader reader, long bound, long generation)
+    private Location Resolve(string name, ReadOnlySpan<byte> template, IConfigurationItemReader reader, long bound, long generation)
     {
         var providers = new WatchedValueProvider(
             _sources.Select(source => (IValueProvider)new ProtectedCacheValueProvider(source)).Concat(_valueProviders));
-        var resolver = new ConfigurationItemResolver(Token, reader, [providers]);
+        ConfigurationItemResolver? resolver = null;
 
         // The sources' bounds cover their values; a value provider's can't be known up front, so a
         // value from one may need a larger buffer.
@@ -568,6 +597,7 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
                 int written;
                 try
                 {
+                    resolver ??= new ConfigurationItemResolver(Token, reader, [providers]); // reads reader's items
                     written = resolver.Resolve(template, resolved);
                 }
                 // Only the resolver's own report that resolved is too small: a source's or provider's
@@ -579,6 +609,11 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
 
                     capacity = (int)Math.Min(2L * capacity, _maxResolvedLength);
                     continue;
+                }
+                // A ConfigurationKeyException's message is documented to give the item's position alone.
+                catch (Exception ex) when (ex is not ConfigurationKeyException && !ReferenceEquals(ex, providers.Failure))
+                {
+                    throw Unreadable(name, ex);
                 }
 
                 if (written == 0)

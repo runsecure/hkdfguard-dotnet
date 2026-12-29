@@ -661,4 +661,63 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.DoesNotContain("hunter2", $"{e}");
         Assert.DoesNotContain("a b", $"{e}");
     }
+
+    // The one failure of the library that is passed on: this fails if a new version puts more in it.
+    [Fact]
+    public async Task AMissingItemsError_GivesItsPositionAlone()
+    {
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(new PlainSource { ["conn"] = "pw=${hunter2}" });
+
+        var e = Assert.Throws<ConfigurationKeyException>(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.Equal("The configuration item at index 3 could not be resolved (NotFound).", e.Message);
+        Assert.Null(e.InnerException);
+        Assert.DoesNotContain("hunter2", $"{e}");
+    }
+
+    // A later version of the library that quotes the template it fails on, while reading or resolving it.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task ATemplateLibraryFailure_IsReplacedByOneThatQuotesNothing(int keysCalls, bool async)
+    {
+        var reader = new QuotingReader(failsReading: keysCalls == 0, keysCalls);
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()) { CreateReader = _ => reader }
+            .AddTemplateSource(new PlainSource { ["conn"] = "hunter2${a}", ["a"] = "x" });
+        using var recorded = new RecordedFailures();
+
+        var e = async
+            ? await Assert.ThrowsAsync<InvalidDataException>(async () => await collection.DecryptAsync("conn", new byte[64]))
+            : Assert.Throws<InvalidDataException>(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.True(reader.Failed);
+        Assert.Equal("The value of 'conn' can't be read as a template (FormatException).", e.Message);
+        Assert.Null(e.InnerException);
+        Assert.DoesNotContain("hunter2", $"{e}{Assert.Single(recorded.Texts)}");
+        Assert.DoesNotContain("conn", Assert.Single(recorded.Texts), StringComparison.Ordinal);
+    }
+
+    private sealed class QuotingReader(bool failsReading, int keysCalls) : IConfigurationItemReader
+    {
+        private int _keysCalls = keysCalls;
+
+        public bool Failed { get; private set; }
+
+        private FormatException Failure()
+        {
+            Failed = true;
+            return new FormatException("Can't parse 'hunter2${a}'.");
+        }
+
+        // The collection asks first; the resolver, whose call fails, after it.
+        public IEnumerable<string> Keys() => _keysCalls-- == 0 ? throw Failure() : ["a"];
+
+        public IReadOnlyList<string> ReadKeys(ReadOnlySpan<byte> utf8Text) => failsReading ? throw Failure() : ["a"];
+
+        public IReadOnlyList<string> ReadKeys(ReadOnlySpan<char> text) => throw new NotSupportedException();
+        public IReadOnlyList<string> ReadKeys(Stream stream, System.Text.Encoding? encoding = null) => throw new NotSupportedException();
+        public IReadOnlyList<string> ReadKeys(IEnumerable<string> texts) => throw new NotSupportedException();
+    }
 }
