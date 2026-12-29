@@ -35,10 +35,75 @@ public class LinuxLibraryVersionTests
     [InlineData("0.9.4+build.7-1")]
     [InlineData("0.9.4.1")]
     [InlineData("0.9.5~rc1")]
+    public void ReleasesFromTheMinimum_ThatHaveNoNote_AreAccepted(string version) => Require(Status(Stanza(version)));
+
+    // From 0.9.5 on, the package's file has a version note: one without isn't the package's.
+    [Theory]
+    [InlineData("0.9.5")]
+    [InlineData("0.9.5-1")]
+    [InlineData("0.9.5-1~ubuntu24.04.1")]
     [InlineData("0.9.10")]
     [InlineData("0.10.0-1")]
     [InlineData("1.0.0")]
-    public void TheMinimumAndAbove_AreAccepted(string version) => Require(Status(Stanza(version)));
+    [InlineData("1:0.9.5-1")]
+    public void WithoutANote_APackageWhoseFileWouldHaveOne_IsRefused(string version)
+    {
+        var ex = Assert.Throws<SecurityException>(() => Require(Status(Stanza(version))));
+
+        Assert.Contains("not that package's", ex.Message);
+        Assert.Contains(version, ex.Message);
+        Assert.Contains(Library, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("0.9.4")]
+    [InlineData("0.9.5")]
+    [InlineData("0.9.5-rc.1")]
+    [InlineData("0.9.10")]
+    [InlineData("0.10.0")]
+    [InlineData("1.0.0")]
+    [InlineData("1.0.0-alpha-2")]
+    [InlineData("65535.65535.65535")]
+    public void AStatedVersion_FromTheMinimumOn_IsAccepted(string version) => LinuxLibraryVersion.RequireStated(Library, version);
+
+    [Theory]
+    [InlineData("0.9.3")]
+    [InlineData("0.9.4-rc.1")]
+    [InlineData("0.8.65535")]
+    [InlineData("0.0.0")]
+    public void AnOlderStatedVersion_IsRefused(string version)
+    {
+        var ex = Assert.Throws<SecurityException>(() => LinuxLibraryVersion.RequireStated(Library, version));
+
+        Assert.Contains("older than the minimum", ex.Message);
+        Assert.Contains("0.9.4", ex.Message);
+        Assert.Contains(version, ex.Message);
+        Assert.Contains(Library, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("0.9")]
+    [InlineData("0.9.5.1")]
+    [InlineData("v0.9.5")]
+    [InlineData("0.9.5-")]
+    [InlineData("0.9.5~rc1")]
+    [InlineData("0.9.5 ")]
+    [InlineData("0.9.5\n")]
+    [InlineData("0.9.5\0")]
+    [InlineData("1:0.9.5")]
+    [InlineData("+1.0.0")]
+    [InlineData("1.0.65536")]
+    [InlineData("1..0")]
+    [InlineData("1.0.0-a\nb")]
+    public void AStatedVersionThatCannotBeRead_IsRefused(string version)
+    {
+        var ex = Assert.Throws<SecurityException>(() => LinuxLibraryVersion.RequireStated(Library, version));
+
+        Assert.Contains("can't read", ex.Message);
+        Assert.Contains(Library, ex.Message);
+        Assert.DoesNotContain('\n', ex.Message);
+    }
 
     // apt-mark hold changes only the selection, the first word of Status: the package is still installed.
     [Theory]

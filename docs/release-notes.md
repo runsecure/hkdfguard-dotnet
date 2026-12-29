@@ -11,8 +11,9 @@ ChaCha20-Poly1305.
 ### Host requirements
 
 - **The native library 0.9.4 or later** on every host: Linux, macOS and Windows. The loaders
-  refuse anything older. On Linux the version is that of the dpkg or RPM package that owns the
-  library, and one no package owns is refused.
+  refuse anything older. On Linux the version is the one the library states itself, which it does
+  from 0.9.5 on. For 0.9.4 it is the installed dpkg or RPM package's, so a 0.9.4 library copied from
+  the container overlay image or the tarball is refused; 0.9.5's loads.
 - **Key files wrapped by 0.9.4.** Its wrapped payload records when the DEK was created. A key file
   or protected-secret file written by an earlier build fails with `InvalidDataException` (status
   -35, "must be wrapped again"). Deliver the DEK to `hkdfguard wrap` again, or redeploy.

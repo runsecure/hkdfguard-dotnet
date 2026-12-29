@@ -550,9 +550,12 @@ the loader's reach: the TPM transport module tpm2-tss loads at the first TPM cal
 environment check covers, and the .NET runtime's own injection points (startup hooks, CLR
 profilers), which need a protected service environment on every platform.
 
-Before loading, the version of the package the library came from must be 0.9.4 or later, as on the
-other platforms. The loader asks dpkg's database, then `rpm`, which package owns the file. A library
-no package owns is refused, since its version can't be told.
+Before loading, the library must be version 0.9.4 or later, as on the other platforms. From 0.9.5 on
+it states its version in an ELF note, which the loader reads from the file, however it was installed: by
+a package, from the container overlay image or from the tarball. 0.9.4 has no note, so its installed
+package's version is used: `libhkdfguard1` in dpkg's database, or else the package that owns the file,
+as `rpm` reports it. A library with neither is refused, and so is one without a note whose package is
+recorded as 0.9.5 or later, since it can't be that package's file.
 
 Linux has no platform code signature, and the loader does not pin the file's content. Verify a
 native Linux release's Sigstore build-provenance attestation before installing its package; the

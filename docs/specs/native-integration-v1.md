@@ -206,8 +206,11 @@ summary:
   "nothing is there" moves on; a path that can't be examined is refused.
 - Path integrity: every directory, every symlink followed component by component, and the file
   are root-owned and not group- or other-writable.
-- Version: the package owning the file, from dpkg's status database and then `/usr/bin/rpm`, is
-  0.9.4 or later. A file no package owns, or whose version can't be read, is refused.
+- Version: 0.9.4 or later, read before loading. The library's ELF version note decides if it has one
+  (owner `HKDFGuard`, type 1, the version as text; every release from 0.9.5 on). Malformed notes, two
+  version notes, and a version that can't be read are refused. Without a note, the version is that of
+  the installed `libhkdfguard1` package in dpkg's status database, else of the package that owns the
+  file by `/usr/bin/rpm`. No record, or one of 0.9.5 or later, is refused.
 - Environment: every `LD_LIBRARY_PATH` directory and every path-named `LD_PRELOAD` / `LD_AUDIT`
   object passes the same checks, in both the start-up environment (`/proc/self/environ`) and the
   current one. Relative, empty and `$ORIGIN` entries are refused.

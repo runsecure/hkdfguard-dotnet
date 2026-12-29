@@ -7,9 +7,10 @@ namespace HkdfGuard.Native.Interop.Internal;
 
 /// <summary>
 /// Reads the DT_NEEDED entries - the shared libraries an ELF object asks the dynamic linker to load
-/// - its DT_RPATH and DT_RUNPATH search paths, and the PT_INTERP path - the dynamic linker an executable names - from a 64-bit little-endian
+/// - its DT_RPATH and DT_RUNPATH search paths, the PT_INTERP path - the dynamic linker an executable
+/// names - and the version the native library states in a note, from a 64-bit little-endian
 /// ELF file (x86-64 and arm64 Linux). Only the ELF header, the program headers, the interpreter
-/// path, the dynamic segment and its string table are read, each bounded. Anything malformed is
+/// path, the notes, the dynamic segment and its string table are read, each bounded. Anything malformed is
 /// refused: the caller is deciding whether to trust what the file pulled into the process.
 /// </summary>
 internal static class ElfDependencies
@@ -26,6 +27,11 @@ internal static class ElfDependencies
     private const uint PtLoad = 1;
     private const uint PtDynamic = 2;
     private const uint PtInterp = 3;
+    private const uint PtNote = 4;
+
+    // The type of the note holding the native library's version; VersionNoteName is its owner.
+    private const uint VersionNoteType = 1;
+    private const int NoteHeaderSize = 12;
 
     private const long DtNull = 0;
     private const long DtNeeded = 1;
@@ -33,6 +39,8 @@ internal static class ElfDependencies
     private const long DtStrSz = 10;
     private const long DtRPath = 15;
     private const long DtRunPath = 29;
+
+    private static ReadOnlySpan<byte> VersionNoteName => "HKDFGuard\0"u8;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -52,6 +60,13 @@ internal static class ElfDependencies
     /// </summary>
     /// <exception cref="SecurityException">The file can't be read, or is not a well-formed 64-bit little-endian ELF object.</exception>
     public static string? ReadInterpreter(string path) => ReadFile(path, ReadInterpreter);
+
+    /// <summary>
+    /// The version the native library at <paramref name="path"/> states in its own note, or null for a
+    /// file without one, as every release before 0.9.5 is.
+    /// </summary>
+    /// <exception cref="SecurityException">The file can't be read, is not a well-formed 64-bit little-endian ELF object, or states two versions.</exception>
+    public static string? ReadVersionNote(string path) => ReadFile(path, ReadVersionNote);
 
     // Opens path and parses it with parse, reporting a file that can't be opened or read as the
     // SecurityException every caller handles: the check fails closed, with the exception it documents.
@@ -109,6 +124,58 @@ internal static class ElfDependencies
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The version note among the PT_NOTE segments: owner "HKDFGuard", type 1, the version as text
+    /// (hkdfguard-native-linux, src/version_note.rs). Null if there is none.
+    /// </summary>
+    /// <param name="path">The file's name, for messages.</param>
+    /// <param name="read">Reads exactly count bytes at offset, or returns null if the file is shorter.</param>
+    /// <exception cref="SecurityException">The notes are malformed, or there are two version notes.</exception>
+    internal static string? ReadVersionNote(string path, Func<long, int, byte[]?> read)
+    {
+        var (programHeaders, programHeaderSize, programHeaderCount) = ReadProgramHeaders(path, read);
+        string? version = null;
+        for (var i = 0; i < programHeaderCount; i++)
+        {
+            var entry = programHeaders.AsSpan(i * programHeaderSize, programHeaderSize);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(entry) != PtNote)
+                continue;
+
+            var offset = ToOffset(path, BinaryPrimitives.ReadUInt64LittleEndian(entry[8..]));
+            var size = ToSize(path, BinaryPrimitives.ReadUInt64LittleEndian(entry[32..]), "note segment");
+            // A note's name and contents are each padded to the segment's alignment, 4 or 8.
+            var alignment = BinaryPrimitives.ReadUInt64LittleEndian(entry[48..]) == 8 ? 8L : 4L;
+            var notes = Read(path, read, offset, size, "note segment");
+            for (var at = 0L; at < notes.Length;)
+            {
+                var remaining = notes.AsSpan((int)at);
+                if (remaining.Length < NoteHeaderSize)
+                    throw Malformed(path, "a note is cut short");
+
+                // Sums of 32-bit sizes: they can't overflow 64 bits.
+                long nameSize = BinaryPrimitives.ReadUInt32LittleEndian(remaining);
+                var contentsAt = Align(NoteHeaderSize + nameSize, alignment);
+                var end = contentsAt + BinaryPrimitives.ReadUInt32LittleEndian(remaining[4..]);
+                if (end > remaining.Length)
+                    throw Malformed(path, "a note runs past its segment");
+
+                if (BinaryPrimitives.ReadUInt32LittleEndian(remaining[8..]) == VersionNoteType
+                    && remaining.Slice(NoteHeaderSize, (int)nameSize).SequenceEqual(VersionNoteName))
+                {
+                    if (version is not null)
+                        throw Malformed(path, "it states its version twice");
+                    version = Encoding.Latin1.GetString(remaining[(int)contentsAt..(int)end]);
+                }
+
+                at += Align(end, alignment);
+            }
+        }
+
+        return version;
+
+        static long Align(long value, long alignment) => (value + alignment - 1) & -alignment;
     }
 
     /// <param name="path">The file's name, for messages.</param>

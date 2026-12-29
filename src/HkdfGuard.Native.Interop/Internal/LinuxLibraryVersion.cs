@@ -10,14 +10,20 @@ using System.Text;
 namespace HkdfGuard.Native.Interop.Internal;
 
 /// <summary>
-/// The Linux library's version floor. Unlike the Windows and macOS libraries, libhkdfguard.so.1
-/// carries no version of its own that this package can read: the file is installed under its SONAME,
-/// and no signature covers it. What records its version is the package manager, so the loader reads
-/// it from there: dpkg's status file, which is root's, like the library; or, where dpkg has no
-/// record of it, rpm, asked which installed package owns the file (/usr/bin/rpm, run only if it
-/// passes the same path checks, with an environment of its own). A library neither has an installed
-/// record of (copied into place by hand, or installed by another package manager) has no version
-/// that can be established, and is refused.
+/// The Linux library's version floor. From 0.9.5 on, libhkdfguard.so.1 states its version in an ELF
+/// note, read from the file itself before it is loaded
+/// (<see cref="ElfDependencies.ReadVersionNote(string)"/>). So the version is the loaded file's own,
+/// however it was installed: by a package, from the container overlay image, or from the standalone
+/// tarball. It is the file's word about itself, not proof; the path checks are what stop anyone but
+/// root from replacing the file.
+/// <para>
+/// An older library has no note, and its version is the package manager's record: dpkg's status file,
+/// which is root's, like the library; or, where dpkg has no record of it, rpm, asked which installed
+/// package owns the file (/usr/bin/rpm, run only if it passes the same path checks, with an
+/// environment of its own). A library with neither a note nor an installed record has no version that
+/// can be established, and is refused. So is one without a note whose package is recorded at
+/// <see cref="FirstWithNote"/> or later: that release's file has one, so this file is not the package's.
+/// </para>
 /// </summary>
 internal static class LinuxLibraryVersion
 {
@@ -50,14 +56,17 @@ internal static class LinuxLibraryVersion
     /// </summary>
     internal static readonly Version Minimum = new(0, 9, 4);
 
+    /// <summary>The first release whose library states its own version.</summary>
+    internal static readonly Version FirstWithNote = new(0, 9, 5);
+
     private static readonly TimeSpan RpmTimeout = TimeSpan.FromSeconds(30);
 
     // A real answer is one short line.
     private const int RpmOutputLimit = 64 << 10;
 
     /// <summary>
-    /// Refuses the library unless dpkg, or failing that rpm, records it as installed by its package
-    /// at <see cref="Minimum"/> or later.
+    /// Refuses the library unless it is <see cref="Minimum"/> or later: by the version it states itself,
+    /// or, for a release too old to, by its package's, from dpkg or failing that rpm.
     /// </summary>
     /// <param name="path">The library's resolved path.</param>
     /// <param name="chosen">The path it was found at, before symbolic links were followed.</param>
@@ -66,6 +75,12 @@ internal static class LinuxLibraryVersion
     [ExcludeFromCodeCoverage(Justification = "Wires the covered methods to dpkg's and rpm's databases; its parts run against the real ones in the Linux-only tests.")]
     internal static void Verify(string path, string chosen)
     {
+        if (ElfDependencies.ReadVersionNote(path) is { } stated)
+        {
+            RequireStated(path, stated);
+            return;
+        }
+
         var architecture = PackageArchitecture(RuntimeInformation.ProcessArchitecture);
         var version = ReadPackageStatus() is { } status ? InstalledVersion(status, PackageName, architecture) : null;
         version ??= QueryRpm(RpmPath, path == chosen ? [path] : [path, chosen], RpmPackageNames);
@@ -81,25 +96,52 @@ internal static class LinuxLibraryVersion
     };
 
     /// <summary>
-    /// Refuses the library at <paramref name="path"/> unless <paramref name="version"/> - its installed
-    /// package's, from dpkg or rpm; null if neither has a record - is <see cref="Minimum"/> or later.
+    /// Refuses the library at <paramref name="path"/> unless <paramref name="version"/>, which its own
+    /// note states, is <see cref="Minimum"/> or later.
+    /// </summary>
+    /// <exception cref="SecurityException">It isn't.</exception>
+    internal static void RequireStated(string path, string version)
+    {
+        if (!TryParseStated(version, out var parsed, out var prerelease))
+            throw new SecurityException(
+                $"'{path}' states a version this package can't read, '{Printable(version)}' (expected major.minor.patch), so it can't be shown to be version {Minimum} or later.");
+
+        if (IsOlder(parsed, prerelease, Minimum))
+            throw new SecurityException(
+                $"'{path}' is HkdfGuard native library version {version}, older than the minimum this package accepts ({Minimum}); install a current release.");
+    }
+
+    // The start of text that could be anything, for a message.
+    private static string Printable(string text)
+        => string.Concat(text.Take(64).Select(c => c is >= ' ' and <= '~' ? c : '?'));
+
+    // A pre-release (1.0.0~rc1) sorts before the release it names.
+    private static bool IsOlder(Version version, bool prerelease, Version other)
+        => version.CompareTo(other) is var order && (order < 0 || (order == 0 && prerelease));
+
+    /// <summary>
+    /// Refuses the library at <paramref name="path"/>, which has no version note, unless
+    /// <paramref name="version"/> - its installed package's, from dpkg or rpm; null if neither has a
+    /// record - is <see cref="Minimum"/> or later, and before <see cref="FirstWithNote"/>.
     /// </summary>
     /// <exception cref="SecurityException">It isn't.</exception>
     internal static void RequireMinimum(string path, string? architecture, string? version)
     {
         if (version is null)
             throw new SecurityException(
-                $"'{path}' exists, but neither dpkg nor rpm records it as installed by the {PackageName} package for {architecture} (hkdfguard-libs on Fedora-family RPM distributions), so its version can't be established; this package accepts only version {Minimum} or later. Install the {PackageName} package.");
+                $"'{path}' doesn't state its version, as the library does from {FirstWithNote} on, and neither dpkg nor rpm records it as installed by the {PackageName} package for {architecture} (hkdfguard-libs on Fedora-family RPM distributions), so its version can't be established; this package accepts only version {Minimum} or later. Install a current {PackageName} package, or the library from a current release's overlay image or tarball.");
 
         if (!TryParse(version, out var parsed, out var prerelease))
             throw new SecurityException(
                 $"The installed {PackageName} package's version, '{version}', is not one this package can read (expected major.minor.patch), so '{path}' can't be shown to be version {Minimum} or later.");
 
-        // A pre-release (1.0.0~rc1) sorts before the release it names.
-        var order = parsed.CompareTo(Minimum);
-        if (order < 0 || (order == 0 && prerelease))
+        if (IsOlder(parsed, prerelease, Minimum))
             throw new SecurityException(
                 $"'{path}' is HkdfGuard native library version {version} (the installed {PackageName} package), older than the minimum this package accepts ({Minimum}); install a current release.");
+
+        if (!IsOlder(parsed, prerelease, FirstWithNote))
+            throw new SecurityException(
+                $"The installed {PackageName} package is version {version}, but '{path}' doesn't state its version, as the library does from {FirstWithNote} on: the file is not that package's, and may be older. Reinstall the package.");
     }
 
     /// <summary>
@@ -170,6 +212,39 @@ internal static class LinuxLibraryVersion
                && names.Contains(name, StringComparer.Ordinal)
             ? version
             : null;
+    }
+
+    /// <summary>
+    /// Reads the version in the library's note, as Cargo writes it: major.minor.patch and optionally
+    /// "-" and a pre-release. Unlike a package's version (<see cref="TryParse"/>), it has no epoch or
+    /// revision, and "-" starts a pre-release. Anything else is not a version.
+    /// </summary>
+    internal static bool TryParseStated(string text, [NotNullWhen(true)] out Version? version, out bool prerelease)
+    {
+        version = null;
+        var dash = text.IndexOf('-');
+        prerelease = dash >= 0;
+        if (prerelease)
+        {
+            var suffix = text[(dash + 1)..];
+            if (suffix.Length == 0 || !suffix.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-'))
+                return false;
+            text = text[..dash];
+        }
+
+        var parts = text.Split('.');
+        var numbers = new ushort[3];
+        if (parts.Length != numbers.Length)
+            return false;
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            // Checked for digits first: TryParse ignores NULs at the end, whatever the style.
+            if (!parts[i].All(char.IsAsciiDigit) || !ushort.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]))
+                return false;
+        }
+
+        version = new Version(numbers[0], numbers[1], numbers[2]);
+        return true;
     }
 
     /// <summary>
