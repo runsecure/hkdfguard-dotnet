@@ -20,14 +20,14 @@ Rechecked against the commits listed under [Scope and method](#scope-and-method)
 
 ## Summary
 
-There are no Critical findings and no confirmed High finding. Of the nine original Medium findings, eight are fixed and one (M-8) remains. The recheck found two more Medium items: R-1, since fixed, and R-2, which became wider as a side effect of the fixes. Everything else is Low, or Low to Medium where marked.
+There are no Critical findings and no confirmed High finding. Of the nine original Medium findings, eight are fixed. For the ninth (M-8), package signing is written but not set up. The recheck found two more Medium items: R-1, since fixed, and R-2, which became wider as a side effect of the fixes. Everything else is Low, or Low to Medium where marked.
 
 | ID | Affects | Medium finding |
 |---|---|---|
-| M-8 | Linux native and all bindings | Linux packages are unsigned and the library is not authenticated at load |
+| M-8 | Linux native and all bindings | Linux packages are unsigned until the signing key is set up, and the library is not authenticated at load |
 | R-2 | All bindings on Linux | The bindings refuse the library from the project's own container overlay (fixed and committed in every binding; .NET not yet run against the overlay) |
 
-S-1, the release settings, is still unconfirmed and would be High if the settings are missing. A new release pipeline removes the cause in .NET, but only on its feature branch so far, and it relies on GitHub settings of its own.
+S-1, the release settings, is still unconfirmed and would be High if the settings are missing. A new release pipeline removes the cause in .NET, Node, Linux native and macOS native, but only on their feature branches so far, and it relies on GitHub settings of its own.
 
 IDs from the first version of this report are unchanged. `R-` marks items added by the recheck.
 
@@ -73,7 +73,7 @@ Paths are given as `<repo>/<path>:<line>` unless a section says otherwise.
 
 **Severity:** High if the settings below are missing
 **Status:** Open. Triggers checked in every repository; the GitHub settings can't be seen from the checkouts
-**Affects:** every repository until its `main` no longer releases from a tag. `hkdfguard-dotnet` and `hkdfguard-node` have the change on their feature branches only
+**Affects:** every repository until its `main` no longer releases from a tag. `hkdfguard-dotnet`, `hkdfguard-node`, `hkdfguard-native-linux` and `hkdfguard-native-mac` have the change on their feature branches only
 
 Pushing a `v*` tag runs the copy of `release.yml` in the tagged commit. Someone who can push a tag, but should not be able to release, can tag a branch commit whose workflow has the checks removed. That job still receives the signing credentials and publishing tokens, because those trust the environment and file names and not the file's contents.
 
@@ -81,8 +81,10 @@ Pushing a `v*` tag runs the copy of `release.yml` in the tagged commit. Someone 
 |---|---|---|
 | .NET | Manual, from `main` only (new pipeline, `acbc23b`) | Tag |
 | Node | Manual, from `main` only | Tag |
-| Python, macOS native | Tag, or manual | Tag, or manual |
-| Go, Java, Linux native, Windows native | Tag | Tag |
+| Linux native | Manual, from `main` only | Tag |
+| macOS native | Manual | Tag, or manual |
+| Python | Tag, or manual | Tag, or manual |
+| Go, Java, Windows native | Tag | Tag |
 | Ruby | Tag | No release workflow |
 
 - **Tag-triggered repositories:** what holds is a tag ruleset that limits who can create, move or delete `v*` tags, together with required reviewers on the release environment. Restricting the environment to `v*` tags does not help by itself, because the attacker's tag matches.
@@ -95,21 +97,24 @@ Pushing a `v*` tag runs the copy of `release.yml` in the tagged commit. Someone 
 
 ### Before the next release
 
+- `packaging/repo/hkdfguard-signing-key.asc` does not exist in `hkdfguard-native-linux`, on any branch. The new release pipeline stops at its signing job without it. See [M-8](#m-8-linux-package-signing-is-not-set-up-and-the-library-is-not-authenticated-at-load).
 - `sign.yml` is not yet on `main` in `hkdfguard-native-windows`, so a release will fail until it is merged. Its header also relies on a `CODEOWNERS` file that does not exist.
 - `.github/release-signers` is not yet on `main` in the Java, Python and Ruby repositories. Any tag is refused until it is, unless the new pipeline replaces the file first.
 - The new .NET pipeline is not yet on `main`, and it can't release until the one-time setup in the README is done: both environments, the `main`, tag and release-branch rulesets, and the release app.
 
 ## Medium findings
 
-### M-8. Linux packages are unsigned and the library is not authenticated at load
+### M-8. Linux package signing is not set up, and the library is not authenticated at load
 
-**Status:** Verified for the packaging; the loader behaviour is documented
-**Location:** `hkdfguard-native-linux/packaging/build-deb.sh:47` (`--no-sign`); no RPM signing found under `packaging/`; `docs/installation.md:163` tells users to pass `--allow-unsigned-rpm`
+**Status:** The signing is written, on `feature/PipelineEncryptAndSeal` only (`cd1a5be`, `a51d1b8`). It can't run until the key exists. Checked by reading; the signing test needs `rpm`, which the review machine doesn't have
+**Location:** `hkdfguard-native-linux/packaging/sign-rpms.sh`, `check-signed-rpms.sh` and `build-repos.sh`; `.github/workflows/release.yml` and `package-repos.yml`
 
-Every binding now checks the recorded package version, but none checks the library's contents. Windows and macOS loaders check a signer.
-
-- **Attack:** a swapped release file, or an administrator who skips the manual attestation check, installs cleanly, and every binding loads it.
-- **Fix:** sign the RPMs and an apt repository. Optionally have the loaders check a signature shipped beside the library.
+- **RPMs:** signed in a job of their own, the only one in a release that can read the key. A later job checks that signing changed nothing but the signature, before anything is attested.
+- **apt, dnf and zypper repositories:** built from attested releases, with signed indexes.
+- **Not signed one by one:** the `.deb` files in a release tarball. Only the attestation covers those, and only if the administrator checks it. apt checks the signed index when installing from the repository.
+- **Missing:** the public key. `packaging/repo/hkdfguard-signing-key.asc` is not in the repository, although `docs/installation.md` tells SLES users to import it and three scripts require it. Without it the release stops before publishing anything.
+- **Fix:** follow the setup at the top of `package-repos.yml`: make the key, commit its public half, store the secret half in the `package-signing` and `package-repos` environments only, and set up the Cloudflare project, variables and environment rules.
+- **To decide:** every binding checks the library's version, but none checks its contents, while the Windows and macOS loaders check a signer. Recommendation: accept this on Linux. Only root can replace an installed library, and root can replace the application too. The gap is at installation, which the signatures cover.
 
 ### R-2. The bindings refuse the library from the project's own container overlay (all bindings on Linux)
 
@@ -153,33 +158,15 @@ None left.
 
 ### Linux
 
-Paths are under `hkdfguard-native-linux/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| L-2 | A small window remains in which `rewrap` can overwrite a newer key file: a `wrap --force` that lands between the final comparison and the rename. The code comment says so | `src/bin/hkdfguard.rs`, `publish_key_file_reporting` | Verified | Take one folder lock in both commands, or swap the files with `RENAME_EXCHANGE` and check the one displaced |
+None left.
 
 ### Windows
 
-Paths are under `hkdfguard-native-windows/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| W-2 | Opening a key file can no longer hang, but the rename that replaces it might still wait on another account's lock | `tools/hkdfguard_cli.cpp` (`ReplaceWrappedKeyFile`) | Plausible (needs a Windows test) | Test it, then bound the wait if needed |
-| R-13 | `status`, and `retire` without `--provider`, may fail every time on a host that uses a software key because TPM services are turned off | `src/kek_v2.cpp:153,859,891`, `tools/hkdfguard_cli.cpp:3252` | Plausible (needs a Windows test). From the code, `status` fails on any error opening the TPM provider except "no TPM device", whatever the `KeyStoragePolicy` | Report the TPM as unavailable and carry on when the key is a software one |
-| R-14 | The MSI gate accepts the custom-action DLL on its signer's name alone. It runs as SYSTEM, so another DLL signed by WiX would pass. No way to exploit this was found | `scripts/Build-Msi.ps1:556` | Reported | Pin the DLL's SHA-256. Add gate tests for a swapped DLL, extra streams and changed file contents |
+None left.
 
 ## Release notes to correct
 
-The fixes made several breaking changes that the release notes omit or understate.
-
-| ID | Repository | What is missing |
-|---|---|---|
-| R-15 | `hkdfguard-go` | `RequirePrivateSecrets` shipped in `v0.9.4` and is gone, so code that sets it won't compile. Key files that others can read are now refused. Both belong under "Breaking changes". Stricter Google project IDs and the newly refused filesystems are not listed either |
-| R-16 | `hkdfguard-java` | The README calls its upgrade section the list of breaking changes, but it omits all of this update's. It also still says an older Linux library loads, which is now refused |
-| R-17 | `hkdfguard-python` | Reserved Vault path segments and the `VAULT_CACERT*` variables now raise errors. `SSL_CERT_FILE` and `SSL_CERT_DIR` are ignored for Vault. Cluster filesystems are refused. `Utf8.encode_strict` is removed |
-| R-18 | `hkdfguard-dotnet` | KV version 1 secret paths containing `sys`, `auth` or `identity` are refused, and a lookup of one raises an error; only mount paths are mentioned |
-| R-19 | `hkdfguard-native-linux` | Neither changelog says that the library now refuses PKCS#11 keys whose token does not report how they were generated, or that strict hardening fails without `/proc`. The line calling the library unchanged from 0.9.4 is corrected in the working tree |
+None left.
 
 ## Documented behaviour to confirm
 
@@ -198,14 +185,15 @@ The documentation describes these. They are listed so the decision is on record.
 | Area | Removed |
 |---|---|
 | Medium | M-1, M-2, M-3, M-4, M-5, M-6, M-7, M-9; R-1 (`fae2522` in macOS, `621b8c8` in Go) |
-| Go | R-3 (not yet committed): with `AllowRedirects`, a plain-HTTP loopback listener can redirect to HTTPS on any host again. A redirect to plain HTTP elsewhere is still refused, and such a client is now held to the rule on `SSL_CERT_FILE` and `SSL_CERT_DIR` that HTTPS clients are; G-1, G-2, G-3, G-6, G-7, G-8, G-10; G-4 and G-5 (`a5e5121`); G-9 (`f8e917d`), also fixed in the AWS modules, `native` and a few settings parsers, which had the same gap; R-5 (`8fbbdaf`); R-4 (`762ef02`) |
-| .NET | D-1 to D-11, D-13; D-12 (`a7fe025`); R-6 (not yet committed) |
-| Java | R-8 (documented, not yet committed); J-1 to J-4, J-6, J-7; J-5 (`7f61bc8`) for PEM keys. For PKCS#12 files it is documented instead: the JDK's own key store takes its ciphers from whichever provider is first |
+| Go | R-3 (`dbdaa3b`): with `AllowRedirects`, a plain-HTTP loopback listener can redirect to HTTPS on any host again. A redirect to plain HTTP elsewhere is still refused, and such a client is now held to the rule on `SSL_CERT_FILE` and `SSL_CERT_DIR` that HTTPS clients are; G-1, G-2, G-3, G-6, G-7, G-8, G-10; G-4 and G-5 (`a5e5121`); G-9 (`f8e917d`), also fixed in the AWS modules, `native` and a few settings parsers, which had the same gap; R-5 (`8fbbdaf`); R-4 (`762ef02`) |
+| .NET | D-1 to D-11, D-13; D-12 (`a7fe025`); R-6 (`e86e576`) |
+| Java | R-8 (documented, `d3ebb9e`); J-1 to J-4, J-6, J-7; J-5 (`7f61bc8`) for PEM keys. For PKCS#12 files it is documented instead: the JDK's own key store takes its ciphers from whichever provider is first |
 | Ruby | B-1 to B-5, B-7; B-6 is now documented |
 | Python | P-1 to P-6, P-8 to P-13; P-7 (`5fcee7c`); R-9 (`5930577`); R-20 (`fae7ac7`), the same `SSLKEYLOGFILE` gap in the Azure Key Vault cache and pipeline writer, found while fixing R-9. For AWS, and Google's sign-in, it is documented instead: those SDKs make connections the library can't reach, and the AWS writer already trusts its environment |
 | Node | N-1 to N-7; N-9 is now documented; N-8 and R-10 (`6106733`) |
-| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 (`6bbc0bc` in Node, which was also missing CephFS, Lustre, GPFS and seven more); R-7 (not yet committed): decided that a KV version 1 name that could be Vault's own API raises an error in every binding, so a collection never answers with a later source's value. .NET, Java, Python and Ruby already did; Go and Node reported it missing; R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
-| Native | C-1, L-1, L-3 to L-7, W-1, W-3 to W-6, A-1 to A-4 |
+| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 (`6bbc0bc` in Node, which was also missing CephFS, Lustre, GPFS and seven more); R-7 (`dbdaa3b` in Go, `c59ff78` in Node): decided that a KV version 1 name that could be Vault's own API raises an error in every binding, so a collection never answers with a later source's value. .NET, Java, Python and Ruby already did; Go and Node reported it missing; R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
+| Native | C-1, L-1, L-3 to L-7, W-1, W-3 to W-6, A-1 to A-4; L-2 (`b412bf6`): `rewrap` now swaps the two files in one step, checks the one that came out, and puts it back if it is newer. A lock was rejected: any account that can read the folder could hold it, and other programs would ignore it. On a filesystem that can't swap names, such as older ZFS, the small window remains, and the usage guide says so; R-14 (`82624cc`): the custom-action DLL is pinned by SHA-256, and both pins match the files in the published WiX package. The gate tests cover a swapped DLL, extra streams and changed file contents; they need Windows and were not run here; W-2 (`7a5ea82`): a rename that replaces a key file or delivery file is cancelled after one second if another account's lock holds it up, and the old file is kept; R-13 (`7a5ea82`): `status` and `retire --fingerprint` carry on with the software key store when the TPM is turned off, and say that the TPM wasn't checked. `retire` keeps the delivery files then, since a KEK on the TPM may need them. Both have a new test, `test_cli_unit`, which needs Windows and was not run here |
+| Release notes | R-15 to R-19 (not yet committed). R-16 and R-19 turned up more changes that weren't listed, and those are in the notes too. Two suspected Java changes were left out because 0.9.2 already behaved that way: the error for a key version the ring doesn't hold, and a minimum PBKDF2 iteration count |
 
 Three of these still need a run on the real platform:
 
@@ -213,7 +201,7 @@ Three of these still need a run on the real platform:
 - **M-9:** confirmed by reading only. Hosts set up with the old recipe still need the check in the admin guide.
 - **J-7:** the fix is a warning, and only when `NativeProcessHardening.apply()` is called.
 
-The two Windows areas the first version listed as "not reviewed again", the MSI content gate and the session identity, have now been read. Neither showed an exploitable gap; R-14 is the one hardening item.
+The two Windows areas the first version listed as "not reviewed again", the MSI content gate and the session identity, have now been read. Neither showed an exploitable gap. The one hardening item, R-14, is fixed.
 
 ## Remediation steps
 
@@ -222,7 +210,7 @@ The two Windows areas the first version listed as "not reviewed again", the MSI 
 1. Get the macOS and Go fixes for R-1 onto `main`. They protect a release only once they are there.
 2. For .NET, change both environments to accept only `main` and finish the README's one-time setup, then merge the new pipeline to `main`.
 3. For Node, merge the manual workflow to `main` and restrict its `release` environment to `main`.
-4. Move the other seven repositories to the .NET pipeline. Until each has moved, confirm its tag ruleset and required reviewers, and consider extending the ruleset to every tag, not only `v*`.
+4. For Linux and macOS native, merge the manual workflow to `main`, once its README setup is done. Move Go, Java, Python, Ruby and Windows native to the same pipeline. Until each has moved, confirm its tag ruleset and required reviewers, and consider extending the ruleset to every tag, not only `v*`.
 5. For any repository that releases before it moves, get what its current workflow needs onto `main`: `sign.yml` and the Azure sign-in change for Windows, `release-signers` for Java, Python and Ruby. Delete the old Azure credential for Windows either way.
 
 ### Step 2. Restore the container overlay (R-2, R-11)
@@ -235,26 +223,20 @@ The two Windows areas the first version listed as "not reviewed again", the MSI 
 
 Done.
 
-### Step 4. Fix what the changes broke (R-3, R-6, R-7, R-8, R-13)
+### Step 4. Fix what the changes broke (R-13), and W-2
 
-1. Commit the fixes for R-3 and R-7 in Go, R-7 in Node, R-6 in .NET and R-8 in Java.
-2. Test R-13 on Windows before changing code, on a test machine that has a TPM, from an elevated prompt:
-   1. Set `KeyStoragePolicy` to software only, and provision a KEK for a test service.
-   2. Run `hkdfguard.exe status --service-name <service>`. It should succeed.
-   3. Disable the TPM Base Services (`Set-Service TBS -StartupType Disabled; Stop-Service TBS`), restart, and run `status` again. If it exits with 1 and "cannot inspect the payload version 2 KEK", R-13 is confirmed. The error code in the message shows which status Windows returned.
-   4. Run `retire --service-name <service> --fingerprint <fingerprint>`, without and then with `--provider software`. From the code, the first should fail in the same way and the second should work, which is the workaround until this is fixed.
-   5. Set the service's startup type back and restart. Repeat with `ClassicalMode` set to `1`, which uses separate code.
-3. Test W-2 on Windows too. As another account that can read the key file, hold an opportunistic lock on it (`FSCTL_REQUEST_OPLOCK`) without acknowledging the break, and run `wrap --force`. If it doesn't return, W-2 is confirmed.
+Done. `test_cli_unit` simulates a TPM that is turned off. To confirm R-13 on a real one, use a test machine that has a TPM, with `KeyStoragePolicy` set to software only and a KEK provisioned for a test service. Turn off TPM Base Services (`Set-Service TBS -StartupType Disabled; Stop-Service TBS`), restart, and run `hkdfguard.exe status --service-name <service>`. It should succeed and note that the TPM could not be checked. Turn the service back on afterwards.
 
-### Step 5. Finish the native items (L-2, R-14, M-8)
+### Step 5. Finish the native items (M-8)
 
-1. Add the shared lock for L-2.
-2. Pin the custom-action DLL and extend the gate tests.
-3. Sign the Linux packages.
+1. Make the package signing key and finish the setup in `package-repos.yml` (M-8). Do this before the first release from the new Linux pipeline.
+2. Decide whether the Linux loaders should also check the library's contents.
 
 ### Step 6. Correct the release notes (R-15 to R-19)
 
-Do this before the next release of each repository, together with any breaking change from the steps above.
+1. Commit the corrected notes.
+2. Commit the Linux documents that now say sealed secrets come with 0.9.5: `docs/configuration.md`, `packaging/policy.toml.example`, ADR-0008 and both delivery specs. The Windows copies of ADR-0008 and the specs, the macOS README and the macOS spec say the same and need committing too. Both libraries still build as 0.9.4 (`CMakeLists.txt` and `MARKETING_VERSION`): raise them to 0.9.5 before the release.
+3. Commit the corrected instructions for verifying a downloaded native Linux package in the .NET, Go, Java and Node documents. From 0.9.5 it is released from `main`, so they now give `--source-ref refs/heads/main` instead of the tag.
 
 ### Step 7. Verify
 

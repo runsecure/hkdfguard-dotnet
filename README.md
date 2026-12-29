@@ -565,8 +565,10 @@ loader then relies on path integrity:
 gh attestation verify <package file> \
     --repo runsecure/hkdfguard-native-linux \
     --signer-workflow runsecure/hkdfguard-native-linux/.github/workflows/release.yml \
-    --source-ref refs/tags/v<version>
+    --source-ref refs/heads/main
 ```
+
+0.9.4 was released from its tag: use `--source-ref refs/tags/v0.9.4` for it.
 
 ### Process hardening
 

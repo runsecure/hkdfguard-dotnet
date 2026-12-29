@@ -333,9 +333,14 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **Vault connections are held to more.** Plain `http` to `localhost` connects only to loopback
   addresses, and `RequireHttps` refuses it altogether. A unix socket is checked as a trusted file is
   (`SocketTrust`). CA certificates named by environment variables need `allowCaFromEnvironment`.
-  `Tls.RevocationMode` turns on revocation checks. HTTP tracing no longer sees the token. A mount path
-  that would reach Vault's own APIs is refused (`AllowReservedMountSegments`). A completed write is no
-  longer reported as failed when the token provider fails afterwards.
+  `Tls.RevocationMode` turns on revocation checks. HTTP tracing no longer sees the token. A completed
+  write is no longer reported as failed when the token provider fails afterwards.
+
+- **A Vault path that could reach Vault's own APIs is refused.** A mount path with a `sys`, `auth` or
+  `identity` segment throws `ArgumentException`, and so does such a secret path for KV version 1: in
+  `VaultClient`, the secret cache and the pipeline writer. If an engine really is mounted there, set
+  `AllowReservedMountSegments`; the mount path's first segment is refused even so. A cache lookup of such
+  a name throws rather than reporting the secret missing, so a collection doesn't go on to a later source.
 
 - **Secrets Manager over plain `http` is refused**, except on this machine.
 
