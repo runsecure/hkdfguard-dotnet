@@ -16,22 +16,10 @@ namespace HkdfGuard.Abstractions;
 /// are case-insensitive for ASCII letters only (see ProtectedConfigurationPurpose).
 /// </para>
 /// </summary>
-public interface IPipelineDataProtector : IDisposable
+public interface IPipelineDataProtector : IPipelineValueEncryptor, IDisposable
 {
     /// <summary>The version stamped on every value - the version this key will be registered under.</summary>
     public int KeyVersion { get; }
-
-    /// <summary>
-    /// Encrypts plaintext bound to <paramref name="secretIdentifier"/>, and formats the result via
-    /// the configured IEncryptedFormatProvider.
-    /// </summary>
-    /// <param name="plaintext">The secret to protect. Read-only, so it is not zeroed: the caller
-    /// owns it and should clear it once done (its UTF-8 copy inside this call is zeroed).</param>
-    /// <param name="secretIdentifier">The configuration key the value will be stored under (full
-    /// path, e.g. "ConnectionStrings:Admin"); Decrypt must name the same secret</param>
-    /// <returns>The formatted, encrypted string</returns>
-    /// <exception cref="ArgumentException">secretIdentifier is empty</exception>
-    public string Encrypt(ReadOnlySpan<char> plaintext, ReadOnlySpan<char> secretIdentifier);
 
     /// <summary>
     /// Parses and decrypts a formatted value directly into result, verifying it was encrypted for

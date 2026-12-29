@@ -31,6 +31,7 @@ ChaCha20-Poly1305.
 | `HkdfGuard.Native.Interop` | Loads the native library, with its load protections, and binds its C API |
 | `HkdfGuard.Native` | `NativeCryptoProviderFactory` (key files and native ephemeral keys) and `NativeSecretSource` |
 | `HkdfGuard.CryptoProvider.Managed` | In-memory keys, for managed ephemeral keys and the pipeline's `PipelineDataProtector` |
+| `HkdfGuard.CryptoProvider.PipelineAgent` | `PipelineAgent`, for a Linux pipeline whose DEK never enters .NET |
 
 DEKs from a store's pipeline are delivered to the host and wrapped there. See
 [Deliver a DEK from a pipeline to a host](how-to/deliver-a-dek.md). For certificate passwords,
@@ -95,6 +96,12 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **Signed DEK delivery.** `PipelineDataProtector.WriteDekAsync` feeds `hkdfguard seal-dek`. The
   host's `hkdfguard wrap --dek-envelope-file` accepts the envelope only from a signer its policy
   pins.
+- **A pipeline's DEK can stay out of .NET.** The new package `HkdfGuard.CryptoProvider.PipelineAgent`
+  drives the native library's `hkdfguard-pipeline` (0.9.5 or later, Linux only): its agent process
+  generates the DEK, encrypts each value, and seals the DEK to each host. The pipeline writers'
+  constructors now take an `IPipelineValueEncryptor`, which its `PipelineAgent` and every
+  `IPipelineDataProtector` are, so code that calls them needs only recompiling. See
+  [Keep the DEK out of the pipeline's process](how-to/deliver-a-dek.md#keep-the-dek-out-of-the-pipelines-process-linux).
 - **`NativeSecretSource`** for certificate passwords, on Linux only (macOS and Windows keep the
   certificate in the keychain or certificate store, which needs no password). Secret names
   are 1-64 lowercase `[a-z0-9._-]`.

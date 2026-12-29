@@ -8,7 +8,7 @@ namespace HkdfGuard.Pipeline.HashiCorpVault;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from one HashiCorp Vault KV
-/// secrets engine, encrypts each with an IPipelineDataProtector as soon as it is read, and writes
+/// secrets engine, encrypts each with an IPipelineValueEncryptor as soon as it is read, and writes
 /// them out as one file per secret - the folder layout <see cref="FilePerSecretCache"/> reads at
 /// runtime. It is independent of HkdfGuard.Cache.HashiCorpVault's runtime cache, and of any key
 /// ring. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
@@ -73,7 +73,7 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     /// that isn't one, an HttpMessageHandler that follows redirects without AllowRedirects, or TLS options
     /// that can't be read</exception>
     /// <exception cref="ArgumentOutOfRangeException">The KV version isn't one, or the timeout isn't positive</exception>
-    public HashiCorpVaultSecretPipelineWriter(Uri address, IVaultTokenSource tokenSource, IPipelineDataProtector protector,
+    public HashiCorpVaultSecretPipelineWriter(Uri address, IVaultTokenSource tokenSource, IPipelineValueEncryptor protector,
         IList<string> secretNames, HashiCorpVaultPipelineOptions? options = null,
         Microsoft.Extensions.Logging.ILogger? logger = null)
         : base(protector, secretNames, IsValidSecretName, (options ?? new HashiCorpVaultPipelineOptions()).DefaultKey)

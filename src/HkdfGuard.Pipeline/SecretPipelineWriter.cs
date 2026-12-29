@@ -61,7 +61,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     // rw-r--r--: what each file in a tar archive is unpacked as.
     private const UnixFileMode SecretFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 
-    private readonly IPipelineDataProtector _protector;
+    private readonly IPipelineValueEncryptor _protector;
 
     // The secrets to pull, by the store's name: each is read once, for its whole value and its keys.
     private readonly Dictionary<string, List<SecretRequest>> _requests = new(StringComparer.Ordinal);
@@ -84,7 +84,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, one whose
     /// file name another name could also make (see the class remarks), or two with the same file
     /// name, in any case; or defaultKey is empty or holds '#'</exception>
-    protected SecretPipelineWriter(IPipelineDataProtector protector, IList<string> secretNames, Func<string, bool> isValidSecretName,
+    protected SecretPipelineWriter(IPipelineValueEncryptor protector, IList<string> secretNames, Func<string, bool> isValidSecretName,
         string? defaultKey = null)
     {
         ArgumentNullException.ThrowIfNull(protector);

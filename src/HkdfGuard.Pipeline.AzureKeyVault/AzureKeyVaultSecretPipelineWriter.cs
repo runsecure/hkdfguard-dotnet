@@ -11,7 +11,7 @@ namespace HkdfGuard.Pipeline.AzureKeyVault;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from one Azure Key Vault,
-/// encrypts each with an IPipelineDataProtector as soon as it is read, and writes them out as one
+/// encrypts each with an IPipelineValueEncryptor as soon as it is read, and writes them out as one
 /// file per secret - the folder layout <see cref="FilePerSecretCache"/> reads at runtime. It is
 /// independent of HkdfGuard.Cache.AzureKeyVault's runtime cache, and of any key ring, with its own
 /// SecretClient. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
@@ -69,7 +69,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
     /// or credentials); or options log response content (which would log every secret's value) or
     /// set DisableChallengeResourceVerification (which would hand the bearer token to whatever the
     /// server's challenge names)</exception>
-    public AzureKeyVaultSecretPipelineWriter(Uri vaultUri, TokenCredential credential, IPipelineDataProtector protector,
+    public AzureKeyVaultSecretPipelineWriter(Uri vaultUri, TokenCredential credential, IPipelineValueEncryptor protector,
         IList<string> secretNames, SecretClientOptions? options = null)
         : base(protector, secretNames, IsValidSecretName)
     {

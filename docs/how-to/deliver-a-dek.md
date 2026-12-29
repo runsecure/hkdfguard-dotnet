@@ -236,6 +236,69 @@ clock passes the earlier envelope's time. The refusal says when that is. A pipel
 delivery after such a refusal must wait at least that long. Keep the sealing machine's clock
 right, and deliver a service's envelopes in the order they were sealed.
 
+### Keep the DEK out of the pipeline's process (Linux)
+
+In the steps above the DEK is in the .NET process's memory, which isn't locked, so it can reach swap or
+a crash dump. On a Linux runner, the native library's `hkdfguard-pipeline` tool (0.9.5 or later) can
+hold it instead: an agent process generates the DEK in locked memory, encrypts each value .NET sends
+it, and seals the DEK to your hosts itself. This replaces step 2's code and the sealing above. The
+rules for naming secrets, and the host's side, are the same.
+
+You need:
+
+- `hkdfguard-pipeline` on the runner. The
+  [installation guide](https://github.com/runsecure/hkdfguard-native-linux/blob/main/docs/installation.md)
+  puts it in `/usr/local/bin`; otherwise set `ToolPath`.
+- The `HkdfGuard.CryptoProvider.PipelineAgent` package, in place of `HkdfGuard.CryptoProvider.Managed`.
+- 4 MiB of lockable memory (`ulimit -l`; `docker run --ulimit memlock=...`).
+- `$XDG_RUNTIME_DIR`, or in `AgentFolder` another folder that only this user can change, all the way
+  up. Nothing beneath `/tmp` will do.
+- A hosts file, committed and changed only through review, since it decides who can read the release:
+
+  ```toml
+  # deploy/hosts.toml
+  [[hosts]]
+  name = "orders-01"
+  encapsulation_key = "orders.ek"   # relative to this file
+  fingerprint = "<64 hex>"          # what delivery-key create printed on the host
+  ```
+
+```csharp
+using HkdfGuard.Abstractions;
+using HkdfGuard.CryptoProvider.PipelineAgent;
+using HkdfGuard.Pipeline.AwsSecretsManager;
+
+await using var agent = await PipelineAgent.StartAsync(new PipelineAgentOptions
+{
+    ServiceName = "com.company.orders",
+    HostsFile = "deploy/hosts.toml",
+    KeyVersion = keyVersion,
+    Algorithm = AeadAlgorithm.Aes256Gcm, // or AeadAlgorithm.ChaCha20Poly1305
+}); // disposing it ends the agent and wipes the DEK, if nothing was exported
+
+using var writer = new AwsSecretsManagerSecretPipelineWriter(agent, // in the protector's place
+    ["prod/orders#db-password", "prod/orders#api-key"]);
+await writer.PullSecretsAsync();
+writer.WriteJsonSecrets("out/secrets.json");
+
+// Last: the agent ends with its one export. out/release must not exist yet.
+var release = await agent.ExportSealedAsync("out/release", new ExportSealedOptions
+{
+    ExpiresIn = TimeSpan.FromMinutes(15),
+    SigningKeyFile = "signer.key", // or SignerPublicKeyFile, to sign with a KMS or HSM
+});
+foreach (var host in release.Hosts)
+{
+    // Deliver host.EnvelopeFile and out/secrets.json to host.Name, and run hkdfguard wrap there, as above.
+}
+```
+
+In step 4, take the entry's values from `agent.KeyVersion` and `agent.Algorithm`.
+
+> **Security:** a secret's name is an argument of the tool's, which other accounts on the runner may be
+> able to read while it runs, and `out/release/manifest.json` lists every name. Its value goes only to
+> the tool's standard input.
+
 ## 3b. Deliver it in plaintext
 
 Where the host can't take envelopes, pipe the DEK straight to `wrap` on the host. Over SSH:
@@ -335,6 +398,8 @@ application's memory.
 | ... `ENVELOPE_EXPIRED` | The envelope outlived `--expires-in`, or `--expires-in` is longer than the host allows | Seal again, with `--expires-in` at or below the host's limit |
 | ... `ENVELOPE_REPLAYED` | An envelope as new or newer was already accepted for this service | Wait until the time the message names, then seal and deliver again |
 | `AuthenticationTagMismatchException` naming a version and an algorithm | The configured algorithm isn't the one the pipeline used, or the values and the key file come from different runs | Deploy the pipeline's `KeyFiles` entry with its key file and values |
+| `PipelineToolException` from `StartAsync`, naming `--agent-dir` or `RLIMIT_MEMLOCK` | The agent's folder, or one above it, can be changed by others (`/tmp` always can), or too little memory can be locked | Set `AgentFolder` to a private folder; raise the limit |
+| `FormatException` from `PullSecretsAsync`, with an agent | The value is over the 4096-character format limit, so no host could read it | Shorten it, or raise the limit in `FormatProvider` and on every host |
 
 The native library's [troubleshooting guide](https://github.com/runsecure/hkdfguard-native-linux/blob/main/docs/troubleshooting.md)
 lists every status and envelope reason code.

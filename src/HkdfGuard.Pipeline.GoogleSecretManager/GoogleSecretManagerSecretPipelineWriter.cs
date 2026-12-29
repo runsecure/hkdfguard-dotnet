@@ -15,7 +15,7 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from one Google Cloud
-/// project's Secret Manager, encrypts each with an IPipelineDataProtector as soon as it is read,
+/// project's Secret Manager, encrypts each with an IPipelineValueEncryptor as soon as it is read,
 /// and writes them out as one file per secret - the folder layout <see cref="FilePerSecretCache"/>
 /// reads at runtime. It is independent of HkdfGuard.Cache.GoogleSecretManager's runtime cache, and
 /// of any key ring, with its own client. Naming, encrypting, keeping and writing are
@@ -77,7 +77,7 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// digits, hyphens, dots and colons; or secretNames is empty, or holds a null, an ID Secret
     /// Manager can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or
     /// two with the same file name, in any case</exception>
-    public GoogleSecretManagerSecretPipelineWriter(CallInvoker callInvoker, string projectId, IPipelineDataProtector protector,
+    public GoogleSecretManagerSecretPipelineWriter(CallInvoker callInvoker, string projectId, IPipelineValueEncryptor protector,
         IList<string> secretNames)
         : base(protector, secretNames, IsValidSecretName)
     {
@@ -102,7 +102,7 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// <param name="allowPartial">See <see cref="SecretPipelineWriter.AllowPartial"/>.</param>
     /// <exception cref="ArgumentNullException">projectId, credential, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">As for the constructor</exception>
-    public static GoogleSecretManagerSecretPipelineWriter Create(string projectId, GoogleCredential credential, IPipelineDataProtector protector,
+    public static GoogleSecretManagerSecretPipelineWriter Create(string projectId, GoogleCredential credential, IPipelineValueEncryptor protector,
         IList<string> secretNames, bool allowPartial = false)
     {
         ArgumentNullException.ThrowIfNull(credential);
