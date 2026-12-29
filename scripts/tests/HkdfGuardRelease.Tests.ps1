@@ -115,6 +115,26 @@ try {
         Assert-HkdfGuardVersionUnpublished -PackageIds $ids -Version "1.2.4"
     }
 
+    # The build output the tests ran against
+    $built = Join-Path $repo "src/A/bin/Release/net10.0"
+    $object = Join-Path $repo "src/A/obj/A.txt"
+    New-Item -ItemType Directory -Force -Path $built, (Split-Path -Parent $object) | Out-Null
+    $assembly = Join-Path $built "A.dll"
+    Set-Content $object "object"
+    & {
+        function Invoke-HkdfGuardTest { param($RepoRoot) & $script:testRun }
+        foreach ($case in @{ Name = "changes a file"; Run = { Set-Content $assembly "tampered" } },
+            @{ Name = "adds a file"; Run = { Set-Content (Join-Path $built "B.dll") "added" } },
+            @{ Name = "removes a file"; Run = { Remove-Item $object } }) {
+            Set-Content $assembly "built"
+            $script:testRun = $case.Run
+            Refuses "a test run that $($case.Name)" "changed the build output" { Invoke-HkdfGuardTestUnchanged -RepoRoot $repo }
+        }
+        $script:testRun = { }
+        Invoke-HkdfGuardTestUnchanged -RepoRoot $repo
+        Write-Host "ok a test run that changes nothing"
+    }
+
     # The record
     Reset-Assets
     $approvals = '[{"state":"approved","environments":[{"name":"release"}],"user":{"login":"me"}},{"state":"approved","environments":[{"name":"nuget"}],"user":{"login":"me"}}]'

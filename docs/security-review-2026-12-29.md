@@ -193,7 +193,7 @@ The documentation describes these. They are listed so the decision is on record.
 | Node | N-1 to N-7; N-9 is now documented; N-8 and R-10 (`6106733`) |
 | Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 (`6bbc0bc` in Node, which was also missing CephFS, Lustre, GPFS and seven more); R-7 (`dbdaa3b` in Go, `c59ff78` in Node): decided that a KV version 1 name that could be Vault's own API raises an error in every binding, so a collection never answers with a later source's value. .NET, Java, Python and Ruby already did; Go and Node reported it missing; R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
 | Native | C-1, L-1, L-3 to L-7, W-1, W-3 to W-6, A-1 to A-4; L-2 (`b412bf6`): `rewrap` now swaps the two files in one step, checks the one that came out, and puts it back if it is newer. A lock was rejected: any account that can read the folder could hold it, and other programs would ignore it. On a filesystem that can't swap names, such as older ZFS, the small window remains, and the usage guide says so; R-14 (`82624cc`): the custom-action DLL is pinned by SHA-256, and both pins match the files in the published WiX package. The gate tests cover a swapped DLL, extra streams and changed file contents; they need Windows and were not run here; W-2 (`7a5ea82`): a rename that replaces a key file or delivery file is cancelled after one second if another account's lock holds it up, and the old file is kept; R-13 (`7a5ea82`): `status` and `retire --fingerprint` carry on with the software key store when the TPM is turned off, and say that the TPM wasn't checked. `retire` keeps the delivery files then, since a KEK on the TPM may need them. Both have a new test, `test_cli_unit`, which needs Windows and was not run here |
-| Release notes | R-15 to R-19 (not yet committed). R-16 and R-19 turned up more changes that weren't listed, and those are in the notes too. Two suspected Java changes were left out because 0.9.2 already behaved that way: the error for a key version the ring doesn't hold, and a minimum PBKDF2 iteration count |
+| Release notes | R-15 (`c87cee2`), R-16 (`1e62e5f`), R-17 (`b56c82d`), R-18 (`e234312`), R-19 (`1430eb3`). R-16 and R-19 turned up more changes that weren't listed, and those are in the notes too. Two suspected Java changes were left out because 0.9.2 already behaved that way: the error for a key version the ring doesn't hold, and a minimum PBKDF2 iteration count |
 
 Three of these still need a run on the real platform:
 
@@ -234,14 +234,19 @@ Done. `test_cli_unit` simulates a TPM that is turned off. To confirm R-13 on a r
 
 ### Step 6. Correct the release notes (R-15 to R-19)
 
-1. Commit the corrected notes.
-2. Commit the Linux documents that now say sealed secrets come with 0.9.5: `docs/configuration.md`, `packaging/policy.toml.example`, ADR-0008 and both delivery specs. The Windows copies of ADR-0008 and the specs, the macOS README and the macOS spec say the same and need committing too. Both libraries still build as 0.9.4 (`CMakeLists.txt` and `MARKETING_VERSION`): raise them to 0.9.5 before the release.
-3. Commit the corrected instructions for verifying a downloaded native Linux package in the .NET, Go, Java and Node documents. From 0.9.5 it is released from `main`, so they now give `--source-ref refs/heads/main` instead of the tag.
+Done. The documents also now agree that sealed secrets come with 0.9.5 on Linux, macOS and Windows, and the .NET, Go, Java and Node documents give the right command for verifying a native Linux package.
+
+One thing is left before the 0.9.5 release: get the version change from 0.9.4 to 0.9.5 in the Windows `CMakeLists.txt` and the macOS Xcode project onto `main`.
 
 ### Step 7. Verify
 
-1. Add a regression test for each fix.
-2. Run the native suites on macOS and Windows. The recheck could not. The .NET, Java, Node and Python suites have since passed on Linux (arm64), without the tests that need a provisioned library or a real secret store. On a machine with two cores, one Java test (`RemoteSecretCacheTest.aWaiterOnAFailedFetch_GetsTheSameFailure`) needs `-Djava.util.concurrent.ForkJoinPool.common.parallelism=4`.
+The fixes were checked for a regression test, and the missing ones were added. Each new test for a binding, and for the native Linux and macOS build scripts, was confirmed to fail when its fix is taken out. What is left:
+
+1. Run the native suites on macOS and Windows; the recheck could not. On Windows, look at `test_cli_unit` first. Its new checks for W-3 and R-13 have not been compiled or run, and the R-13 checks no longer skip on a machine without a TPM, such as a CI runner.
+2. Run the native Linux workflow once. Its new step for L-6, which needs root, has not been run.
+3. Two fixes still have only part of their code tested. For L-1, nothing tests that the PKCS#11 provider's protection check asks how the key was generated; that needs SoftHSM2. For W-1, a test can't tell which of two reads supplied the stored limit.
+
+The .NET, Java, Node and Python suites have since passed on Linux (arm64), without the tests that need a provisioned library or a real secret store. On a machine with two cores, one Java test (`RemoteSecretCacheTest.aWaiterOnAFailedFetch_GetsTheSameFailure`) needs `-Djava.util.concurrent.ForkJoinPool.common.parallelism=4`.
 
 ## Not covered
 

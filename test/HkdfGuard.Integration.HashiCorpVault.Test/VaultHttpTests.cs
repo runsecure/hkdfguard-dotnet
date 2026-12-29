@@ -81,6 +81,9 @@ public class VaultHttpTests
         Assert.Equal(TimeSpan.FromMinutes(5), handler.PooledConnectionLifetime);
         Assert.Equal(SslProtocols.Tls12 | SslProtocols.Tls13, handler.SslOptions.EnabledSslProtocols);
         Assert.False(VaultHttp.FollowsRedirects(handler));
+        // Its own way of connecting, which keeps plain http on this machine.
+        Assert.NotNull(handler.ConnectCallback);
+        Assert.False(VaultHttp.HasOwnConnectCallback(handler));
     }
 
     [Fact]

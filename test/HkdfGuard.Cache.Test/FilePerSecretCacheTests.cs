@@ -444,5 +444,7 @@ public sealed class FilePerSecretCacheTests : IDisposable
 
         Assert.False(cache.TryGetMaxDecryptedLength("\u212Aey", out _));
         Assert.Equal(0, cache.Decrypt("\u212Aey", new byte[16]));
+        // The name is checked before anything else, so not even a cancelled token matters.
+        Assert.Equal(0, await cache.DecryptAsync("\u212Aey", new byte[16].AsMemory(), new CancellationToken(canceled: true)));
     }
 }

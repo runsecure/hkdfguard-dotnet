@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security;
 using System.Text;
 using HkdfGuard.Native.Interop.Internal;
+using HkdfGuard.Native.Interop.Test.TestHelpers;
 
 namespace HkdfGuard.Native.Interop.Test;
 
@@ -119,5 +120,25 @@ public class ElfVersionNoteTests
         }
 
         Assert.Throws<SecurityException>(() => ElfDependencies.ReadVersionNote(path));
+    }
+
+    [LinuxFact]
+    public void TheVersionAFileStates_Decides_BeforeAnyPackageRecord()
+    {
+        // Nothing owns this file, so its package's version would refuse it either way.
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, Image(4, VersionNote("0.9.5")));
+            LinuxLibraryVersion.Verify(path, path);
+
+            File.WriteAllBytes(path, Image(4, VersionNote("0.9.3")));
+            var ex = Assert.Throws<SecurityException>(() => LinuxLibraryVersion.Verify(path, path));
+            Assert.Contains("older than the minimum", ex.Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }
