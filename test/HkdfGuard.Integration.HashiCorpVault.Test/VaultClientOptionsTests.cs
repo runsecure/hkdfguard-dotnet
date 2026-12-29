@@ -223,6 +223,31 @@ public class VaultClientOptionsTests
     }
 
     [Fact]
+    public async Task AUnixAddress_TakesAHandlerFromCreateHandler_ButReplacesNoOtherConnectCallback()
+    {
+        var protector = await ProtectorAsync();
+        using var handler = VaultHttp.CreateHandler();
+        var options = new VaultClientOptions
+        {
+            Address = new Uri("unix:///nonexistent/hkdfguard-test.sock"),
+            HttpMessageHandler = handler,
+            Retry = { RetryMax = 0 },
+        };
+
+        using var client = new VaultClient(protector, options);
+        // The client's own callback now, which another client doesn't replace.
+        var refused = Assert.Throws<ArgumentException>(() => new VaultClient(protector, options));
+        Assert.Contains("a connect callback", refused.Message);
+
+        var e = await Assert.ThrowsAsync<HttpRequestException>(() => client.ReadAsync("sys/health"));
+        Assert.IsType<FileNotFoundException>(e.InnerException); // the socket was looked for
+
+        using var custom = VaultHttp.CreateHandler();
+        custom.ConnectCallback = (_, _) => throw new IOException("the application's own");
+        Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions { Address = options.Address, HttpMessageHandler = custom }));
+    }
+
+    [Fact]
     public async Task AUnixAddress_ConnectsThroughTheSocket()
     {
         var protector = await ProtectorAsync();

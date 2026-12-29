@@ -21,6 +21,9 @@ namespace HkdfGuard.Cache.HashiCorpVault;
 /// matches them, and so are keys. A path that isn't one - segments of ASCII letters, digits, '-',
 /// '_' and '.', no segment "." or "..", at most <see cref="MaxSecretNameLength"/> characters, such as
 /// the configuration path "ConnectionStrings:Admin" - is reported missing without a call.
+/// With KV version 1, a path with the segment sys, auth or identity, which could be Vault's own API,
+/// fails with an ArgumentException, also without a call, unless
+/// <see cref="HashiCorpVaultSecretCacheOptions.AllowReservedMountSegments"/> is set.
 /// </para>
 /// <para>
 /// A secret that doesn't exist (404 with no errors, as Vault answers), whose latest version is

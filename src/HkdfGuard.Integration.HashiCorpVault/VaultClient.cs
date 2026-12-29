@@ -453,7 +453,7 @@ public sealed partial class VaultClient : IDisposable
 
         var sockets = VaultHttp.SocketsHandler(handler, unix ? "a unix socket address" : "TLS options");
         VaultTlsOptions.RequireUnstarted(sockets);
-        if (unix && supplied && sockets.ConnectCallback is not null)
+        if (unix && supplied && VaultHttp.HasOwnConnectCallback(sockets))
             throw VaultTlsOptions.Occupied("a connect callback");
 
         if (unix)

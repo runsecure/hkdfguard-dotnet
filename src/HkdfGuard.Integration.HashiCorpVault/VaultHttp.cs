@@ -206,6 +206,13 @@ public static class VaultHttp
         ConnectCallback = ConnectAsync,
     };
 
+    /// <summary>
+    /// Whether handler has a connect callback that isn't <see cref="CreateHandler"/>'s, which a unix
+    /// socket's can replace: it only keeps plain http on this machine, where a socket always is.
+    /// </summary>
+    internal static bool HasOwnConnectCallback(SocketsHttpHandler handler)
+        => handler.ConnectCallback is { } callback && callback != ConnectAsync;
+
     // SocketsHttpHandler's own connect, except that a plain http request to a loopback name is
     // connected only to loopback addresses. IsLoopback resolved the name when the address was
     // checked, and what it resolves to can have changed since.

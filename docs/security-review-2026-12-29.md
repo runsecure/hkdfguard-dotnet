@@ -131,32 +131,19 @@ The version check reads the version from dpkg or rpm. The documented `COPY --fro
 
 ### Go
 
-Paths are under `hkdfguard-go/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| R-3 | **Low to Medium.** With `AllowRedirects`, a plain-HTTP loopback listener that redirects to an HTTPS Vault on another host no longer works: the loopback check is applied to every hop | `internal/loopback/loopback.go:56`, used by both Vault modules | Verified, PoC | Check only plain-HTTP hops, or document that this is unsupported |
+None left.
 
 ### .NET
 
-Paths are under `hkdfguard-dotnet/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| R-6 | A Vault client on a unix socket now fails if given the library's own `VaultHttp.CreateHandler()`, because that handler sets a connect callback | `src/HkdfGuard.Integration.HashiCorpVault/VaultHttp.cs`, `VaultClient.cs:456-457` | Reported | Recognise the library's own callback, or document it |
-| R-7 | With KV version 1, a name such as `auth/jwt-key` now throws instead of reading as missing, so a collection never reaches a later source that holds it | `src/HkdfGuard.Cache.HashiCorpVault/HashiCorpVaultSecretCache.cs:158-166` | Verified (the exception); the effect in a collection is Reported | Decide whether it should read as missing, as in Go. Python behaves like .NET |
+None left.
 
 ### Java
 
-Paths are under `hkdfguard-java/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| R-8 | The managed provider now needs providers named `SunJCE` and `SUN`. A runtime without them fails, and this is undocumented | `hkdfguard-cryptoprovider-managed/.../AeadCryptoSession.java:423,437`, `AeadKeys.java:58` | Reported | Document it |
+None left.
 
 ### Python
 
-None left of its own. R-7 (under .NET) also affects it.
+None left.
 
 ### Node
 
@@ -179,7 +166,7 @@ Paths are under `hkdfguard-native-windows/`.
 | ID | Finding | Location | Status | Fix |
 |---|---|---|---|---|
 | W-2 | Opening a key file can no longer hang, but the rename that replaces it might still wait on another account's lock | `tools/hkdfguard_cli.cpp` (`ReplaceWrappedKeyFile`) | Plausible (needs a Windows test) | Test it, then bound the wait if needed |
-| R-13 | `status`, and `retire` without `--provider`, may fail every time on a host that uses a software key because TPM services are turned off | `src/kek_v2.cpp:153,859,891`, `tools/hkdfguard_cli.cpp:3252` | Plausible (needs a Windows test) | Report the TPM as unavailable and carry on when the key is a software one |
+| R-13 | `status`, and `retire` without `--provider`, may fail every time on a host that uses a software key because TPM services are turned off | `src/kek_v2.cpp:153,859,891`, `tools/hkdfguard_cli.cpp:3252` | Plausible (needs a Windows test). From the code, `status` fails on any error opening the TPM provider except "no TPM device", whatever the `KeyStoragePolicy` | Report the TPM as unavailable and carry on when the key is a software one |
 | R-14 | The MSI gate accepts the custom-action DLL on its signer's name alone. It runs as SYSTEM, so another DLL signed by WiX would pass. No way to exploit this was found | `scripts/Build-Msi.ps1:556` | Reported | Pin the DLL's SHA-256. Add gate tests for a swapped DLL, extra streams and changed file contents |
 
 ## Release notes to correct
@@ -191,7 +178,7 @@ The fixes made several breaking changes that the release notes omit or understat
 | R-15 | `hkdfguard-go` | `RequirePrivateSecrets` shipped in `v0.9.4` and is gone, so code that sets it won't compile. Key files that others can read are now refused. Both belong under "Breaking changes". Stricter Google project IDs and the newly refused filesystems are not listed either |
 | R-16 | `hkdfguard-java` | The README calls its upgrade section the list of breaking changes, but it omits all of this update's. It also still says an older Linux library loads, which is now refused |
 | R-17 | `hkdfguard-python` | Reserved Vault path segments and the `VAULT_CACERT*` variables now raise errors. `SSL_CERT_FILE` and `SSL_CERT_DIR` are ignored for Vault. Cluster filesystems are refused. `Utf8.encode_strict` is removed |
-| R-18 | `hkdfguard-dotnet` | KV version 1 secret paths containing `sys`, `auth` or `identity` are refused; only mount paths are mentioned |
+| R-18 | `hkdfguard-dotnet` | KV version 1 secret paths containing `sys`, `auth` or `identity` are refused, and a lookup of one raises an error; only mount paths are mentioned |
 | R-19 | `hkdfguard-native-linux` | Neither changelog says that the library now refuses PKCS#11 keys whose token does not report how they were generated, or that strict hardening fails without `/proc`. The line calling the library unchanged from 0.9.4 is corrected in the working tree |
 
 ## Documented behaviour to confirm
@@ -211,13 +198,13 @@ The documentation describes these. They are listed so the decision is on record.
 | Area | Removed |
 |---|---|
 | Medium | M-1, M-2, M-3, M-4, M-5, M-6, M-7, M-9; R-1 (`fae2522` in macOS, `621b8c8` in Go) |
-| Go | G-1, G-2, G-3, G-6, G-7, G-8, G-10; G-4 and G-5 (`a5e5121`); G-9 (`f8e917d`), also fixed in the AWS modules, `native` and a few settings parsers, which had the same gap; R-5 (`8fbbdaf`); R-4 (`762ef02`) |
-| .NET | D-1 to D-11, D-13; D-12 (`a7fe025`) |
-| Java | J-1 to J-4, J-6, J-7; J-5 (`7f61bc8`) for PEM keys. For PKCS#12 files it is documented instead: the JDK's own key store takes its ciphers from whichever provider is first |
+| Go | R-3 (not yet committed): with `AllowRedirects`, a plain-HTTP loopback listener can redirect to HTTPS on any host again. A redirect to plain HTTP elsewhere is still refused, and such a client is now held to the rule on `SSL_CERT_FILE` and `SSL_CERT_DIR` that HTTPS clients are; G-1, G-2, G-3, G-6, G-7, G-8, G-10; G-4 and G-5 (`a5e5121`); G-9 (`f8e917d`), also fixed in the AWS modules, `native` and a few settings parsers, which had the same gap; R-5 (`8fbbdaf`); R-4 (`762ef02`) |
+| .NET | D-1 to D-11, D-13; D-12 (`a7fe025`); R-6 (not yet committed) |
+| Java | R-8 (documented, not yet committed); J-1 to J-4, J-6, J-7; J-5 (`7f61bc8`) for PEM keys. For PKCS#12 files it is documented instead: the JDK's own key store takes its ciphers from whichever provider is first |
 | Ruby | B-1 to B-5, B-7; B-6 is now documented |
 | Python | P-1 to P-6, P-8 to P-13; P-7 (`5fcee7c`); R-9 (`5930577`); R-20 (`fae7ac7`), the same `SSLKEYLOGFILE` gap in the Azure Key Vault cache and pipeline writer, found while fixing R-9. For AWS, and Google's sign-in, it is documented instead: those SDKs make connections the library can't reach, and the AWS writer already trusts its environment |
 | Node | N-1 to N-7; N-9 is now documented; N-8 and R-10 (`6106733`) |
-| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 (not yet committed for Node, which was also missing CephFS, Lustre, GPFS and seven more); R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
+| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 (`6bbc0bc` in Node, which was also missing CephFS, Lustre, GPFS and seven more); R-7 (not yet committed): decided that a KV version 1 name that could be Vault's own API raises an error in every binding, so a collection never answers with a later source's value. .NET, Java, Python and Ruby already did; Go and Node reported it missing; R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
 | Native | C-1, L-1, L-3 to L-7, W-1, W-3 to W-6, A-1 to A-4 |
 
 Three of these still need a run on the real platform:
@@ -246,12 +233,18 @@ The two Windows areas the first version listed as "not reviewed again", the MSI 
 
 ### Step 3. Close the remaining security gaps in the bindings
 
-1. Commit the fix for X-1 in Node.
+Done.
 
 ### Step 4. Fix what the changes broke (R-3, R-6, R-7, R-8, R-13)
 
-1. Decide R-7 once for every binding that has the reserved-path guard.
-2. Test R-13 and W-2 on Windows before changing code.
+1. Commit the fixes for R-3 and R-7 in Go, R-7 in Node, R-6 in .NET and R-8 in Java.
+2. Test R-13 on Windows before changing code, on a test machine that has a TPM, from an elevated prompt:
+   1. Set `KeyStoragePolicy` to software only, and provision a KEK for a test service.
+   2. Run `hkdfguard.exe status --service-name <service>`. It should succeed.
+   3. Disable the TPM Base Services (`Set-Service TBS -StartupType Disabled; Stop-Service TBS`), restart, and run `status` again. If it exits with 1 and "cannot inspect the payload version 2 KEK", R-13 is confirmed. The error code in the message shows which status Windows returned.
+   4. Run `retire --service-name <service> --fingerprint <fingerprint>`, without and then with `--provider software`. From the code, the first should fail in the same way and the second should work, which is the workaround until this is fixed.
+   5. Set the service's startup type back and restart. Repeat with `ClassicalMode` set to `1`, which uses separate code.
+3. Test W-2 on Windows too. As another account that can read the key file, hold an opportunistic lock on it (`FSCTL_REQUEST_OPLOCK`) without acknowledging the break, and run `wrap --force`. If it doesn't return, W-2 is confirmed.
 
 ### Step 5. Finish the native items (L-2, R-14, M-8)
 

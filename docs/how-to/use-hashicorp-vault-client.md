@@ -80,7 +80,8 @@ A few rules keep these settings from reaching further than you meant:
 - **A handler you supply is never reconfigured behind your back.** If you pass
   `HttpMessageHandler`, the client sets TLS and unix-socket callbacks on it only where none is set
   already. It refuses rather than replace yours, or another client's on a shared handler, so give
-  each client a handler of its own.
+  each client a handler of its own. A handler fresh from `VaultHttp.CreateHandler()` is accepted for a
+  unix socket.
 - **`InsecureSkipVerify` (`VAULT_SKIP_VERIFY`) is logged and contained.** The client logs a warning
   whenever certificate verification is off, and refuses it for a handler you supply, where it would
   turn off verification for everything else that handler serves. `FromEnvironment` refuses
