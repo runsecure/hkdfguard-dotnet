@@ -152,7 +152,6 @@ Paths are under `hkdfguard-java/`.
 
 | ID | Finding | Location | Status | Fix |
 |---|---|---|---|---|
-| J-5 | PEM private keys are still decrypted by whichever provider is first. The managed sessions are fixed | `hkdfguard-options-certificate/.../PemKeys.java:137, 141, 248-249, 281` | Verified for the decryption | Request the provider by name, or document it |
 | R-8 | The managed provider now needs providers named `SunJCE` and `SUN`. A runtime without them fails, and this is undocumented | `hkdfguard-cryptoprovider-managed/.../AeadCryptoSession.java:423,437`, `AeadKeys.java:58` | Reported | Document it |
 
 ### Python
@@ -161,11 +160,7 @@ None left of its own. R-7 (under .NET) also affects it.
 
 ### Node
 
-Paths are under `hkdfguard-node/packages/`.
-
-| ID | Finding | Location | Status | Fix |
-|---|---|---|---|---|
-| X-1 | The network-filesystem list still lacks BeeGFS, OCFS2 and GFS2. The other bindings have added them | `securefile/src/unix.ts:309-312` | Verified | Add the same types |
+None left.
 
 ## Low findings, native libraries
 
@@ -208,6 +203,7 @@ The documentation describes these. They are listed so the decision is on record.
 - **Selecting a certificate by subject alone** picks the one that expires last, with no chain check. A thumbprint avoids this.
 - **Unknown Linux filesystem types count as local.** Affects every binding, including trusted files on a user-mounted disk (formerly B-6).
 - **The macOS certificate add-on for Node turns keychain prompts off for the whole process** during each operation (formerly N-9).
+- **In Java, other providers can still be handed a private key** when it comes from a PKCS#12 file, and when TLS signs with any key (formerly part of J-5). The Vault client's own PEM client key is also read by whichever provider is first, which is not documented.
 - **Some safer settings are opt-in:** HTTPS-only Vault connections, and revocation checks for a custom Vault CA in .NET.
 
 ## Findings removed in this update
@@ -216,12 +212,12 @@ The documentation describes these. They are listed so the decision is on record.
 |---|---|
 | Medium | M-1, M-2, M-3, M-4, M-5, M-6, M-7, M-9; R-1 (`fae2522` in macOS, `621b8c8` in Go) |
 | Go | G-1, G-2, G-3, G-6, G-7, G-8, G-10; G-4 and G-5 (`a5e5121`); G-9 (`f8e917d`), also fixed in the AWS modules, `native` and a few settings parsers, which had the same gap; R-5 (`8fbbdaf`); R-4 (`762ef02`) |
-| .NET | D-1 to D-11, D-13; D-12 (not yet committed) |
-| Java | J-1 to J-4, J-6, J-7 |
+| .NET | D-1 to D-11, D-13; D-12 (`a7fe025`) |
+| Java | J-1 to J-4, J-6, J-7; J-5 (`7f61bc8`) for PEM keys. For PKCS#12 files it is documented instead: the JDK's own key store takes its ciphers from whichever provider is first |
 | Ruby | B-1 to B-5, B-7; B-6 is now documented |
 | Python | P-1 to P-6, P-8 to P-13; P-7 (`5fcee7c`); R-9 (`5930577`); R-20 (`fae7ac7`), the same `SSLKEYLOGFILE` gap in the Azure Key Vault cache and pipeline writer, found while fixing R-9. For AWS, and Google's sign-in, it is documented instead: those SDKs make connections the library can't reach, and the AWS writer already trusts its environment |
 | Node | N-1 to N-7; N-9 is now documented; N-8 and R-10 (`6106733`) |
-| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 remains for Node only; R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
+| Several bindings | X-2 to X-5; R-11, fixed with R-2; X-1 (not yet committed for Node, which was also missing CephFS, Lustre, GPFS and seven more); R-12 (`762ef02` in Go, `005b3a0` in Java, `5cde2b9` in Windows native; .NET fixed on `feature/Synchronization` only) |
 | Native | C-1, L-1, L-3 to L-7, W-1, W-3 to W-6, A-1 to A-4 |
 
 Three of these still need a run on the real platform:
@@ -250,8 +246,7 @@ The two Windows areas the first version listed as "not reviewed again", the MSI 
 
 ### Step 3. Close the remaining security gaps in the bindings
 
-1. Commit the fix for D-12 in .NET.
-2. Then J-5 and X-1 for Node.
+1. Commit the fix for X-1 in Node.
 
 ### Step 4. Fix what the changes broke (R-3, R-6, R-7, R-8, R-13)
 
@@ -271,7 +266,7 @@ Do this before the next release of each repository, together with any breaking c
 ### Step 7. Verify
 
 1. Add a regression test for each fix.
-2. Run the Java test suite, and the native suites on macOS and Windows. The recheck could not. The .NET suite has since passed on Linux (arm64), without the tests that need a provisioned library or a real secret store, and so has the Python suite.
+2. Run the native suites on macOS and Windows. The recheck could not. The .NET, Java, Node and Python suites have since passed on Linux (arm64), without the tests that need a provisioned library or a real secret store. On a machine with two cores, one Java test (`RemoteSecretCacheTest.aWaiterOnAFailedFetch_GetsTheSameFailure`) needs `-Djava.util.concurrent.ForkJoinPool.common.parallelism=4`.
 
 ## Not covered
 
