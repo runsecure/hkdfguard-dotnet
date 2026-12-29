@@ -444,4 +444,15 @@ public class TrustedFileTests
         await Assert.ThrowsAsync<FileNotFoundException>(async () =>
             await TrustedFile.ReadAsync($"/hkdfguard-missing-{Guid.NewGuid():N}.enc", KeyFileTrust.AdministratorsOnly, Limit));
     }
+
+    // A stream's own buffer would keep a copy of the file, which nothing zeroes.
+    [Fact]
+    public void TheStream_HasNoBufferOfItsOwn()
+    {
+        using var folder = new TrustedTempDirectory();
+        using var stream = TrustedFile.OpenTrusted(folder.Write("secret", "value"), folder.Trust);
+
+        var strategy = typeof(FileStream).GetField("_strategy", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(stream)!;
+        Assert.DoesNotContain("Buffered", strategy.GetType().Name);
+    }
 }

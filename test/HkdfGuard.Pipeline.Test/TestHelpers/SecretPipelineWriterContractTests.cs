@@ -127,7 +127,7 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
     }
 
     [Fact]
-    public async Task MissingValues_AreAllReported_AndTheRestKept()
+    public async Task MissingValues_AreAllReported_AndTheRestKept_ButNotWritten()
     {
         SetKeys("db-login", """{"username":"app","empty":"","nothing":null,"nested":{"a":"b"},"list":[1]}""");
         SetText("plain", "not json");
@@ -143,9 +143,10 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
             + "db-login#nested, db-login#list, plain#key, trailing#key, array#key, blank.", ex.Message);
         Assert.Equal(["db-login__username"], writer.ProtectedSecrets.Keys);
 
-        // What was found is still written.
-        writer.WriteProtectedSecretFiles(Folder);
-        Assert.Equal(["db-login__username"], Directory.GetFiles(Folder).Select(Path.GetFileName));
+        // Kept to look at, but not delivered as if it were the whole set.
+        Assert.Throws<InvalidOperationException>(() => writer.WriteProtectedSecretFiles(Folder));
+        Assert.Throws<InvalidOperationException>(() => writer.WriteJsonSecrets(Path.Join(Folder, "secrets.json")));
+        Assert.False(Directory.Exists(Folder) && Directory.EnumerateFileSystemEntries(Folder).Any());
     }
 
     [Fact]

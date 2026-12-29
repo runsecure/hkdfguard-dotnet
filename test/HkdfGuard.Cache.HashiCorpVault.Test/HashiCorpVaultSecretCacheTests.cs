@@ -905,4 +905,28 @@ public class HashiCorpVaultSecretCacheTests
                 InnerHandler = inner;
         }
     }
+
+    [Fact]
+    public async Task APathThatReachesVaultsOwnApis_IsRefused_WithoutCallingVault()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => CreateAsync(options: h => new() { HttpMessageHandler = h, MountPath = "admin/sys" }));
+
+        var vault = new FakeVault { KvVersion = VaultKvVersion.V1, MountPath = "admin" };
+        var (cache, _) = await CreateAsync(vault, h => new() { HttpMessageHandler = h, KvVersion = VaultKvVersion.V1, MountPath = "admin" });
+        vault.SetData("team/sys/x", new() { ["value"] = "found" });
+        Assert.Throws<ArgumentException>(() => cache.Decrypt("team/sys/x", new byte[16]));
+        Assert.Empty(vault.UnexpectedRequests);
+
+        var (allowed, _) = await CreateAsync(vault, h => new()
+            { HttpMessageHandler = h, KvVersion = VaultKvVersion.V1, MountPath = "admin", AllowReservedMountSegments = true });
+        Assert.Equal("found", DecryptString(allowed, "team/sys/x"));
+    }
+
+    [Fact]
+    public async Task RequireHttps_RefusesLoopbackHttp()
+    {
+        var ring = await TestRing.CreateAsync();
+
+        Assert.Throws<ArgumentException>(() => NewCache(new Uri("http://127.0.0.1:8200"), ring, new() { RequireHttps = true }));
+    }
 }

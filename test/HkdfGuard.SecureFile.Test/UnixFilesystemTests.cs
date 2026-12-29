@@ -45,6 +45,15 @@ public class UnixFilesystemTests
     [InlineData(0x47504653u, "gpfs")]
     [InlineData(0x786f4256u, "vboxsf")]
     [InlineData(0xbacbacbcu, "vmhgfs")]
+    [InlineData(0x7c7c6673u, "prl_fs")]
+    [InlineData(0x19830326u, "beegfs")]
+    [InlineData(0x7461636fu, "ocfs2")]
+    [InlineData(0x01161970u, "gfs2")]
+    [InlineData(0x20030528u, "orangefs")]
+    [InlineData(0xaad7aaeau, "panfs")]
+    [InlineData(0xbeefdeadu, "snfs")]
+    [InlineData(0x61636673u, "acfs")]
+    [InlineData(0x013111a8u, "ibrix")]
     public void ALinuxNetworkFilesystem_IsRecognised(uint magic, string name)
         => Assert.Equal(new UnixFilesystem(UnixFilesystemKind.Network, name), Linux(magic));
 
@@ -100,4 +109,16 @@ public class UnixFilesystemTests
     [InlineData(Deployer)]
     public void AFilesystem_RootOrATrustedUserMounted_IsAccepted(uint user)
         => Assert.Equal(KeyFile, Resolve(KeyFile, new UnixFilesystem(UnixFilesystemKind.UserMounted, "fuse", user)));
+
+    // As s390x lays it out too: the magic's half of the word is the second one there.
+    [Theory]
+    [InlineData(0x6969UL, 0x6969u)]
+    [InlineData(0xffffffff_ff534d42UL, 0xff534d42u)] // sign-extended
+    public void TheMagic_IsReadFromTheWholeWord_InThisMachinesByteOrder(ulong word, uint magic)
+    {
+        var buffer = new byte[16];
+        System.Runtime.InteropServices.MemoryMarshal.Write(buffer, word);
+
+        Assert.Equal(magic, UnixFilesystem.MagicOf(buffer));
+    }
 }

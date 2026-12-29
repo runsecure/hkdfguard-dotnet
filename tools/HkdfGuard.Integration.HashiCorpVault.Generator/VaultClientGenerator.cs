@@ -366,11 +366,15 @@ public static partial class VaultClientGenerator
     // "/v1" + the path, its placeholders filled in - each escaped as one segment, the mount path with
     // options' or the default - as vault-client-go's strings.Replace(..., url.PathEscape(...)). Only
     // the mount path and a parameter named "path" (a secret's) may hold a '/'; any other names one
-    // thing, and a '/' in it would reach another endpoint, so it is refused (EscapeNameSegment).
+    // thing, and a '/' in it would reach another endpoint, so it is refused (EscapeNameSegment). A
+    // secrets engine's mount path, and a secret's path straight after it, are refused when they would
+    // reach Vault's own APIs.
     private static string PathExpression(OpenApiOperation operation, OpenApiParameter? mount, IReadOnlyDictionary<OpenApiParameter, string> names)
     {
         var parts = new List<string>();
         var literal = new StringBuilder("/v1");
+        var secrets = operation.Tag == "secrets";
+        var afterMount = false;
         foreach (Match match in Placeholder().Matches(operation.Path + "{}"))
         {
             literal.Append(match.Groups[1].Value);
@@ -378,14 +382,18 @@ public static partial class VaultClientGenerator
             if (name.Length == 0)
                 break;
 
+            var straightAfterMount = afterMount && literal.ToString() == "/";
             if (literal.Length > 0)
                 parts.Add(CSharp.Literal(literal.ToString()));
             literal.Clear();
+            afterMount = name == mount?.Name;
 
-            if (mount is not null && name == mount.Name)
-                parts.Add($"VaultClient.EscapePathSegment(VaultClient.MountPathOr(options, {CSharp.Literal(MountDefault(operation, mount))}))");
+            if (afterMount)
+                parts.Add($"VaultClient.EscapePathSegment(VaultClient.{(secrets ? "SecretsMountPathOr" : "MountPathOr")}(options, {CSharp.Literal(MountDefault(operation, mount!))}))");
             else if (names.FirstOrDefault(n => n.Key.In == "path" && n.Key.Name == name).Value is { } parameter)
-                parts.Add($"VaultClient.{(name == "path" ? "EscapePathSegment" : "EscapeNameSegment")}({parameter})");
+                parts.Add(name != "path" ? $"VaultClient.EscapeNameSegment({parameter})"
+                    : secrets && straightAfterMount ? $"VaultClient.EscapePathAfterMount({parameter}, options)"
+                    : $"VaultClient.EscapePathSegment({parameter})");
             else
                 throw new InvalidDataException($"Operation {operation.Id}'s path {operation.Path} has a placeholder {{{name}}} with no parameter.");
         }

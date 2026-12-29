@@ -12,7 +12,8 @@
        misconfiguration fails before any build work.
     2. Removes earlier Release output, so nothing stale is signed or packed.
     3. Restores the locked dependency graph, builds Release with -Version
-       stamped in, and runs the tests.
+       stamped in, and runs the tests - then fails if anything the build
+       produced is not what it was before they ran.
     4. Signs each project's assembly in bin\Release\<tfm>\ - the copy
        `dotnet pack` takes - and verifies it.
     5. Packs every project under src\ with --no-build into artifacts\packages.
@@ -80,8 +81,14 @@ Write-Ok "clean"
 
 # ---- 3. Build and test ------------------------------------------------------
 Write-Section "Building $Version"
-Invoke-HkdfGuardBuild -RepoRoot $RepoRoot -Version $Version -SkipTests:$SkipTests
-Write-Ok "built$(if (-not $SkipTests) { ' and tested' })"
+Invoke-HkdfGuardBuild -RepoRoot $RepoRoot -Version $Version -SkipTests
+Write-Ok "built"
+if (-not $SkipTests) {
+    # Test code and its dependencies run with write access to what is signed
+    # next, so nothing they changed may be.
+    Invoke-HkdfGuardTestUnchanged -RepoRoot $RepoRoot
+    Write-Ok "tested; the build output is unchanged"
+}
 
 # ---- 4. Sign the assemblies -------------------------------------------------
 Write-Section "Signing the assemblies"

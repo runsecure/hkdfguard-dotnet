@@ -186,7 +186,7 @@ public sealed class PipelineDataProtector : IPipelineDataProtector
             var session = Session;
             var aad = ProtectedConfigurationPurpose.AadFor(secretIdentifier);
             // On the stack, or pinned when too large: never somewhere the GC can copy it.
-            var byteCount = Encoding.UTF8.GetByteCount(plaintext);
+            var byteCount = Utf8Plaintext.GetPlaintextByteCount(plaintext, nameof(plaintext));
             Span<byte> plaintextBytes = byteCount <= ArrayUtility.MaxStackBytes
                 ? stackalloc byte[byteCount]
                 : ArrayUtility.AllocatePinned<byte>(byteCount);

@@ -157,7 +157,7 @@ public sealed partial class VaultClient
                 if (!IsSuccess(response.StatusCode) && path != HealthPath)
                     throw VaultResponseException.Create(response, content.WrittenSpan, request.Method, request.RequestUri!);
 
-                await RedactTokensAsync(content.WrittenWritableMemory, request.RequestUri!, sentToken, token).ConfigureAwait(false);
+                await RedactTokensAsync(content.WrittenWritableMemory, request.RequestUri!, sentToken, options?.Token is not null, token).ConfigureAwait(false);
 
                 return Parse<T>(content.WrittenSpan);
             }
@@ -184,7 +184,7 @@ public sealed partial class VaultClient
     // lookup reached by a path IsTokenLookup doesn't recognise). Every other token a response
     // carries is protected as it's read; this one comes back as plain data, which would leave a
     // token the caller only holds protected as an ordinary string on the heap.
-    private async ValueTask RedactTokensAsync(Memory<byte> body, Uri requestUri, string? sentToken, CancellationToken cancellationToken)
+    private async ValueTask RedactTokensAsync(Memory<byte> body, Uri requestUri, string? sentToken, bool overridden, CancellationToken cancellationToken)
     {
         var ids = FindDataIds(body.Span);
         if (ids.Count == 0)
@@ -196,13 +196,28 @@ public sealed partial class VaultClient
             return;
         }
 
-        var ownToken = Volatile.Read(ref _modifiers).Token is { } provider
-            ? await provider.GetTokenAsync(cancellationToken).ConfigureAwait(false)
+        // The token sent is the one captured as the request was made. Only a request sent with
+        // another token than the client's asks the client's provider, and its failure is no reason to
+        // report a request Vault has already carried out as failed.
+        var ownToken = overridden && Volatile.Read(ref _modifiers).Token is { } provider
+            ? await TryGetTokenAsync(provider, cancellationToken).ConfigureAwait(false)
             : null;
         foreach (var candidate in (string?[])[sentToken, ownToken == sentToken ? null : ownToken])
         {
             if (candidate is not null)
                 RedactIdsEqualTo(body.Span, ids, candidate);
+        }
+    }
+
+    private static async ValueTask<string?> TryGetTokenAsync(IVaultTokenProvider provider, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await provider.GetTokenAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
@@ -439,7 +454,8 @@ public sealed partial class VaultClient
         if (from.Scheme == Uri.UriSchemeHttps && location.Scheme != Uri.UriSchemeHttps)
             throw new VaultRedirectException(status, "the redirect would cause a protocol downgrade", location, request.Method, from);
         if (location.Scheme != Uri.UriSchemeHttps
-            && !(location.Scheme == Uri.UriSchemeHttp && (_options.AllowUnencryptedHttp || VaultHttp.IsLoopback(location))))
+            && !(location.Scheme == Uri.UriSchemeHttp && (_options.AllowUnencryptedHttp || VaultHttp.IsLoopback(location))
+                 && !(_options.RequireHttps && _options.Address.Scheme != "unix")))
             throw new VaultRedirectException(status, "the redirect would send the token over unencrypted http", location, request.Method, from);
         if (!IsRedirectServer(location))
             throw new VaultRedirectException(status, "the redirect leads to a server that is neither Vault's address nor one of RedirectHosts", location, request.Method, from);

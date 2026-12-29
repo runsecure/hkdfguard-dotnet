@@ -190,7 +190,7 @@ public class MacOsNativeLibraryLoaderTests
     [Fact]
     public void ChoosePath_PrefersTheSystemInstall_EvenWhenAUserInstallExists()
     {
-        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, Home);
+        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, Home, allowUserInstall: true);
 
         Assert.Equal(MacOsNativeLibraryLoader.SystemPath, path);
         Assert.True(isSystem);
@@ -203,7 +203,7 @@ public class MacOsNativeLibraryLoaderTests
     {
         var user = MacOsNativeLibraryLoader.UserPath(Home);
 
-        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(p => p == user ? Present : systemErrno, Home);
+        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(p => p == user ? Present : systemErrno, Home, allowUserInstall: true);
 
         Assert.Equal(user, path);
         Assert.False(isSystem);
@@ -218,7 +218,7 @@ public class MacOsNativeLibraryLoaderTests
         var probed = new List<string>();
 
         var ex = Assert.Throws<SecurityException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return errno; }, Home));
+            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return errno; }, Home, allowUserInstall: true));
 
         Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
         Assert.Contains($"errno {errno}", ex.Message);
@@ -229,7 +229,7 @@ public class MacOsNativeLibraryLoaderTests
     public void ChoosePath_WhenTheUserInstallCannotBeExamined_Refuses()
     {
         var ex = Assert.Throws<SecurityException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(p => p == MacOsNativeLibraryLoader.SystemPath ? ENOENT : EACCES, Home));
+            MacOsNativeLibraryLoader.ChoosePath(p => p == MacOsNativeLibraryLoader.SystemPath ? ENOENT : EACCES, Home, allowUserInstall: true));
 
         Assert.Contains(MacOsNativeLibraryLoader.UserPath(Home), ex.Message);
     }
@@ -238,7 +238,7 @@ public class MacOsNativeLibraryLoaderTests
     public void ChoosePath_WithNeitherInstallUsable_ThrowsNamingBothLocations()
     {
         var ex = Assert.Throws<DllNotFoundException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(_ => ENOENT, Home));
+            MacOsNativeLibraryLoader.ChoosePath(_ => ENOENT, Home, allowUserInstall: true));
 
         Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
         Assert.Contains(MacOsNativeLibraryLoader.UserPath(Home), ex.Message);
@@ -253,7 +253,7 @@ public class MacOsNativeLibraryLoaderTests
         var probed = new List<string>();
 
         var ex = Assert.Throws<DllNotFoundException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return p.EndsWith(".dylib") && !p.StartsWith('/') ? Present : ENOENT; }, home));
+            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return p.EndsWith(".dylib") && !p.StartsWith('/') ? Present : ENOENT; }, home, allowUserInstall: true));
 
         Assert.Equal([MacOsNativeLibraryLoader.SystemPath], probed);
         Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
@@ -263,10 +263,46 @@ public class MacOsNativeLibraryLoaderTests
     [Fact]
     public void ChoosePath_WithNoUsableAccountHome_StillUsesTheSystemInstall()
     {
-        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, null);
+        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, null, allowUserInstall: false);
 
         Assert.Equal(MacOsNativeLibraryLoader.SystemPath, path);
         Assert.True(isSystem);
+    }
+
+    [Fact]
+    public void ChoosePath_WithoutTheOptIn_RefusesAUserInstall_AndSaysHowToAllowIt()
+    {
+        var user = MacOsNativeLibraryLoader.UserPath(Home);
+
+        var ex = Assert.Throws<SecurityException>(() =>
+            MacOsNativeLibraryLoader.ChoosePath(p => p == user ? Present : ENOENT, Home, allowUserInstall: false));
+
+        Assert.Contains(user, ex.Message);
+        Assert.Contains("AllowMacUserInstall()", ex.Message);
+        Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
+    }
+
+    [Fact]
+    public void ChoosePath_WithoutTheOptIn_StillUsesTheSystemInstall_AndReportsNothingInstalled()
+    {
+        Assert.Equal((MacOsNativeLibraryLoader.SystemPath, true),
+            MacOsNativeLibraryLoader.ChoosePath(_ => Present, Home, allowUserInstall: false));
+        Assert.Throws<DllNotFoundException>(() => MacOsNativeLibraryLoader.ChoosePath(_ => ENOENT, Home, allowUserInstall: false));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)] // allowed before it was loaded: nothing left to change
+    public void AllowUserInstall_BeforeTheLibraryIsLoaded_OrAgain_IsAccepted(bool allowed, bool loaded)
+        => Assert.True(MacOsNativeLibraryLoader.AllowUserInstall(allowed, loaded));
+
+    [Fact]
+    public void AllowUserInstall_OnceTheLibraryIsLoadedWithoutIt_Throws()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => MacOsNativeLibraryLoader.AllowUserInstall(allowed: false, loaded: true));
+
+        Assert.Contains("already loaded", ex.Message);
     }
 
     // --- The library's version ------------------------------------------------------------------

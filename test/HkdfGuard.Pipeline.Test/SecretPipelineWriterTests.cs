@@ -59,6 +59,49 @@ public sealed class SecretPipelineWriterTests : SecretPipelineWriterContractTest
     protected override Type ReadFailure => typeof(HttpRequestException);
 
     [Fact]
+    public async Task AnIncompleteSet_IsWritten_OnlyWithAllowPartial_OrOnceAPullFindsEverything()
+    {
+        SetText("found", "value");
+        using var strict = new FakeWriter(Protector, ["found", "absent"], _store);
+        using var partial = new FakeWriter(Protector, ["found", "absent"], _store) { AllowPartial = true };
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => strict.PullSecretsAsync());
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => partial.PullSecretsAsync());
+
+        var refused = Assert.Throws<InvalidOperationException>(() => strict.WriteProtectedSecretFiles(Folder));
+        Assert.Contains("no value for 1 of", refused.Message);
+        Assert.Contains("AllowPartial", refused.Message);
+        partial.WriteProtectedSecretFiles(Folder);
+        Assert.Equal(["found"], Directory.GetFiles(Folder).Select(Path.GetFileName));
+
+        SetText("absent", "now there");
+        await strict.PullSecretsAsync();
+        strict.WriteProtectedSecretFiles(Folder);
+        Assert.Equal(["absent", "found"], Directory.GetFiles(Folder).Select(Path.GetFileName).Order());
+    }
+
+    // Creating a folder follows the links above it, so they are checked before, not after.
+    [Fact]
+    public async Task OnLinuxAndMacOs_NothingIsCreated_BeneathAFolderSomeoneElseCouldHavePlantedALinkIn()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        SetText("api-key", "value");
+        using var writer = CreateWriter("api-key");
+        await writer.PullSecretsAsync();
+        var target = Path.Join(Folder, "elsewhere");
+        CreateFolder(target);
+        var shared = Path.Join(Folder, "shared");
+        CreateFolder(shared);
+        File.SetUnixFileMode(shared, File.GetUnixFileMode(shared) | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite);
+        Directory.CreateSymbolicLink(Path.Join(shared, "out"), target);
+
+        Assert.Throws<IOException>(() => writer.WriteProtectedSecretFiles(Path.Join(shared, "out", "new", "secrets")));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+    }
+
+    [Fact]
     public async Task WritingAgain_ReplacesEachFile_AndLeavesNoTemporaryFileBehind()
     {
         SetText("api-key", "first");

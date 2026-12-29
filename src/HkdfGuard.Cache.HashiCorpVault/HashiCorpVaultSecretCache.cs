@@ -79,6 +79,7 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
     private readonly string[] _dataPath;
     private readonly string[] _envelopePath;
     private readonly string _defaultKey;
+    private readonly bool _allowReservedSegments;
 
     /// <param name="address">Vault's address, e.g. https://vault.example.com:8200 - the same value
     /// as VAULT_ADDR. Must be https, except on a loopback address (a local Vault Agent or dev server).
@@ -107,9 +108,10 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
         ArgumentNullException.ThrowIfNull(tokenProvider);
         ArgumentNullException.ThrowIfNull(tokenProtector);
         options ??= new HashiCorpVaultSecretCacheOptions();
-        var apiBase = VaultHttp.ApiBase(address);
+        var apiBase = VaultHttp.ApiBase(address, options.RequireHttps);
 
         VaultHttp.CheckSettings(options.MountPath, options.Namespace, options.Timeout, options.RetryCount, options.RetryDelay, nameof(options));
+        VaultHttp.CheckSecretsMountPath(options.MountPath, options.AllowReservedMountSegments, nameof(options));
         if (!IsValidKey(options.DefaultKey))
             throw new ArgumentException($"The default key '{options.DefaultKey}' isn't a key: 1-{MaxKeyLength} printable ASCII characters other than space, '!' and '#'.", nameof(options));
         if (!Enum.IsDefined(options.KvVersion))
@@ -125,6 +127,8 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
         _retryDelay = options.RetryDelay;
         _namespace = options.Namespace;
         _defaultKey = options.DefaultKey;
+        // KV version 2 puts data/ between the mount path and the secret's.
+        _allowReservedSegments = options.AllowReservedMountSegments || options.KvVersion == VaultKvVersion.V2;
         (_readPrefix, _dataPath, _envelopePath) = options.KvVersion == VaultKvVersion.V2
             ? ($"{options.MountPath}/data/", new[] { "data", "data" }, new[] { "data", "metadata" })
             : ($"{options.MountPath}/", new[] { "data" }, new[] { "data" });
@@ -149,7 +153,17 @@ public sealed class HashiCorpVaultSecretCache : RemoteSecretCache, IDisposable
     protected override string DefaultKey => _defaultKey;
 
     /// <inheritdoc/>
-    protected override bool IsValidName(string name) => IsValidSecretName(name);
+    /// <exception cref="ArgumentException">name has a segment that would reach Vault's own APIs if the
+    /// mount path were a namespace, without AllowReservedMountSegments</exception>
+    protected override bool IsValidName(string name)
+    {
+        if (!IsValidSecretName(name))
+            return false;
+        // Refused aloud, not reported as missing: the secret may well exist.
+        if (!VaultHttp.IsAllowedSecretPathAfterMount(name, _allowReservedSegments))
+            throw new ArgumentException("The secret's path has a segment that is Vault's own API (sys, auth or identity), which it calls if the mount path before it is a namespace; set AllowReservedMountSegments if the mount path really is a secrets engine.", nameof(name));
+        return true;
+    }
 
     /// <inheritdoc/>
     protected override void Fetch(string name, SecretValueSink value)

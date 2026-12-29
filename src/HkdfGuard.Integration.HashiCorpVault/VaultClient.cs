@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using HkdfGuard.Abstractions;
+using HkdfGuard.SecureFile;
 using Microsoft.Extensions.Logging;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
@@ -303,6 +304,22 @@ public sealed partial class VaultClient : IDisposable
     internal static string MountPathOr(VaultRequestOptions? options, string defaultMountPath)
         => options?.MountPath?.Trim('/') is { Length: > 0 } mountPath ? mountPath : defaultMountPath;
 
+    // MountPathOr, for a secrets engine: a mount path that would reach Vault's own APIs is refused.
+    internal static string SecretsMountPathOr(VaultRequestOptions? options, string defaultMountPath)
+    {
+        var mountPath = MountPathOr(options, defaultMountPath);
+        VaultHttp.CheckSecretsMountPath(mountPath, options?.AllowReservedMountSegments ?? false, nameof(options));
+        return mountPath;
+    }
+
+    // EscapePathSegment, for a secret's path that goes straight after its engine's mount path.
+    internal static string EscapePathAfterMount(string value, VaultRequestOptions? options, [CallerArgumentExpression(nameof(value))] string? paramName = null)
+        => VaultHttp.IsAllowedSecretPathAfterMount(value, options?.AllowReservedMountSegments ?? false)
+            ? EscapePathSegment(value, paramName)
+            : throw new ArgumentException(
+                "The path has a segment that is Vault's own API (sys, auth or identity), which it calls if the mount path before it is a namespace; set AllowReservedMountSegments if the mount path really is a secrets engine.",
+                paramName);
+
     // For the generated methods: a mount path or a secret's path, which may be several segments -
     // sent as one, its '/' escaped, which Vault decodes (as vault-client-go's url.PathEscape). A "."
     // or ".." segment anywhere in it is refused. Alone, escaping leaves it as it is and System.Uri
@@ -398,6 +415,8 @@ public sealed partial class VaultClient : IDisposable
     private static string BaseAddress(VaultClientOptions options)
     {
         var address = options.Address ?? throw new ArgumentException("Vault's address is required.", nameof(options));
+        if (options.RequireHttps && options.AllowUnencryptedHttp)
+            throw new ArgumentException("RequireHttps and AllowUnencryptedHttp can't both be set.", nameof(options));
         if (!address.IsAbsoluteUri)
             throw new ArgumentException($"Vault's address {VaultHttp.Redacted(address)} isn't absolute, e.g. https://vault.example.com:8200.", nameof(options));
 
@@ -408,6 +427,8 @@ public sealed partial class VaultClient : IDisposable
             return "http://localhost";
         }
 
+        if (options.RequireHttps && address.Scheme != Uri.UriSchemeHttps)
+            throw new ArgumentException($"Vault's address {VaultHttp.Redacted(address)} must be https: RequireHttps is set.", nameof(options));
         if (address.Scheme != Uri.UriSchemeHttps
             && !(address.Scheme == Uri.UriSchemeHttp && (options.AllowUnencryptedHttp || VaultHttp.IsLoopback(address))))
             throw new ArgumentException(
@@ -437,12 +458,18 @@ public sealed partial class VaultClient : IDisposable
 
         if (unix)
         {
-            var endPoint = new UnixDomainSocketEndPoint(UnixSocketPath(options.Address));
+            var socketPath = UnixSocketPath(options.Address);
+            _ = new UnixDomainSocketEndPoint(socketPath); // refuses a path too long for a socket's now, not at the first request
+            var trust = options.SocketTrust ?? KeyFileTrust.AdministratorsOnly;
             sockets.ConnectCallback = async (_, cancellationToken) =>
             {
                 var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 try
                 {
+                    // Whoever listens there is sent the token. Checked by path and then connected to by
+                    // path: with every folder above it only trusted principals can change, nobody
+                    // else can put another socket there in between.
+                    var endPoint = new UnixDomainSocketEndPoint(TrustedFile.VerifySocket(socketPath, trust));
                     await socket.ConnectAsync(endPoint, cancellationToken).ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
                 }

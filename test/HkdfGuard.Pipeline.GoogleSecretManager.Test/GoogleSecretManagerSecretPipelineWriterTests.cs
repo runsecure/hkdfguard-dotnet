@@ -225,6 +225,9 @@ public sealed class GoogleSecretManagerSecretPipelineWriterTests : SecretPipelin
         var credential = GoogleCredential.FromAccessToken("ya29.a-test-token");
         var writer = GoogleSecretManagerSecretPipelineWriter.Create(FakeSecretManager.ProjectId, credential, Protector, ["item"]);
         writer.Dispose();
+        Assert.False(writer.AllowPartial);
+        using (var partial = GoogleSecretManagerSecretPipelineWriter.Create(FakeSecretManager.ProjectId, credential, Protector, ["item"], allowPartial: true))
+            Assert.True(partial.AllowPartial);
 
         Assert.Throws<ArgumentNullException>(() => GoogleSecretManagerSecretPipelineWriter.Create(FakeSecretManager.ProjectId, null!, Protector, ["item"]));
         Assert.Throws<ArgumentException>(() => GoogleSecretManagerSecretPipelineWriter.Create("bad/project", credential, Protector, ["item"]));

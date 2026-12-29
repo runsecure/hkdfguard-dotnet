@@ -13,7 +13,8 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// honour DYLD_LIBRARY_PATH and the application directory; this loader replaces it.
 /// <list type="number">
 /// <item><b>Location.</b> The system install, <see cref="SystemDirectory"/>, is used whenever it
-/// exists; the per-user install, <c>~/.hkdfguard/v1</c>, only when there is no system install.
+/// exists; the per-user install, <c>~/.hkdfguard/v1</c>, only when there is no system install and
+/// the application opted in (<see cref="HkdfGuardNative.AllowMacUserInstall"/>).
 /// "~" is the effective user's home from the account database (getpwuid_r), never the HOME
 /// environment variable, which whoever starts the process could point anywhere.
 /// That order matters: anything running as the user can write to the user's home, so a per-user
@@ -126,6 +127,7 @@ internal static class MacOsNativeLibraryLoader
 
     private static readonly Lock Gate = new();
     private static IntPtr _handle;
+    private static bool _userInstallAllowed;
 
     /// <summary>The verified path the library was loaded from; null until it has been.</summary>
     internal static string? LoadedPath { get; private set; }
@@ -138,6 +140,25 @@ internal static class MacOsNativeLibraryLoader
 
     /// <summary>The per-user install's full path under <paramref name="homeDirectory"/>.</summary>
     internal static string UserPath(string homeDirectory) => $"{homeDirectory.TrimEnd('/')}/{UserDirectoryUnderHome}/{FileName}";
+
+    /// <summary>See <see cref="HkdfGuardNative.AllowMacUserInstall"/>.</summary>
+    /// <exception cref="InvalidOperationException">The library is already loaded, and the per-user install wasn't allowed.</exception>
+    internal static void AllowUserInstall()
+    {
+        lock (Gate)
+            _userInstallAllowed = AllowUserInstall(_userInstallAllowed, loaded: _handle != IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// The opt-in's rule: once the library is loaded, which install it came from is settled, so a
+    /// call that would have changed nothing does nothing, and one that would have is refused rather
+    /// than looking as if it took effect. Returns the new setting, which is always true.
+    /// </summary>
+    internal static bool AllowUserInstall(bool allowed, bool loaded)
+        => allowed || !loaded
+            ? true
+            : throw new InvalidOperationException(
+                "The HkdfGuard native library is already loaded: call HkdfGuardNative.AllowMacUserInstall() before the library is first used (the first key opened, or NativeProcessHardening.Apply).");
 
     /// <summary>
     /// Verifies and loads the installed library, once per process; later calls return the same
@@ -161,7 +182,7 @@ internal static class MacOsNativeLibraryLoader
             // substitute for it would then be the one answering "signature valid".
             RefuseShadowing(Environment.GetEnvironmentVariable, File.Exists);
 
-            var (path, isSystem) = ChoosePath(MacOsNative.Probe, MacOsNative.GetAccountHomeDirectory());
+            var (path, isSystem) = ChoosePath(MacOsNative.Probe, MacOsNative.GetAccountHomeDirectory(), _userInstallAllowed);
 
             // Taken before the first check and compared twice: every check below, and dlopen, looks
             // the path up again, and for a per-user install anything running as the user can
@@ -224,15 +245,17 @@ internal static class MacOsNativeLibraryLoader
     }
 
     /// <summary>
-    /// The system install if it exists, otherwise the user install if that exists. "Exists" is
+    /// The system install if it exists, otherwise the user install if that exists and is allowed. "Exists" is
     /// decided by lstat, so that "can't look" is never mistaken for "not there".
     /// </summary>
     /// <param name="probe">lstat's result for a path: 0 if it exists, else the errno.</param>
     /// <exception cref="DllNotFoundException">Neither exists.</exception>
-    /// <exception cref="SecurityException">An install location could not be examined.</exception>
+    /// <exception cref="SecurityException">An install location could not be examined, or there is only
+    /// a user install and <paramref name="allowUserInstall"/> is false.</exception>
     /// <param name="homeDirectory">The user's home from the account database; null if there is none,
     /// and then only the system install is considered.</param>
-    internal static (string Path, bool IsSystem) ChoosePath(Func<string, int> probe, string? homeDirectory)
+    /// <param name="allowUserInstall">Whether the application opted in to the user install.</param>
+    internal static (string Path, bool IsSystem) ChoosePath(Func<string, int> probe, string? homeDirectory, bool allowUserInstall)
     {
         if (IsPresent(SystemPath, probe, "system-wide"))
             return (SystemPath, true);
@@ -244,10 +267,15 @@ internal static class MacOsNativeLibraryLoader
 
         var user = UserPath(homeDirectory);
         if (IsPresent(user, probe, "per-user"))
-            return (user, false);
+        {
+            return allowUserInstall
+                ? (user, false)
+                : throw new SecurityException(
+                    $"The HkdfGuard native KMS library is installed only for this user, at '{user}', which is loaded only when the application opts in with HkdfGuardNative.AllowMacUserInstall() before it first uses the library: another process of this user could replace that library as it is loaded, so it is for developer machines. Install it system-wide, at '{SystemPath}', for production.");
+        }
 
         throw new DllNotFoundException(
-            $"The HkdfGuard native KMS library is not installed. Install it at '{SystemPath}' (system-wide) or '{user}' (this user); it is never loaded from anywhere else.");
+            $"The HkdfGuard native KMS library is not installed. Install it at '{SystemPath}' (system-wide), or - on a developer machine, with HkdfGuardNative.AllowMacUserInstall() - at '{user}' (this user); it is never loaded from anywhere else.");
     }
 
     /// <summary>

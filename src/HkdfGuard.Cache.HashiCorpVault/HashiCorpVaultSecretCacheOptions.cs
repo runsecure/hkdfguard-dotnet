@@ -18,6 +18,21 @@ public sealed class HashiCorpVaultSecretCacheOptions
     /// <summary>Where the KV secrets engine is mounted, e.g. "secret" (the default) or "kv/team-a".</summary>
     public string MountPath { get; init; } = "secret";
 
+    /// <summary>
+    /// Allows sys, auth and identity as a segment of <see cref="MountPath"/> after its first and, with
+    /// KV version 1, anywhere in a secret's path. Those are Vault's own APIs under a namespace given as
+    /// a path prefix, so they are refused unless a secrets engine really is mounted there (see
+    /// <see cref="VaultHttp.CheckSecretsMountPath"/>). A mount path whose first segment is one of them is
+    /// refused regardless. Default false.
+    /// </summary>
+    public bool AllowReservedMountSegments { get; init; }
+
+    /// <summary>
+    /// Refuses an http address even on loopback: another local user can listen there while the
+    /// Vault Agent is down, and would be sent the token. Default false.
+    /// </summary>
+    public bool RequireHttps { get; init; }
+
     /// <summary>The engine's version. Default <see cref="VaultKvVersion.V2"/>.</summary>
     public VaultKvVersion KvVersion { get; init; } = VaultKvVersion.V2;
 

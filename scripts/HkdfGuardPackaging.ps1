@@ -88,6 +88,18 @@ function Invoke-HkdfGuardTest {
     Invoke-Dotnet @("test", $solution, "--configuration", $script:HkdfGuardConfiguration, "--no-build", "-nologo")
 }
 
+# Invoke-HkdfGuardTest, then fails unless every file the build left under
+# src\*\bin and src\*\obj is as it was before: none changed, added or removed.
+function Invoke-HkdfGuardTestUnchanged {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    $before = Get-HkdfGuardFilesDigest -Root $RepoRoot -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $RepoRoot)
+    Invoke-HkdfGuardTest -RepoRoot $RepoRoot
+    $after = Get-HkdfGuardFilesDigest -Root $RepoRoot -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $RepoRoot)
+    if ($after -ne $before) {
+        throw "The tests changed the build output under src (digest $after, was $before), so it isn't signed."
+    }
+}
+
 # Every assembly built from this repository that ships: <Project>.dll in each
 # packable project's bin\Release\<tfm>\, for every target framework. Fails if
 # a project has none. Dependencies and framework assemblies are never listed.

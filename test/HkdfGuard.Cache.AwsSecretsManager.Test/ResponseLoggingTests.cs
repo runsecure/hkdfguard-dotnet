@@ -49,4 +49,40 @@ public class ResponseLoggingTests
             AWSConfigs.LoggingConfig.LogResponses = before;
         }
     }
+
+    [Theory]
+    [InlineData("http://secretsmanager.us-east-1.amazonaws.com", false)]
+    [InlineData("http://192.0.2.1:4566", false)]
+    [InlineData("http://localhost:4566", true)]
+    [InlineData("http://127.0.0.1:4566", true)]
+    [InlineData("https://vpce-1.secretsmanager.us-east-1.vpce.amazonaws.com", true)]
+    [InlineData(null, false)] // UseHttp, with the region's own endpoint
+    public async Task APlainHttpEndpoint_IsRefused_ExceptOnThisMachine(string? serviceUrl, bool accepted)
+    {
+        var ring = await TestRing.CreateAsync();
+        var config = new FakeSecretsManager().Config();
+        if (serviceUrl is null)
+            config.UseHttp = true;
+        else
+            config.ServiceURL = serviceUrl;
+
+        if (accepted)
+            new AwsSecretsManagerSecretCache(ring, config, FakeSecretsManager.Credentials).Dispose();
+        else
+            Assert.Equal("config", Assert.Throws<ArgumentException>(() => new AwsSecretsManagerSecretCache(ring, config, FakeSecretsManager.Credentials)).ParamName);
+    }
+
+    [Fact]
+    public async Task AnEndpointThatTurnsOutToBePlainHttp_IsSentNothing()
+    {
+        var ring = await TestRing.CreateAsync();
+        var aws = new FakeSecretsManager();
+        aws.SetString("item", "value");
+        var config = aws.Config();
+        config.EndpointProvider = new Amazon.Runtime.Endpoints.StaticEndpointProvider("http://192.0.2.1:4566");
+        using var client = new AwsSecretsManagerSecretCache(ring, config, FakeSecretsManager.Credentials);
+
+        Assert.Throws<InvalidOperationException>(() => client.Decrypt("item", new byte[16]));
+        Assert.Empty(aws.Gets);
+    }
 }

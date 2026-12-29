@@ -175,7 +175,11 @@ jobs:
           signers="$RUNNER_TEMP/release-signers"
           git show refs/remotes/origin/main:.github/release-signers > "$signers" \
             || { echo "::error::main has no .github/release-signers"; exit 1; }
-          git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG" \
+          # git picks the verifier from the signature itself, not from gpg.format:
+          # OpenPGP's and X.509's are replaced with a program that always fails,
+          # so only an SSH signature is ever accepted.
+          git -c gpg.format=ssh -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false \
+            -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG" \
             || { echo "::error::$TAG is not signed by a key in main's .github/release-signers"; exit 1; }
           named="$(git cat-file tag "refs/tags/$TAG" | sed -n '/^$/q; s/^tag //p')"
           [ "$named" = "$TAG" ] \

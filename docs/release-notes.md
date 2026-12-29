@@ -11,8 +11,8 @@ ChaCha20-Poly1305.
 ### Host requirements
 
 - **The native library 0.9.4 or later** on every host: Linux, macOS and Windows. The loaders
-  refuse anything older on Windows and macOS. On Linux, an older library lacks the functions this
-  release calls, so it fails with `PlatformNotSupportedException`.
+  refuse anything older. On Linux the version is that of the dpkg or RPM package that owns the
+  library, and one no package owns is refused.
 - **Key files wrapped by 0.9.4.** Its wrapped payload records when the DEK was created. A key file
   or protected-secret file written by an earlier build fails with `InvalidDataException` (status
   -35, "must be wrapped again"). Deliver the DEK to `hkdfguard wrap` again, or redeploy.
@@ -192,8 +192,9 @@ non-zero unused bits) with `FormatException`, as the native library does.
 
 - **A Linux provider key can't bypass `TrustedFile`.** OpenSSL's own providers (`default`, `base`,
   `legacy`, `fips`, `null`) are refused. A `KeyUri` that is a file path is accepted only for
-  `tpm2`, and the file is read through `TrustedFile` first and must be a TPM key blob. A `file:`
-  URI is refused, and so is a `pkcs11:` URI holding `pin-value` anywhere.
+  `tpm2`, and the file is read through `TrustedFile` first and must be a TPM key blob. Any other
+  must use the provider's own URI scheme: `handle:` for `tpm2`, `pkcs11:` or the provider's name for
+  the rest. A `file:` URI is refused, and so is a `pkcs11:` URI holding `pin-value` anywhere.
 
 - **A disposed `NativeCryptoProvider` refuses new calls at once.** It admitted any call while
   another was in flight, so steady traffic kept a disposed key working.
@@ -320,6 +321,31 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **An escaped item in a template now always reads as literal text.** In a template source,
   `$${name}` reads as `${name}`. A value whose only items were escaped was returned with the `$$`
   still in it, because it wasn't run through the resolver; now it is.
+
+- **A per-user macOS install needs an opt-in.** It is loaded only after
+  `HkdfGuardNative.AllowMacUserInstall()`, since anything running as the user can replace it.
+
+- **An incomplete pull isn't written.** After `PullSecretsAsync` reports missing secrets, a pipeline
+  writer refuses to write unless `AllowPartial` is set. It also checks the folder above the output
+  before creating anything, so a link planted there can't have folders made elsewhere.
+
+- **Vault connections are held to more.** Plain `http` to `localhost` connects only to loopback
+  addresses, and `RequireHttps` refuses it altogether. A unix socket is checked as a trusted file is
+  (`SocketTrust`). CA certificates named by environment variables need `allowCaFromEnvironment`.
+  `Tls.RevocationMode` turns on revocation checks. HTTP tracing no longer sees the token. A mount path
+  that would reach Vault's own APIs is refused (`AllowReservedMountSegments`). A completed write is no
+  longer reported as failed when the token provider fails afterwards.
+
+- **Secrets Manager over plain `http` is refused**, except on this machine.
+
+- **Text with half a surrogate pair is refused** rather than encrypted as U+FFFD.
+
+- **More network filesystems and Windows groups are never trusted**: BeeGFS, OCFS2, GFS2, OrangeFS,
+  PanFS, StorNext, ACFS, Ibrix and Parallels shared folders; and shared accounts and groups such as
+  LOCAL SERVICE, NETWORK SERVICE, IIS_IUSRS and Power Users.
+
+- **A value provider's `ArgumentException` propagates** from `ResolvingProtectedCacheCollection`. It was
+  taken for a buffer that was too small, and the value was asked for again and again.
 
 ### Telemetry and logging
 

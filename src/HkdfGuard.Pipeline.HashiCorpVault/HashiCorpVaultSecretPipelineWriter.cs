@@ -80,9 +80,21 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     {
         ArgumentNullException.ThrowIfNull(tokenSource);
         options ??= new HashiCorpVaultPipelineOptions();
-        var apiBase = VaultHttp.ApiBase(address);
+        var apiBase = VaultHttp.ApiBase(address, options.RequireHttps);
 
         VaultHttp.CheckSettings(options.MountPath, options.Namespace, options.Timeout, options.RetryCount, options.RetryDelay, nameof(options));
+        VaultHttp.CheckSecretsMountPath(options.MountPath, options.AllowReservedMountSegments, nameof(options));
+        // KV version 2 puts data/ between the mount path and the secret's.
+        if (options.KvVersion != VaultKvVersion.V2)
+        {
+            foreach (var secretName in secretNames)
+            {
+                var separator = secretName.IndexOf(KeySeparator);
+                if (!VaultHttp.IsAllowedSecretPathAfterMount(separator < 0 ? secretName : secretName[..separator], options.AllowReservedMountSegments))
+                    throw new ArgumentException($"'{secretName}' has a segment that is Vault's own API (sys, auth or identity), which it calls if the mount path before it is a namespace; set AllowReservedMountSegments if the mount path really is a secrets engine.", nameof(secretNames));
+            }
+        }
+
         if (!Enum.IsDefined(options.KvVersion))
             throw new ArgumentOutOfRangeException(nameof(options), options.KvVersion, "The KV version must be V1 or V2.");
         VaultHttp.CheckRedirects(options.HttpMessageHandler, options.AllowRedirects, nameof(options));

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace HkdfGuard.SecureFile;
 
@@ -38,6 +39,12 @@ internal readonly record struct UnixFilesystem(UnixFilesystemKind Kind, string? 
     internal const uint MacOsIgnoreOwnership = 0x0020_0000; // MNT_IGNORE_OWNERSHIP
 
     /// <summary>
+    /// statfs's f_type, a word at the start of struct statfs on every 64-bit Linux, whose low 32 bits
+    /// are all the kernel sets. Read as a word, so it is right whichever half comes first.
+    /// </summary>
+    internal static uint MagicOf(ReadOnlySpan<byte> statfs) => (uint)MemoryMarshal.Read<ulong>(statfs);
+
+    /// <summary>
     /// Classifies a Linux filesystem by statfs's f_type; any type not known to be otherwise is local.
     /// </summary>
     /// <param name="mountUser">For FUSE, the user who mounted it, or null if that can't be found.</param>
@@ -64,6 +71,15 @@ internal readonly record struct UnixFilesystem(UnixFilesystemKind Kind, string? 
         0x47504653 => "gpfs",
         0x786f4256 => "vboxsf",
         0xbacbacbc => "vmhgfs",
+        0x7c7c6673 => "prl_fs",
+        0x19830326 => "beegfs",
+        0x7461636f => "ocfs2",
+        0x01161970 => "gfs2",
+        0x20030528 => "orangefs",
+        0xaad7aaea => "panfs",
+        0xbeefdead => "snfs",
+        0x61636673 => "acfs",
+        0x013111a8 => "ibrix",
         _ => null,
     };
 

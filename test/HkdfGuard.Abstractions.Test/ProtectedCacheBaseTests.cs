@@ -534,4 +534,23 @@ public class ProtectedCacheBaseTests
         Assert.Throws<KeyNotFoundException>(() => cache.Decrypt("item", new byte[16]));
         Assert.Throws<KeyNotFoundException>(() => cache.Decrypt("item", new char[16].AsSpan()));
     }
+
+    [Theory]
+    [InlineData("s3cret<")]
+    [InlineData(">s3cret")]
+    [InlineData("s3><cret")]
+    public void EncryptChars_RefusesHalfASurrogatePair_WithoutQuotingTheText_AndStillZeroesIt(string text)
+    {
+        // An attribute can't hold half a pair: it is stored as UTF-8.
+        text = text.Replace('<', '\uD800').Replace('>', '\uDC00');
+        var cache = new TestCache();
+        var plaintext = text.ToCharArray();
+
+        var e = Assert.Throws<ArgumentException>("plaintext", () => cache.StoreChars("item", plaintext));
+
+        Assert.DoesNotContain("s3", e.ToString().Split('\n')[0]);
+        Assert.Null(e.InnerException);
+        Assert.All(plaintext, c => Assert.Equal('\0', c));
+        cache.StoreChars("item", "a\uD83D\uDE00b\uD83D\uDE00".ToCharArray());
+    }
 }

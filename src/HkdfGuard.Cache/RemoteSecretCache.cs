@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 using Microsoft.Extensions.Logging;
 
 namespace HkdfGuard.Cache;
@@ -498,13 +499,14 @@ public sealed class SecretValueSink
     /// Encrypts text's UTF-8 bytes as the secret's whole value. The bytes are zeroed once encrypted;
     /// text itself is read-only and is left as it is.
     /// </summary>
+    /// <exception cref="ArgumentException">text is empty, or not valid UTF-16</exception>
     /// <exception cref="InvalidOperationException">The value was already set, or the fetch has returned</exception>
     public void SetText(ReadOnlySpan<char> text)
     {
         EnsureUnset(_secretEntryName);
 
         // On the stack, or pinned when too large: never somewhere the GC can copy it.
-        var byteCount = Encoding.UTF8.GetByteCount(text);
+        var byteCount = Utf8Plaintext.GetPlaintextByteCount(text, nameof(text));
         Span<byte> plaintext = byteCount <= ArrayUtility.MaxStackBytes
             ? stackalloc byte[byteCount]
             : ArrayUtility.AllocatePinned<byte>(byteCount);

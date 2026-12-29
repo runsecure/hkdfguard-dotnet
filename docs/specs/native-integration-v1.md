@@ -206,6 +206,8 @@ summary:
   "nothing is there" moves on; a path that can't be examined is refused.
 - Path integrity: every directory, every symlink followed component by component, and the file
   are root-owned and not group- or other-writable.
+- Version: the package owning the file, from dpkg's status database and then `/usr/bin/rpm`, is
+  0.9.4 or later. A file no package owns, or whose version can't be read, is refused.
 - Environment: every `LD_LIBRARY_PATH` directory and every path-named `LD_PRELOAD` / `LD_AUDIT`
   object passes the same checks, in both the start-up environment (`/proc/self/environ`) and the
   current one. Relative, empty and `$ORIGIN` entries are refused.
@@ -218,7 +220,8 @@ summary:
 **macOS** (`MacOsNativeLibraryLoader`, `MacOsNative`)
 
 - The system install wins whenever it exists; the per-user install is used only when there is
-  none. Home comes from `getpwuid_r`, never `HOME`. A failed or unexaminable system install
+  none and `HkdfGuardNative.AllowMacUserInstall()` was called before the library loaded, and is
+  otherwise refused. Home comes from `getpwuid_r`, never `HOME`. A failed or unexaminable system install
   never falls back.
 - No symlinks on the path; ownership and writability rules, with the stated exception for
   root-owned system directories.

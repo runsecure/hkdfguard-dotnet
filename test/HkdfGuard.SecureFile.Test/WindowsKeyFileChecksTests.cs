@@ -69,6 +69,28 @@ public class WindowsKeyFileChecksTests
     [InlineData("S-1-5-64-10")]  // NTLM Authentication
     [InlineData("S-1-18-1")]     // Authentication authority asserted identity
     [InlineData("S-1-5-80-0")]   // All Services
+    [InlineData("S-1-2-0")]      // LOCAL
+    [InlineData("S-1-2-1")]      // CONSOLE LOGON
+    [InlineData("S-1-3-0")]      // CREATOR OWNER
+    [InlineData("S-1-3-1")]      // CREATOR GROUP
+    [InlineData("S-1-3-4")]      // OWNER RIGHTS
+    [InlineData("S-1-5-1")]      // Dialup
+    [InlineData("S-1-5-10")]     // Self
+    [InlineData("S-1-5-12")]     // Restricted
+    [InlineData("S-1-5-17")]     // IUSR
+    [InlineData("S-1-5-19")]     // LOCAL SERVICE
+    [InlineData("S-1-5-20")]     // NETWORK SERVICE
+    [InlineData("S-1-5-33")]     // Write restricted
+    [InlineData("S-1-5-64-14")]  // SChannel Authentication
+    [InlineData("S-1-5-64-21")]  // Digest Authentication
+    [InlineData("S-1-5-1000")]   // Other Organization
+    [InlineData("S-1-5-32-547")] // Power Users
+    [InlineData("S-1-5-32-554")] // Pre-Windows 2000 Compatible Access
+    [InlineData("S-1-5-32-555")] // Remote Desktop Users
+    [InlineData("S-1-5-32-568")] // IIS_IUSRS
+    [InlineData("S-1-15-2-1")]   // All application packages
+    [InlineData("S-1-15-2-2")]   // All restricted application packages
+    [InlineData("S-1-18-2")]     // Service asserted identity
     [InlineData("S-1-5-21-1111111111-2222222222-3333333333-513")] // Domain Users (or a workstation's "None")
     [InlineData("S-1-5-21-1111111111-2222222222-3333333333-514")] // Domain Guests
     [InlineData("S-1-5-21-4444444444-5555555555-6666666666-515")] // Domain Computers, in another domain

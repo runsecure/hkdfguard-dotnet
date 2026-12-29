@@ -31,14 +31,14 @@ internal static unsafe partial class UnixNative
     private const int StatBufferSize = 256;
 
     // struct statfs, larger on macOS (2168 bytes) than on Linux (120).
-    // Linux, 64-bit: f_type is a word @0, whose low 32 bits - first, on every architecture .NET runs
-    // on here - are all the kernel sets. macOS arm64: f_owner u32 @56, f_flags u32 @64, f_fstypename char[16] @72.
+    // Linux, 64-bit: f_type is a word @0. macOS arm64: f_owner u32 @56, f_flags u32 @64, f_fstypename char[16] @72.
     private const int StatfsBufferSize = 4096;
 
     private const ushort FileTypeMask = 0xF000;  // S_IFMT
     private const ushort RegularFile = 0x8000;   // S_IFREG
     private const ushort DirectoryType = 0x4000; // S_IFDIR
     private const ushort SymbolicLink = 0xA000;  // S_IFLNK
+    private const ushort Socket = 0xC000;        // S_IFSOCK
     private const ushort PermissionMask = 0x0FFF;
 
     // Before any import here is resolved: libc.so.6 and libSystem are loaded only from the system.
@@ -170,7 +170,7 @@ internal static unsafe partial class UnixNative
     {
         var buffer = stackalloc byte[StatfsBufferSize];
         Statfs(path, buffer);
-        return UnixFilesystem.FromLinux(*(uint*)buffer, () =>
+        return UnixFilesystem.FromLinux(UnixFilesystem.MagicOf(new ReadOnlySpan<byte>(buffer, sizeof(ulong))), () =>
         {
             try
             {
@@ -249,6 +249,7 @@ internal static unsafe partial class UnixNative
             RegularFile => UnixFileType.RegularFile,
             DirectoryType => UnixFileType.Directory,
             SymbolicLink => UnixFileType.SymbolicLink,
+            Socket => UnixFileType.Socket,
             _ => UnixFileType.Other,
         };
         return new UnixFileStatus(uid, gid, (UnixFileMode)(mode & PermissionMask), type);

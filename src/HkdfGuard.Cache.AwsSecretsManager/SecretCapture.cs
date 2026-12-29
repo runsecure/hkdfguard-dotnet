@@ -4,6 +4,7 @@ using Amazon.Runtime.Internal;
 using Amazon.Runtime.Internal.Transform;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Cache.AwsSecretsManager;
 
@@ -47,6 +48,7 @@ internal sealed class SecretCaptureHandler : PipelineHandler
 {
     public override async Task<T> InvokeAsync<T>(IExecutionContext executionContext)
     {
+        AwsClientChecks.CheckEndpoint(executionContext.RequestContext.Request.Endpoint);
         var result = await base.InvokeAsync<T>(executionContext).ConfigureAwait(false);
 
         if (executionContext.RequestContext.OriginalRequest is CapturingGetSecretValueRequest request

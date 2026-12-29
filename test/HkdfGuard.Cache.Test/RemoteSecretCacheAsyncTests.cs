@@ -286,4 +286,15 @@ public class RemoteSecretCacheAsyncTests
         Assert.True(await collection.GetMaxDecryptedLengthAsync("local") >= Encoding.UTF8.GetByteCount("local value"));
         Assert.Equal(0, await collection.GetMaxDecryptedLengthAsync("in:valid"));
     }
+
+    [Fact]
+    public async Task AFetchedTextWithHalfASurrogatePair_IsRefused_WithoutQuotingIt()
+    {
+        var cache = await CreateAsync();
+        cache.OnFetch = (_, sink) => sink.SetText("s3cret\uD800");
+
+        var e = Assert.Throws<ArgumentException>(() => cache.Decrypt("item", new byte[16]));
+
+        Assert.DoesNotContain("s3cret", e.Message);
+    }
 }

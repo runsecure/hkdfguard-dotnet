@@ -430,7 +430,7 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
     /// Span&lt;char&gt; (e.g. via stackalloc) first, since a string's own backing buffer can't be
     /// safely cleared.
     /// </summary>
-    /// <exception cref="ArgumentException">plaintext is empty, or name is not valid UTF-16 - see <see cref="Encrypt"/></exception>
+    /// <exception cref="ArgumentException">plaintext is empty, or it or name is not valid UTF-16 - see <see cref="Encrypt"/></exception>
     /// <exception cref="InvalidOperationException">The ring has no key yet</exception>
     protected KeyTrackingValue EncryptChars(string name, Span<char> plaintext)
     {
@@ -438,7 +438,17 @@ public abstract class ProtectedCacheBase(IKeyRing keyRing) : IProtectedReadOnlyC
             throw new ArgumentException("An empty value cannot be cached: Decrypt reports a missing name as 0 bytes.", nameof(plaintext));
 
         // On the stack, or pinned when too large: never somewhere the GC can copy it.
-        var byteCount = Encoding.UTF8.GetByteCount(plaintext);
+        int byteCount;
+        try
+        {
+            byteCount = Utf8Plaintext.GetPlaintextByteCount(plaintext, nameof(plaintext));
+        }
+        catch
+        {
+            ArrayUtility.ZeroMemory(plaintext);
+            throw;
+        }
+
         Span<byte> plaintextBytes = byteCount <= ArrayUtility.MaxStackBytes
             ? stackalloc byte[byteCount]
             : ArrayUtility.AllocatePinned<byte>(byteCount);

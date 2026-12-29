@@ -155,6 +155,60 @@ public static class TrustedFile
     }
 
     /// <summary>
+    /// Refuses the unix domain socket at <paramref name="path"/> unless only the operating system's
+    /// administrators and <paramref name="trust"/> could have put it there: for a client about to send
+    /// a secret to whoever listens on it. On Linux and macOS it, and every folder above it, passes the
+    /// checks a trusted file does, but that anyone may be allowed to write to - connect to - the
+    /// socket itself. On Windows every folder above it does, so nobody else can have created or
+    /// replaced it.
+    /// </summary>
+    /// <param name="path">The socket's absolute path.</param>
+    /// <param name="trust">Who besides administrators is trusted; <see cref="KeyFileTrust.AdministratorsOnly"/> for no one.</param>
+    /// <returns>The path to connect to, with every symbolic link followed.</returns>
+    /// <exception cref="FileNotFoundException">Nothing is there.</exception>
+    /// <exception cref="UnauthorizedAccessException">Its location isn't trusted, or it isn't a socket.</exception>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty or not absolute, or <paramref name="trust"/> names a principal that can't be trusted.</exception>
+    /// <exception cref="PlatformNotSupportedException">Not Windows, Linux or an Apple silicon Mac.</exception>
+    [ExcludeFromCodeCoverage(Justification = "Dispatches to one platform's covered policy; exercised by the real-file tests.")]
+    public static string VerifySocket(string path, KeyFileTrust trust)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(trust);
+        if (OperatingSystem.IsWindows())
+        {
+            WindowsKeyFileChecks.VerifyNotRemote(path, Environment.CurrentDirectory);
+            var fullPath = Path.GetFullPath(path);
+            WindowsKeyFileChecks.VerifyPathForm(fullPath, new DriveInfo(Path.GetPathRoot(fullPath)!).DriveType);
+            VerifyWindowsFolders(fullPath, WindowsKeyFileChecks.TrustedPrincipals(trust));
+            return fullPath;
+        }
+
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            return UnixKeyFileChecks.ResolveTrusted(path, trust, UnixNative.GetStatusOrNull, UnixNative.ReadLink, UnixFileType.Socket);
+
+        throw new PlatformNotSupportedException("Trusted sockets are checked on Windows, Linux and macOS only.");
+    }
+
+    // Every folder above fullPath: changeable only by trusted, and not a link or junction.
+    [SupportedOSPlatform("windows")]
+    [ExcludeFromCodeCoverage(Justification = "Wires the covered WindowsKeyFileChecks policy to real folders; exercised by the Windows-only real-file tests.")]
+    private static void VerifyWindowsFolders(string fullPath, System.Security.Principal.SecurityIdentifier[] trusted)
+    {
+        for (var folder = new FileInfo(fullPath).Directory; folder is not null; folder = folder.Parent)
+        {
+            var security = folder.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            if (folder.Parent is null)
+            {
+                WindowsKeyFileChecks.VerifyTrustedOnly(security, fullPath, folder.FullName, WindowsKeyFileChecks.GuardedRootRights, trusted);
+                break;
+            }
+
+            WindowsKeyFileChecks.VerifyNotReparsePoint(folder.Attributes, fullPath, folder.FullName);
+            WindowsKeyFileChecks.VerifyTrustedOnly(security, fullPath, folder.FullName, WindowsKeyFileChecks.GuardedRights, trusted);
+        }
+    }
+
+    /// <summary>
     /// Opens <paramref name="path"/> for reading once the platform's checks have passed, refusing
     /// it if another process has it open for writing; while it's open, no one can open it for writing.
     /// </summary>
@@ -269,19 +323,7 @@ public static class TrustedFile
             // The file through its own handle; the folders by path, which the final-path check ties to
             // the folders it was opened through, and which no untrusted principal can then change.
             WindowsKeyFileChecks.VerifyTrustedOnly(stream.GetAccessControl(), fullPath, fullPath, WindowsKeyFileChecks.GuardedRights, trusted);
-            for (var folder = new FileInfo(fullPath).Directory; folder is not null; folder = folder.Parent)
-            {
-                var security = folder.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-                if (folder.Parent is null)
-                {
-                    WindowsKeyFileChecks.VerifyTrustedOnly(security, fullPath, folder.FullName, WindowsKeyFileChecks.GuardedRootRights, trusted);
-                    break;
-                }
-
-                WindowsKeyFileChecks.VerifyNotReparsePoint(folder.Attributes, fullPath, folder.FullName);
-                WindowsKeyFileChecks.VerifyTrustedOnly(security, fullPath, folder.FullName, WindowsKeyFileChecks.GuardedRights, trusted);
-            }
-
+            VerifyWindowsFolders(fullPath, trusted);
             return stream;
         }
         catch
@@ -305,7 +347,9 @@ public static class TrustedFile
         var handle = UnixNative.OpenForReading(resolved);
         try
         {
-            return new FileStream(handle, FileAccess.Read, bufferSize: 4096);
+            // Unbuffered: reads go straight into the caller's buffer, which it zeroes, rather than
+            // through one of the stream's own, which nothing does.
+            return new FileStream(handle, FileAccess.Read, bufferSize: 0);
         }
         catch
         {
@@ -321,6 +365,8 @@ public static class TrustedFile
         Mode = FileMode.Open,
         Access = FileAccess.Read,
         Share = FileShare.Read,
+        // Unbuffered: see OpenUnix.
+        BufferSize = 0,
         Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
     }), Thread.Sleep);
 

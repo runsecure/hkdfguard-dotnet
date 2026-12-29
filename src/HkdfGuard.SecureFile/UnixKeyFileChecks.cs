@@ -37,7 +37,9 @@ internal static class UnixKeyFileChecks
     /// <param name="readLink">A symbolic link's stored target.</param>
     /// <exception cref="FileNotFoundException">Nothing is at the path, or a directory on it is missing.</exception>
     /// <exception cref="UnauthorizedAccessException">A component is not trusted, or the path isn't a regular file.</exception>
-    internal static string ResolveTrusted(string path, KeyFileTrust trust, Func<string, UnixFileStatus?> getStatus, Func<string, string?> readLink)
+    /// <param name="expectedType">What must be at the path: a regular file, or a unix domain socket.</param>
+    internal static string ResolveTrusted(string path, KeyFileTrust trust, Func<string, UnixFileStatus?> getStatus, Func<string, string?> readLink,
+        UnixFileType expectedType = UnixFileType.RegularFile)
     {
         if (!path.StartsWith('/'))
             throw new ArgumentException($"'{path}' is not an absolute path.", nameof(path));
@@ -89,8 +91,8 @@ internal static class UnixKeyFileChecks
             resolvedType = status.Type;
         }
 
-        if (resolvedType != UnixFileType.RegularFile)
-            throw Untrusted(path, $"it resolves to '{resolved}', which is not a regular file");
+        if (resolvedType != expectedType)
+            throw Untrusted(path, $"it resolves to '{resolved}', which is not a {(expectedType == UnixFileType.Socket ? "unix domain socket" : "regular file")}");
 
         return resolved;
     }
@@ -111,6 +113,11 @@ internal static class UnixKeyFileChecks
 
         if (!IsTrustedUser(status.OwnerId, trust))
             throw Untrusted(path, $"'{candidate}' is owned by uid {status.OwnerId}, not root or a trusted user");
+
+        // Write permission on a socket is permission to connect to it, not to replace it: that takes
+        // the folder it is in, which is checked like any other.
+        if (status.Type == UnixFileType.Socket)
+            return;
 
         if ((status.Permissions & UnixFileMode.OtherWrite) != 0)
             throw Untrusted(path, $"'{candidate}' is writable by every user");

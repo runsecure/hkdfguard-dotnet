@@ -89,7 +89,27 @@ public static class SecureFileSystem
     /// <exception cref="UnauthorizedAccessException">This account may not read the permissions of the folder,
     /// or of one above it.</exception>
     [ExcludeFromCodeCoverage(Justification = "Wires the covered UnixFolderChecks policy to the real file system; exercised by the real-file tests.")]
-    public static void VerifyPrivateFolder(string folder)
+    public static void VerifyPrivateFolder(string folder) => Verify(folder, isParent: false);
+
+    /// <summary>
+    /// Fails unless <paramref name="folder"/>, which must exist, is one a folder to write into can be
+    /// created in: it, and every folder above it, passes what <see cref="VerifyPrivateFolder"/> asks of
+    /// the folders above its own. So it may be a root-owned sticky folder such as /tmp or, on Linux and
+    /// macOS, a link that root or the user owns. Check it before creating anything: creating a folder
+    /// follows whatever links are on the way, wherever they lead. Then check the folder created with
+    /// VerifyPrivateFolder, since someone else may have been able to create it first.
+    /// </summary>
+    /// <param name="folder">The existing folder; see <see cref="VerifyPrivateFolder"/>.</param>
+    /// <exception cref="ArgumentException"><paramref name="folder"/> is null or empty or, on Linux and macOS, holds <c>..</c>.</exception>
+    /// <exception cref="DirectoryNotFoundException">The folder, or one above it, doesn't exist.</exception>
+    /// <exception cref="IOException">Someone else could swap what is created in the folder for another.</exception>
+    /// <exception cref="UnauthorizedAccessException">This account may not read the permissions of the folder,
+    /// or of one above it.</exception>
+    [ExcludeFromCodeCoverage(Justification = "As VerifyPrivateFolder.")]
+    public static void VerifyParentFolder(string folder) => Verify(folder, isParent: true);
+
+    [ExcludeFromCodeCoverage(Justification = "As VerifyPrivateFolder.")]
+    private static void Verify(string folder, bool isParent)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         // GetFullPath removes ".." as text; the system resolves it after following links. (Windows removes it as text too.)
@@ -99,8 +119,11 @@ public static class SecureFileSystem
 
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
-            UnixFolderChecks.VerifyPrivateFolder(fullPath.Length > 1 ? fullPath.TrimEnd('/') : fullPath, UnixNative.EffectiveUserId,
-                UnixNative.GetStatusOrNull, UnixNative.ReadLink);
+            fullPath = fullPath.Length > 1 ? fullPath.TrimEnd('/') : fullPath;
+            if (isParent)
+                UnixFolderChecks.VerifyParentFolder(fullPath, UnixNative.EffectiveUserId, UnixNative.GetStatusOrNull, UnixNative.ReadLink);
+            else
+                UnixFolderChecks.VerifyPrivateFolder(fullPath, UnixNative.EffectiveUserId, UnixNative.GetStatusOrNull, UnixNative.ReadLink);
             return;
         }
 
@@ -116,7 +139,7 @@ public static class SecureFileSystem
         using var identity = WindowsIdentity.GetCurrent();
         WindowsFolderChecks.VerifyPrivateFolder(folders, identity.User!.Value, WindowsSecurityOf,
             item => File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint),
-            DescribeSid);
+            DescribeSid, isParent);
     }
 
     [SupportedOSPlatform("windows")]

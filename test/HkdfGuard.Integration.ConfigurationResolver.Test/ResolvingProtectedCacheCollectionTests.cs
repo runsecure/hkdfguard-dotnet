@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using ConfigurationResolver.Exceptions;
+using ConfigurationResolver.Interfaces;
 using ConfigurationResolver.Providers;
 using ConfigurationResolver.Tokens;
 using HkdfGuard.Abstractions;
@@ -610,5 +611,54 @@ public class ResolvingProtectedCacheCollectionTests
         var text = Assert.Single(recorded.Texts);
         Assert.Contains(ComponentTelemetry.RedactedName, text, StringComparison.Ordinal);
         Assert.DoesNotContain("admin-password", text, StringComparison.Ordinal);
+    }
+
+    // Not the resolver saying the buffer is too small: a larger one would only repeat the call.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("destination")]
+    public async Task AValueProvidersArgumentException_IsItsOwnFailure_AndIsNotRetried(string? paramName)
+    {
+        var provider = new FailingProvider(new ArgumentException("The provider refused.", paramName));
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync())
+            .AddTemplateSource(new PlainSource { ["conn"] = "${blob}" })
+            .AddValueProvider(provider);
+
+        Assert.Same(provider.Failure, Assert.Throws<ArgumentException>(() => collection.Decrypt("conn", new byte[64])));
+        Assert.Equal(1, provider.Calls);
+    }
+
+    private sealed class FailingProvider(Exception failure) : IValueProvider
+    {
+        public Exception Failure => failure;
+
+        public int Calls { get; private set; }
+
+        public ValueStatus TryGetBytes(string key, Span<byte> destination, out int bytesWritten)
+        {
+            Calls++;
+            throw failure;
+        }
+
+        public ValueStatus TryGetChar(string key, Span<char> destination, out int charsWritten) => throw failure;
+
+        public ValueStatus TryGetValue(string key, out string? value) => throw failure;
+    }
+
+    // A secret that isn't a template, but looks like a broken one.
+    [Theory]
+    [InlineData("hunter2${unfinished")]
+    [InlineData("hunter2${ a b\u0001 }")]
+    [InlineData("hunter2${x${y}hunter2}")]
+    [InlineData("${}hunter2")]
+    public async Task AMalformedTemplate_NeverPutsItsTextInAnError(string value)
+    {
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(new PlainSource { ["conn"] = value });
+
+        var e = Record.Exception(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.True(e is null or ConfigurationKeyException);
+        Assert.DoesNotContain("hunter2", $"{e}");
+        Assert.DoesNotContain("a b", $"{e}");
     }
 }

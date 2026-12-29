@@ -324,4 +324,35 @@ public class UnixKeyFileChecksTests
     [InlineData("/", "/")]
     public void ParentOf_IsTheLexicalParent(string path, string parent)
         => Assert.Equal(parent, UnixKeyFileChecks.ParentOf(path));
+
+    // --- Sockets ---------------------------------------------------------------------------------
+
+    private static string ResolveSocket(FileSystem fs, string path, KeyFileTrust? trust = null)
+        => UnixKeyFileChecks.ResolveTrusted(path, trust ?? KeyFileTrust.AdministratorsOnly, fs.Status, fs.ReadLink, UnixFileType.Socket);
+
+    private static FileSystem WithSocket(uint owner = Root, UnixFileMode folder = Mode755)
+    {
+        var fs = new FileSystem().Dir("/").Dir("/run").Dir("/run/vault", mode: folder);
+        fs.Entries["/run/vault/agent.sock"] = new UnixFileStatus(owner, owner, Mode777, UnixFileType.Socket);
+        return fs;
+    }
+
+    [Fact]
+    public void ASocketAnyoneMayConnectTo_IsTrusted_WhenOnlyTheTrustedCouldHaveMadeIt()
+    {
+        Assert.Equal("/run/vault/agent.sock", ResolveSocket(WithSocket(), "/run/vault/agent.sock"));
+        Assert.Equal("/run/vault/agent.sock", ResolveSocket(WithSocket(Deployer), "/run/vault/agent.sock", DeployerTrust));
+        Assert.Equal("/run/vault/agent.sock", ResolveSocket(WithSocket().Link("/run/vault.sock", "vault/agent.sock"), "/run/vault.sock"));
+    }
+
+    [Fact]
+    public void ASocketSomeoneElseMadeOrCouldReplace_IsRefused()
+    {
+        Assert.Throws<UnauthorizedAccessException>(() => ResolveSocket(WithSocket(App), "/run/vault/agent.sock"));
+        Assert.Throws<UnauthorizedAccessException>(() => ResolveSocket(WithSocket(folder: Mode777), "/run/vault/agent.sock"));
+        Assert.Throws<UnauthorizedAccessException>(() => ResolveSocket(WithSocket(folder: Mode1777), "/run/vault/agent.sock"));
+        Assert.Throws<UnauthorizedAccessException>(() => ResolveSocket(WithSocket().Link("/run/theirs.sock", "vault/agent.sock", App), "/run/theirs.sock"));
+        Assert.Throws<UnauthorizedAccessException>(() => ResolveSocket(Standard().File(KeyFile), KeyFile));
+        Assert.Throws<UnauthorizedAccessException>(() => WithSocket().Resolve("/run/vault/agent.sock")); // nor is a socket a key file
+    }
 }

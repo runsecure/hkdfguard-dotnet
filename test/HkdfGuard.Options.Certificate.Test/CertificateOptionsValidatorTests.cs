@@ -159,7 +159,7 @@ public class CertificateOptionsValidatorTests
     [InlineData("my_provider")]
     public void ALinuxProvider_MayHoldHyphensAndUnderscores(string provider)
     {
-        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "handle:0x81000001", CertificateFile = AbsolutePath } };
+        var options = new CertificateOptions { Linux = new LinuxOpenSslProviderOptions { Provider = provider, KeyUri = "pkcs11:token=t", CertificateFile = AbsolutePath } };
 
         Assert.Empty(Failures(options, OSPlatform.Linux));
     }
@@ -214,6 +214,12 @@ public class CertificateOptionsValidatorTests
     [InlineData("tpm2", "keys/tls.tss2", "must be the key's URI")]
     [InlineData("tpm2", "file:/etc/myapp/key.pem", "must not be a file: URI")]
     [InlineData("tpm2", "FILE:///etc/myapp/key.pem", "must not be a file: URI")]
+    [InlineData("tpm2", "object:/etc/myapp/key.pem", "must use a URI scheme the tpm2 provider")]
+    [InlineData("tpm2", "data:,1234", "must use a URI scheme the tpm2 provider")]
+    [InlineData("tpm2", "pkcs11:token=t", "must use a URI scheme the tpm2 provider")]
+    [InlineData("pkcs11", "org.openssl.engine:pem:/etc/myapp/key.pem", "must use a URI scheme the pkcs11 provider")]
+    [InlineData("pkcs11", "handle:0x81000001", "must use a URI scheme the pkcs11 provider")]
+    [InlineData("my-hsm", "https://keys.example/key.pem", "must use a URI scheme the my-hsm provider")]
     [InlineData("pkcs11", "pkcs11:token=t;object=k?pin-value=1234", "must not hold the token's PIN")]
     [InlineData("pkcs11", "pkcs11:token=t;object=k;pin-value=1234", "must not hold the token's PIN")]
     [InlineData("pkcs11", "pkcs11:token=t?module-name=x?pin-value=1234", "must not hold the token's PIN")]

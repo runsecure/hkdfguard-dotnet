@@ -188,4 +188,18 @@ public class WindowsFolderChecksTests
         icacls.WaitForExit();
         Assert.Equal(0, icacls.ExitCode);
     }
+
+    [Fact]
+    public void AFolderToCreateIn_MayLetOthersCreateEntries_ButNotSwapThem()
+    {
+        void VerifyParent() => WindowsFolderChecks.VerifyPrivateFolder([Root, Parent], User, path => _folders[path], path => path == _link, sid => sid, isParent: true);
+
+        _folders[Parent] = Folder(User, new WindowsGrant(AuthenticatedUsers, 0x2 | 0x4));
+        VerifyParent();
+        _folders[Parent] = Folder(User, new WindowsGrant(AuthenticatedUsers, 0x40));
+        Assert.Throws<IOException>(VerifyParent);
+        _folders[Parent] = Folder(User);
+        _link = Parent;
+        Assert.Throws<IOException>(VerifyParent);
+    }
 }

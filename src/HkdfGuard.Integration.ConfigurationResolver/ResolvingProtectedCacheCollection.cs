@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using ConfigurationResolver.Interfaces;
+using ConfigurationResolver.Providers;
 using ConfigurationResolver.Readers;
 using ConfigurationResolver.Resolvers;
 using ConfigurationResolver.Tokens;
@@ -552,8 +553,9 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
     /// </summary>
     private Location Resolve(string name, ReadOnlySpan<byte> template, ConfigurationItemReader reader, long bound, long generation)
     {
-        var resolver = new ConfigurationItemResolver(Token, reader,
+        var providers = new WatchedValueProvider(
             _sources.Select(source => (IValueProvider)new ProtectedCacheValueProvider(source)).Concat(_valueProviders));
+        var resolver = new ConfigurationItemResolver(Token, reader, [providers]);
 
         // The sources' bounds cover their values; a value provider's can't be known up front, so a
         // value from one may need a larger buffer.
@@ -568,7 +570,9 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
                 {
                     written = resolver.Resolve(template, resolved);
                 }
-                catch (ArgumentException ex)
+                // Only the resolver's own report that resolved is too small: a source's or provider's
+                // ArgumentException is a failure, which a larger buffer would only repeat.
+                catch (ArgumentException ex) when (ex.ParamName == "destination" && !ReferenceEquals(ex, providers.Failure))
                 {
                     if (capacity >= _maxResolvedLength)
                         throw new InvalidOperationException($"The value resolves to more than {nameof(MaxResolvedLength)} ({_maxResolvedLength}) bytes.", ex);
@@ -626,6 +630,43 @@ public sealed class ResolvingProtectedCacheCollection : IProtectedReadOnlyCache
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.Decrypt, (AttributeNames.Name, name));
         return activity;
+    }
+
+    /// <summary>The first of providers with a value, keeping the exception one of them threw.</summary>
+    private sealed class WatchedValueProvider(IEnumerable<IValueProvider> providers) : IValueProvider
+    {
+        private readonly CompositeValueProvider _providers = new(providers);
+
+        public Exception? Failure { get; private set; }
+
+        public ValueStatus TryGetBytes(string key, Span<byte> destination, out int bytesWritten)
+        {
+            try
+            {
+                return _providers.TryGetBytes(key, destination, out bytesWritten);
+            }
+            catch (Exception ex)
+            {
+                Failure = ex;
+                throw;
+            }
+        }
+
+        public ValueStatus TryGetChar(string key, Span<char> destination, out int charsWritten)
+        {
+            try
+            {
+                return _providers.TryGetChar(key, destination, out charsWritten);
+            }
+            catch (Exception ex)
+            {
+                Failure = ex;
+                throw;
+            }
+        }
+
+        // A string can't be zeroed; the resolver never asks for one.
+        public ValueStatus TryGetValue(string key, out string? value) => throw new NotSupportedException("A resolved value is never read as a string.");
     }
 
     /// <summary>The resolved values, encrypted and bound to their (store-key) names.</summary>

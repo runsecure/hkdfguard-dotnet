@@ -17,4 +17,8 @@ internal static partial class Log
     [LoggerMessage(EventId = 3, Level = LogLevel.Warning,
         Message = "Vault's TLS certificate is not being verified (InsecureSkipVerify, VAULT_SKIP_VERIFY): anyone between this process and Vault can read every token and secret. Use this for a throwaway dev server only.")]
     public static partial void CertificateVerificationSkipped(ILogger logger);
+
+    [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
+        Message = "The certificate authorities trusted to vouch for Vault come from the environment ({Variable}), not from the operating system or the application.")]
+    public static partial void CertificateAuthoritiesFromEnvironment(ILogger logger, string variable);
 }

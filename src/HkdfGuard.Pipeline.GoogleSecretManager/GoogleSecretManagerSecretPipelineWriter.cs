@@ -99,17 +99,18 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// <param name="protector">Encrypts every value read. Owned by the caller: the writer never
     /// disposes it.</param>
     /// <param name="secretNames">The secrets to pull, as for the constructor.</param>
+    /// <param name="allowPartial">See <see cref="SecretPipelineWriter.AllowPartial"/>.</param>
     /// <exception cref="ArgumentNullException">projectId, credential, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">As for the constructor</exception>
     public static GoogleSecretManagerSecretPipelineWriter Create(string projectId, GoogleCredential credential, IPipelineDataProtector protector,
-        IList<string> secretNames)
+        IList<string> secretNames, bool allowPartial = false)
     {
         ArgumentNullException.ThrowIfNull(credential);
         var channel = GrpcChannel.ForAddress($"https://{SecretManagerServiceClient.DefaultEndpoint}",
             ReceiveBufferScrubber.ChannelOptions(credential.CreateScoped(SecretManagerServiceClient.DefaultScopes).ToChannelCredentials()));
         try
         {
-            return new GoogleSecretManagerSecretPipelineWriter(channel.CreateCallInvoker(), projectId, protector, secretNames) { _channel = channel };
+            return new GoogleSecretManagerSecretPipelineWriter(channel.CreateCallInvoker(), projectId, protector, secretNames) { _channel = channel, AllowPartial = allowPartial };
         }
         catch
         {

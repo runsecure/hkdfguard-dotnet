@@ -92,6 +92,10 @@ await writer.PullSecretsAsync();
 writer.WriteJsonSecrets("out/secrets.json");
 ```
 
+If the store has no value for a name, `PullSecretsAsync` throws `KeyNotFoundException` naming each
+one, and the writer then refuses to write the incomplete set. For a store being filled in stages,
+set `AllowPartial = true` when you make the writer to deliver what was found.
+
 Every pipeline run makes a new DEK. No public API gives the protector one from outside, so no DEK
 is ever shared by two runs.
 

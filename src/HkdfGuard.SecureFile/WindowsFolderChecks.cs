@@ -64,9 +64,11 @@ internal static class WindowsFolderChecks
     /// <param name="getSecurity">A folder's owner and grants.</param>
     /// <param name="isReparsePoint">Whether a folder is itself a link, junction or other reparse point.</param>
     /// <param name="describe">A SID as messages name it.</param>
+    /// <param name="isParent">Whether the last is one another is about to be created in, held only to
+    /// what a folder above the one written into is.</param>
     /// <exception cref="IOException">Someone else could change the folder, or swap it for another.</exception>
     internal static void VerifyPrivateFolder(IReadOnlyList<string> folders, string user, Func<string, WindowsFolderSecurity> getSecurity,
-        Func<string, bool> isReparsePoint, Func<string, string> describe)
+        Func<string, bool> isReparsePoint, Func<string, string> describe, bool isParent = false)
     {
         var path = folders[^1];
         for (var i = 0; i < folders.Count; i++)
@@ -80,7 +82,7 @@ internal static class WindowsFolderChecks
             if (security.Owner is not { } owner || !IsTrusted(owner, user))
                 throw Refused(path, $"'{folder}' is owned by {(security.Owner is null ? "an unknown principal" : describe(security.Owner))}, not this user, SYSTEM, Administrators or TrustedInstaller");
 
-            var isLast = i == folders.Count - 1;
+            var isLast = !isParent && i == folders.Count - 1;
             var guarded = isLast ? GuardedFolderRights : i == 0 ? GuardedRootRights : GuardedParentRights;
             foreach (var (sid, rights, inheritOnly) in security.Grants)
             {

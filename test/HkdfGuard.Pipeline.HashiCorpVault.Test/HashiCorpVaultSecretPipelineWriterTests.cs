@@ -215,4 +215,19 @@ public sealed class HashiCorpVaultSecretPipelineWriterTests : SecretPipelineWrit
     {
         public ValueTask<int> CopyTokenAsync(Memory<char> destination, CancellationToken cancellationToken) => ValueTask.FromResult(0);
     }
+
+    [Fact]
+    public void APathThatReachesVaultsOwnApis_IsRefused()
+    {
+        Assert.Throws<ArgumentException>(() => Create(Protector, ["app"], new() { HttpMessageHandler = _vault, MountPath = "admin/sys" }));
+        Assert.Throws<ArgumentException>("secretNames", () => Create(Protector, ["app", "team/sys/x#key"], new() { HttpMessageHandler = _vault, KvVersion = VaultKvVersion.V1, MountPath = "admin" }));
+        using var v2 = Create(Protector, ["team/sys/x#key"], new() { HttpMessageHandler = _vault, MountPath = "admin" });
+        using var allowed = Create(Protector, ["team/sys/x#key"],
+            new() { HttpMessageHandler = _vault, KvVersion = VaultKvVersion.V1, MountPath = "admin", AllowReservedMountSegments = true });
+    }
+
+    [Fact]
+    public void RequireHttps_RefusesLoopbackHttp()
+        => Assert.Throws<ArgumentException>(() => new HashiCorpVaultSecretPipelineWriter(new Uri("http://127.0.0.1:8200"), _token, Protector, ["app"],
+            new HashiCorpVaultPipelineOptions { RequireHttps = true }));
 }

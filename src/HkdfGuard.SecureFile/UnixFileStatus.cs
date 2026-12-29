@@ -17,4 +17,5 @@ internal enum UnixFileType
     RegularFile,
     Directory,
     SymbolicLink,
+    Socket,
 }

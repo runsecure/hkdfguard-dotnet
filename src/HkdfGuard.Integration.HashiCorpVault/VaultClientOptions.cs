@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using HkdfGuard.Abstractions;
+using HkdfGuard.SecureFile;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
 
@@ -26,6 +27,22 @@ public sealed class VaultClientOptions
     /// the network in the clear.
     /// </summary>
     public bool AllowUnencryptedHttp { get; set; }
+
+    /// <summary>
+    /// Refuses http everywhere, a loopback address included: another local user can listen there
+    /// while the agent is down, and would be sent the token. A unix socket, whose file is checked
+    /// instead (<see cref="SocketTrust"/>), is still allowed. Can't be combined with
+    /// <see cref="AllowUnencryptedHttp"/>. Default false.
+    /// </summary>
+    public bool RequireHttps { get; set; }
+
+    /// <summary>
+    /// Who besides the operating system's administrators may own a unix <see cref="Address"/>'s
+    /// socket, or change the folders above it: <see cref="KeyFileTrust.AdministratorsOnly"/> by default.
+    /// Whoever listens on the socket is sent the token, so it is checked each time the client
+    /// connects. Add the account the Vault Agent runs as.
+    /// </summary>
+    public KeyFileTrust SocketTrust { get; set; } = KeyFileTrust.AdministratorsOnly;
 
     /// <summary>
     /// The handler requests go through; null for the client's own SocketsHttpHandler (TLS 1.2+, no
@@ -113,8 +130,10 @@ public sealed class VaultClientOptions
     /// <item>VAULT_NAMESPACE - <see cref="Namespace"/></item>
     /// <item>VAULT_SKIP_VERIFY, VAULT_CACERT, VAULT_CACERT_BYTES, VAULT_CAPATH, VAULT_CLIENT_CERT,
     /// VAULT_CLIENT_KEY, VAULT_TLS_SERVER_NAME - <see cref="Tls"/>. VAULT_SKIP_VERIFY turning
-    /// verification off is refused unless allowInsecureFromEnvironment is true: unlike
-    /// vault-client-go, a variable alone never turns off the check that the server is Vault.</item>
+    /// verification off is refused unless allowInsecureFromEnvironment is true, and VAULT_CACERT,
+    /// VAULT_CACERT_BYTES and VAULT_CAPATH are refused unless allowCaFromEnvironment is: unlike
+    /// vault-client-go, a variable alone never turns off the check that the server is Vault, nor
+    /// decides who may vouch for it.</item>
     /// <item>VAULT_RETRY_WAIT_MIN, VAULT_RETRY_WAIT_MAX, VAULT_MAX_RETRIES - <see cref="Retry"/></item>
     /// </list>
     /// </summary>
@@ -123,31 +142,42 @@ public sealed class VaultClientOptions
     /// use the overload taking the ring.</param>
     /// <param name="allowInsecureFromEnvironment">True to let VAULT_SKIP_VERIFY turn TLS certificate
     /// verification off - for development only.</param>
+    /// <param name="allowCaFromEnvironment">True to let VAULT_CACERT, VAULT_CACERT_BYTES and
+    /// VAULT_CAPATH choose the certificate authorities Vault's certificate must chain to; the client
+    /// logs that they did.</param>
     /// <exception cref="FormatException">A variable is set to a value that isn't one, or
-    /// VAULT_SKIP_VERIFY is true without allowInsecureFromEnvironment</exception>
-    public static VaultClientOptions FromEnvironment(IDataProtector? tokenProtector = null, bool allowInsecureFromEnvironment = false)
-        => FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, allowInsecureFromEnvironment: allowInsecureFromEnvironment);
+    /// VAULT_SKIP_VERIFY is true without allowInsecureFromEnvironment, or a VAULT_CA* variable is set
+    /// without allowCaFromEnvironment</exception>
+    public static VaultClientOptions FromEnvironment(IDataProtector? tokenProtector = null, bool allowInsecureFromEnvironment = false,
+        bool allowCaFromEnvironment = false)
+        => FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, allowInsecureFromEnvironment: allowInsecureFromEnvironment,
+            allowCaFromEnvironment: allowCaFromEnvironment);
 
     /// <summary>
-    /// As <see cref="FromEnvironment(IDataProtector?, bool)"/>, keeping VAULT_TOKEN encrypted under
+    /// As <see cref="FromEnvironment(IDataProtector?, bool, bool)"/>, keeping VAULT_TOKEN encrypted under
     /// keyRing's current key as it rotates (<see cref="StaticVaultToken.KeepCurrent"/>).
     /// </summary>
     /// <param name="tokenProtector">The protector the client will be given, a protector on keyRing.</param>
     /// <param name="keyRing">The ring tokenProtector is on.</param>
     /// <param name="allowInsecureFromEnvironment">True to let VAULT_SKIP_VERIFY turn TLS certificate
     /// verification off - for development only.</param>
+    /// <param name="allowCaFromEnvironment">True to let VAULT_CACERT, VAULT_CACERT_BYTES and
+    /// VAULT_CAPATH choose the certificate authorities Vault's certificate must chain to; the client
+    /// logs that they did.</param>
     /// <exception cref="ArgumentNullException">tokenProtector or keyRing is null</exception>
     /// <exception cref="FormatException">A variable is set to a value that isn't one, or
-    /// VAULT_SKIP_VERIFY is true without allowInsecureFromEnvironment</exception>
-    public static VaultClientOptions FromEnvironment(IDataProtector tokenProtector, IKeyRing keyRing, bool allowInsecureFromEnvironment = false)
+    /// VAULT_SKIP_VERIFY is true without allowInsecureFromEnvironment, or a VAULT_CA* variable is set
+    /// without allowCaFromEnvironment</exception>
+    public static VaultClientOptions FromEnvironment(IDataProtector tokenProtector, IKeyRing keyRing, bool allowInsecureFromEnvironment = false,
+        bool allowCaFromEnvironment = false)
     {
         ArgumentNullException.ThrowIfNull(tokenProtector);
         ArgumentNullException.ThrowIfNull(keyRing);
-        return FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, keyRing, allowInsecureFromEnvironment);
+        return FromEnvironment(Environment.GetEnvironmentVariable, tokenProtector, keyRing, allowInsecureFromEnvironment, allowCaFromEnvironment);
     }
 
     internal static VaultClientOptions FromEnvironment(Func<string, string?> variable, IDataProtector? tokenProtector, IKeyRing? keyRing = null,
-        bool allowInsecureFromEnvironment = false)
+        bool allowInsecureFromEnvironment = false, bool allowCaFromEnvironment = false)
     {
         var options = new VaultClientOptions();
 
@@ -186,6 +216,15 @@ public sealed class VaultClientOptions
             tls.InsecureSkipVerify = Parse("VAULT_SKIP_VERIFY", skipVerify, ParseBool);
             if (tls.InsecureSkipVerify && !allowInsecureFromEnvironment)
                 throw new FormatException("VAULT_SKIP_VERIFY turns off the check that the server is Vault, and is taken from the environment only with FromEnvironment's allowInsecureFromEnvironment parameter - for development only. Unset it, or set it to false.");
+        }
+
+        foreach (var name in (string[])["VAULT_CACERT", "VAULT_CACERT_BYTES", "VAULT_CAPATH"])
+        {
+            if (Value(variable, name) is null)
+                continue;
+            if (!allowCaFromEnvironment)
+                throw new FormatException($"{name} replaces the certificate authorities that may vouch for Vault, and is taken from the environment only with FromEnvironment's allowCaFromEnvironment parameter. Unset it, or set Tls in code.");
+            tls.CertificateAuthoritiesFrom ??= name;
         }
 
         tls.ServerCertificateFile = Value(variable, "VAULT_CACERT") ?? tls.ServerCertificateFile;

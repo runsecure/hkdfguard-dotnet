@@ -41,6 +41,12 @@ using var vault = new VaultClient(tokenProtector, VaultClientOptions.FromEnviron
 `VAULT_TOKEN`. Given the ring too, it keeps the token encrypted under the ring's current key as the
 ring rotates (see [Tokens and key rotation](#tokens-and-key-rotation)).
 
+It refuses `VAULT_CACERT`, `VAULT_CACERT_BYTES` and `VAULT_CAPATH` with a `FormatException` unless you
+pass `allowCaFromEnvironment: true`: they decide who may vouch for Vault, and so who is sent the
+token. The client logs a warning when it uses them. On Linux, .NET itself also takes the system's
+CA certificates from `SSL_CERT_FILE` and `SSL_CERT_DIR`, which this doesn't cover: set `Tls` to a CA
+of your own, or protect the service's environment.
+
 To trust a private CA or present a client certificate, set `Tls` to a `VaultTlsOptions`. It takes
 PEM, as vault-client-go does, or a password-protected PKCS#12 trust store (`TrustStoreFile`) and
 client key store (`ClientKeyStoreFile`). A store's password is given encrypted, by a protector on
@@ -64,6 +70,13 @@ A few rules keep these settings from reaching further than you meant:
   that has already been used.
 - **A custom CA vouches only for TLS server certificates.** A certificate it issued whose extended
   key usage leaves out server authentication, such as a client certificate, is refused as Vault's.
+- **Revocation is checked only if you ask.** Set `Tls.RevocationMode` to `Online` or `Offline` to
+  refuse a server certificate that is revoked, or whose status can't be found. It is `NoCheck` by
+  default, since most private CAs publish no revocation list.
+- **A unix socket must be one only administrators could have made.** Whoever listens on it is sent
+  the token, so the socket, its owner and every folder above it are checked each time the client
+  connects. Name the account your Vault Agent runs as in `SocketTrust`. Anyone may be allowed to
+  connect to the socket. On Windows only the folders above it are checked.
 - **A handler you supply is never reconfigured behind your back.** If you pass
   `HttpMessageHandler`, the client sets TLS and unix-socket callbacks on it only where none is set
   already. It refuses rather than replace yours, or another client's on a shared handler, so give
@@ -95,7 +108,14 @@ A few rules keep these settings from reaching further than you meant:
 > local Vault Agent or dev server), or when you set `AllowUnencryptedHttp`, because every request
 > carries a token. Loopback means a loopback IP address (`127.0.0.1`, `[::1]`), or `localhost`
 > only if it resolves to loopback addresses alone, checked when the client is created and before a
-> redirect is followed. Prefer the IP address: a name is resolved again when the client connects.
+> redirect is followed. The client's own handler checks again as it connects, and connects to
+> nothing but loopback; a handler you supply doesn't, so prefer the IP address with one. Another
+> local user can listen on the port while the agent is down: set `RequireHttps` to refuse `http`
+> even on loopback, or use a unix socket.
+
+The client's own handler reports nothing to .NET's HTTP tracing (`System.Net.Http` activities and
+`DiagnosticSource` events), which would show the token's header and the secret's path. With a
+handler you supply, set `ActivityHeadersPropagator` to null for the same.
 
 Errors keep secrets out of what gets logged. A response that isn't Vault's error list (a proxy's
 page, say) is never quoted in the exception's message; it is in `RawResponseBytes`. An exception's
@@ -159,7 +179,10 @@ A parameter that names one thing (a transit key, a role, a user) is one path seg
 `\` in it is refused with `ArgumentException`. Vault decodes an escaped `/`, so the key name
 `victim/rotate` would otherwise reach `keys/victim/rotate`, a different endpoint, with your token.
 Only a mount path and a secret's path (the parameter named `path`) may span segments, and neither
-may hold a `.` or `..` segment. For a name Vault itself allows a `/` in, use the generic methods.
+may hold a `.` or `..` segment. A secrets engine's mount path, and a KV version 1 secret's path, may
+not hold `sys`, `auth` or `identity` as a segment either: under a namespace those are Vault's own
+APIs, so a mount path of `admin/sys` would call them. If an engine really is mounted there, set
+`AllowReservedMountSegments`; a mount path that starts with one is refused regardless. For a name Vault itself allows a `/` in, use the generic methods.
 
 `TokenLookUpAsync` and `TokenLookUpSelfAsync` return the token's properties with the token itself
 (`id`) overwritten by `*`: it is the token you passed in, and returning it as plain data would put
@@ -241,7 +264,7 @@ catch (VaultResponseException e) when (VaultClient.IsErrorStatus(e, HttpStatusCo
 |---|---|---|
 | Tokens | Plain strings (`SetToken(string)`) | Protected by the token protector; decrypted only into the request's header, zeroed once it's sent |
 | Login and wrapping tokens in responses | Strings | Protected as they're read (`StaticVaultToken`) |
-| Address | Any scheme | `https`, or `http` on loopback, or `unix://`; any other `http` needs `AllowUnencryptedHttp` |
+| Address | Any scheme | `https`, or `http` on loopback, or `unix://`; any other `http` needs `AllowUnencryptedHttp`, and `RequireHttps` refuses it all |
 | Redirects | Follows one, never `https` to `http` | Refused (`VaultRedirectException`) unless `FollowRedirects` is set; then as vault-client-go, plus 308, but only to `Address`'s server or one in `RedirectHosts`. Never counted as a success |
 | Path parameters | Escaped, `/` included | The same for a mount or secret path; a `/` in any other parameter is refused |
 | Proxy | `HTTP_PROXY` and friends | The same, except that a loopback address is always direct |

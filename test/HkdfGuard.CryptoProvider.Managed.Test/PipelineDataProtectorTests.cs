@@ -541,4 +541,20 @@ public class PipelineDataProtectorTests
         public int Parse(ReadOnlySpan<char> encrypted, Span<byte> value, out int version) => throw Failure();
         public int GetMaxDecryptedLength(ReadOnlySpan<char> encrypted) => throw Failure();
     }
+
+    // Encoded as U+FFFD it would decrypt to something else, and "a\uD800" and "a\uD801" to the same.
+    [Theory]
+    [InlineData("s3cret<")]
+    [InlineData(">s3cret")]
+    public void Encrypt_RefusesTextWithHalfASurrogatePair_WithoutQuotingIt(string text)
+    {
+        // An attribute can't hold half a pair: it is stored as UTF-8.
+        text = text.Replace('<', '\uD800').Replace('>', '\uDC00');
+        using var protector = Create();
+
+        var e = Assert.Throws<ArgumentException>("plaintext", () => protector.Encrypt(text, Id));
+
+        Assert.DoesNotContain("s3cret", e.Message);
+        Assert.Null(e.InnerException);
+    }
 }

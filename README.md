@@ -397,7 +397,7 @@ Where each platform's library comes from:
 | Platform | Library | How it is found |
 |---|---|---|
 | Windows | `HkdfGuard.dll` | Installed to `%ProgramFiles%\HkdfGuard\v1` and loaded only from there. Not shipped in the package. |
-| macOS | `libhkdfguard.dylib` | Installed system-wide to `/Library/Application Support/HkdfGuard/v1`, or per user to `~/.hkdfguard/v1`, and loaded only from there. Not shipped in the package. Requires Apple silicon and macOS 13 or later, with an arm64 .NET runtime (not an x64 one under Rosetta). |
+| macOS | `libhkdfguard.dylib` | Installed system-wide to `/Library/Application Support/HkdfGuard/v1`, or per user to `~/.hkdfguard/v1` (used only after `HkdfGuardNative.AllowMacUserInstall()`), and loaded only from there. Not shipped in the package. Requires Apple silicon and macOS 13 or later, with an arm64 .NET runtime (not an x64 one under Rosetta). |
 | Linux | `libhkdfguard.so.1` | Installed by the `libhkdfguard1` package (`hkdfguard-libs` on RPM distributions) to `/usr/lib/<multiarch>` or `/usr/lib64`, and loaded only from there. Not shipped in the package. x64 and arm64. |
 
 The NuGet package contains no native library. Each one is distributed and installed separately,
@@ -447,7 +447,9 @@ the runtime, each would first be looked for in the host's native search director
 self-contained or single-file deployment, the application folder.
 
 On **macOS**, `MacOsNativeLibraryLoader` uses the system install whenever it exists, and the
-per-user install only when there is no system install. Anything running as the user can write to
+per-user install only when there is no system install and the application has called
+`HkdfGuardNative.AllowMacUserInstall()` before first using the library. Without that call a per-user
+install is refused, with an error that says so. Anything running as the user can write to
 the user's home, so a per-user file must never be able to override a root-owned system one. The
 home is the effective user's entry in the account database (`getpwuid_r`), never the `HOME`
 environment variable, which whoever starts the process could point anywhere; with no usable entry,
@@ -483,8 +485,8 @@ That last check detects a replacement; it cannot prevent one. A system install c
 by root. A per-user install can be changed by anything running as the user, which can swap an
 impostor in for the instant of the load and the genuine file back: the swap is noticed, but if it
 lands just before `dlopen` the impostor's initializers have already run. **A per-user install is
-therefore no defence against other code running as the same user.** Use the system install
-wherever that matters.
+therefore no defence against other code running as the same user**, which is why it has to be
+allowed in code. Use the system install wherever that matters.
 
 Certificate revocation is not checked on macOS. Apple's code-signing check can be told to require
 it, but then a host that can't reach Apple's servers couldn't load the library, turning a network
@@ -548,9 +550,20 @@ the loader's reach: the TPM transport module tpm2-tss loads at the first TPM cal
 environment check covers, and the .NET runtime's own injection points (startup hooks, CLR
 profilers), which need a protected service environment on every platform.
 
+Before loading, the version of the package the library came from must be 0.9.4 or later, as on the
+other platforms. The loader asks dpkg's database, then `rpm`, which package owns the file. A library
+no package owns is refused, since its version can't be told.
+
 Linux has no platform code signature, and the loader does not pin the file's content. Verify a
-native Linux release's Sigstore build-provenance attestation (with `cosign` or
-`gh attestation verify`) before installing its package; the loader then relies on path integrity.
+native Linux release's Sigstore build-provenance attestation before installing its package; the
+loader then relies on path integrity:
+
+```bash
+gh attestation verify <package file> \
+    --repo runsecure/hkdfguard-native-linux \
+    --signer-workflow runsecure/hkdfguard-native-linux/.github/workflows/release.yml \
+    --source-ref refs/tags/v<version>
+```
 
 ### Process hardening
 
@@ -1317,7 +1330,7 @@ dotnet test test/HkdfGuard.Native.Test     # as the test account
 ```
 
 **macOS.** The installed-library cases need `libhkdfguard.dylib` at
-`/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`) and `hkdfguard` beside it. The
+`/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`, which the tests allow) and `hkdfguard` beside it. The
 first call under the test service from a freshly built test host can raise a keychain dialog
 ("Always Allow"); if nobody answers it within 60 seconds the tests fail and say so, rather than
 hang.

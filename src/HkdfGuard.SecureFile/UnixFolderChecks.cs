@@ -31,13 +31,25 @@ internal static class UnixFolderChecks
     /// <exception cref="IOException">A component may be changed by someone else, or the path isn't a folder.</exception>
     internal static string VerifyPrivateFolder(string path, uint effectiveUserId, Func<string, UnixFileStatus?> getStatus,
         Func<string, string?> readLink)
+        => Verify(path, effectiveUserId, getStatus, readLink, isParent: false);
+
+    /// <summary>
+    /// As <see cref="VerifyPrivateFolder"/>, for a folder another is about to be created in: held to
+    /// what a folder above the one written to is, so it may be /tmp, or a link root or the user owns.
+    /// </summary>
+    internal static string VerifyParentFolder(string path, uint effectiveUserId, Func<string, UnixFileStatus?> getStatus,
+        Func<string, string?> readLink)
+        => Verify(path, effectiveUserId, getStatus, readLink, isParent: true);
+
+    private static string Verify(string path, uint effectiveUserId, Func<string, UnixFileStatus?> getStatus,
+        Func<string, string?> readLink, bool isParent)
     {
         if (!path.StartsWith('/'))
             throw new ArgumentException($"'{path}' is not an absolute path.", nameof(path));
 
         // The folder named, as opposed to one above it, is never a link: the files would go wherever
         // it points, and whoever could change the link could change where.
-        if (getStatus(path) is { Type: UnixFileType.SymbolicLink })
+        if (!isParent && getStatus(path) is { Type: UnixFileType.SymbolicLink })
             throw Refused(path, "it is a symbolic link; write to the folder itself");
 
         var pending = new Stack<string>();
@@ -90,6 +102,12 @@ internal static class UnixFolderChecks
 
         if (status.Type != UnixFileType.Directory)
             throw Refused(path, $"it resolves to '{resolved}', which is not a folder");
+
+        if (isParent)
+        {
+            RequireAbove(resolved, status, effectiveUserId, path);
+            return resolved;
+        }
 
         // The folder itself: no sticky-bit allowance, since it is where the files go.
         if (status.OwnerId != 0 && status.OwnerId != effectiveUserId)

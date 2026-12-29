@@ -5,6 +5,7 @@ using Amazon.Runtime.Internal.Transform;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Internal;
 
 namespace HkdfGuard.Pipeline.AwsSecretsManager;
 
@@ -51,6 +52,7 @@ internal sealed class PipelineSecretCaptureHandler : PipelineHandler
 {
     public override async Task<T> InvokeAsync<T>(IExecutionContext executionContext)
     {
+        AwsClientChecks.CheckEndpoint(executionContext.RequestContext.Request.Endpoint);
         var result = await base.InvokeAsync<T>(executionContext).ConfigureAwait(false);
 
         // An error response has thrown inside base.InvokeAsync already, so this one succeeded.
