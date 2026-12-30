@@ -30,7 +30,7 @@ $script:HkdfGuardConfiguration = "Release"
 # The release version from a tag: v1.2.3 -> 1.2.3, v1.2.3-rc.1 -> 1.2.3-rc.1.
 function ConvertFrom-HkdfGuardTag {
     param([Parameter(Mandatory)][string]$Tag)
-    if ($Tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?)$') {
+    if ($Tag -notmatch '^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?)\z') {
         throw "Tag '$Tag' is not vMAJOR.MINOR.PATCH, optionally with a pre-release suffix such as -rc.1."
     }
     return $Matches[1]

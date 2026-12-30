@@ -11,9 +11,10 @@
     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
   </PropertyGroup>
 
-  <!-- The version a plain local build stamps in. Releases (release.yml, from the vX.Y.Z tag), CI and
-       scripts\build-signed.bat pass their own with -p:Version, which overrides this. Keep it at the
-       release being prepared: update it alongside the tag. -->
+  <!-- The version a plain local build stamps in. Releases (release.yml), CI and scripts\build-signed.bat
+       pass their own with -p:Version, which overrides this. It also names the release being
+       prepared: release.yml releases only this version, and only once docs/release-notes.md has a
+       heading for it. -->
   <PropertyGroup>
     <Version>0.9.4</Version>
   </PropertyGroup>

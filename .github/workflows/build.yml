@@ -1,5 +1,5 @@
 # Reusable build-and-test workflow, called by ci.yml (every push and pull
-# request) and release.yml (version tags), so a release ships exactly what CI
+# request) and release.yml, so a release ships exactly what CI
 # built and tested - there is one definition of "the build", not two.
 #
 # Two jobs. build restores the locked dependency graph, builds Release with

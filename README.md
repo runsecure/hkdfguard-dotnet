@@ -1367,32 +1367,23 @@ from strong naming, which these assemblies don't use.
 
 ### Cutting a release
 
-```bash
-git tag -s v0.9.4 -m v0.9.4
-git push origin v0.9.4
-```
+1. Open a pull request to `main` that sets `<Version>` in `Directory.Build.props` and adds a
+   `## <version>` heading with the release's notes to `docs/release-notes.md`. Merge it once CI
+   passes.
+2. Start the **Release** workflow from `main`, on GitHub (Actions > Release > Run workflow) or with:
 
-The tagged commit must be on `main`, and the tag must be annotated and **signed** by a key in
-`.github/release-signers` on `main` (git's `allowed_signers` format; the same release key as
-`hkdfguard-native-mac`). The signed tag object must also carry the tag's own name and point at the
-commit being built, so a new tag name can't reuse an old release's signed tag. The workflow reads
-`release-signers` from `main`, not from the tagged commit, and refuses a tag that is unsigned,
-lightweight, signed by any other key, or made for another name or commit. An unmodified workflow
-fails on any of these before anything is built or signed. These checks run from the tagged
-commit's own `release.yml`, though, so they stop mistakes, not a tag pusher who edits them out:
-the tag ruleset and the environments' required reviewers in [One-time setup](#one-time-setup) do
-that. To sign with an SSH key, once:
+   ```bash
+   gh workflow run release.yml --ref main -f version=0.9.4
+   ```
 
-```bash
-git config gpg.format ssh
-git config user.signingkey ~/.ssh/id_ed25519.pub
-git config gpg.ssh.allowedSignersFile .github/release-signers  # so git tag -v checks it locally
-```
+3. Approve the `release` environment when asked, to sign the assemblies.
+4. Approve the `nuget` environment when asked, to publish. Check the version and commit first:
+   nothing after this can be undone.
 
-Add or remove a release signer only in a reviewed commit to `main`. The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
-version without the `v` is stamped into every assembly and package. `Version` in
-`Directory.Build.props` is only what a plain local build stamps in; keep it at the release being
-prepared, updating it alongside the tag. The **Release** workflow
+Never create the `v<version>` tag or the `release/<version>` branch by hand: the workflow creates
+both. The version is `MAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`1.2.0-rc.1`). The
+run refuses a version other than the one in `Directory.Build.props`, one without release notes, and
+one that already has a tag or a package on nuget.org. The workflow
 (`.github/workflows/release.yml`) then:
 
 1. **build** (the shared `build.yml`, the same one CI runs): restores the locked dependency
@@ -1409,20 +1400,42 @@ prepared, updating it alongside the tag. The **Release** workflow
    depends only on sibling packages at this version or the project's locked direct dependencies,
    that each assembly in it is validly signed by the publisher above (subject, Artifact Signing
    profile and root) and timestamped, and that each package's own assembly is byte-identical to
-   what **sign** signed. Then it attests build
-   provenance of the packages and assemblies. It runs no `dotnet`. Any failure fails the release;
-   there is no unsigned fallback.
+   what **sign** signed. Then it writes `release-manifest.json`, which names the commit and every
+   package's SHA-256, and attests build provenance of the packages, the manifest and the
+   assemblies. It runs no `dotnet`. Any failure fails the release; there is no unsigned fallback.
    Jobs hand artifacts on by id, never by name, and each download is checked against the digest
    the uploading job computed, so no job can replace another's output under the same name.
-5. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
-   `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
-6. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
-   `.nupkg` and `.snupkg` files to nuget.org. It signs in with
+5. **publish** (in the `nuget` environment): checks the packages again, against the digest, the
+   manifest and their attestations. It then creates the signed tag `v<version>` and the branch
+   `release/<version>`, both on the released commit and in one push, so there is never one without
+   the other. Last, it pushes the packages to nuget.org, signing in with
    [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
-   (OIDC), so no API key is stored. A version pushed to nuget.org can be unlisted but never
-   replaced; re-running the job after a partial push skips a package already there only after
-   comparing it with this release's: every entry but `.signature.p7s`, which nuget.org
-   countersigns, must be the same, or the job fails and names what differs.
+   (OIDC), so no API key is stored.
+6. **github-release**: publishes a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`, the
+   manifest, and `release-record.json`: the tag, the branch, who approved the run and what happened
+   to each package. Versions `0.x`, and any with a pre-release suffix, are published as GitHub
+   pre-releases.
+7. **verify-published**: waits for nuget.org to serve every package and checks that each is the
+   one built here, all but the signature nuget.org adds.
+
+The `release/<version>` branch marks what was released, and is a place to prepare a fix for it.
+Releases themselves are only ever cut from `main`, so bring the fix there to publish it.
+
+#### If a release fails
+
+Use **Re-run failed jobs** on the same run. That keeps the packages already built and approved.
+Don't start a new run for the same version once its tag exists; it is refused.
+
+| Failed in | What exists | What to do |
+|---|---|---|
+| version, build, sign, pack, verify | Nothing public | Re-run the failed jobs, or fix `main` and start a new run. |
+| publish, before the tag | Nothing public | The same. If GitHub refuses the tag because `main`'s workflows have changed since the run started, start a new run. |
+| publish, after the tag | The tag, the branch, perhaps some packages; the run's summary lists each one | Re-run the failed jobs and approve again. A tag, branch or package already there is checked and kept, never replaced. |
+| github-release | Everything on nuget.org | Re-run the failed jobs. |
+| verify-published | Everything | If it timed out, re-run it later. If a package differs, unlist it on nuget.org and investigate. |
+
+A run's failed jobs can be re-run for 30 days. If a tagged version can't be completed, leave its tag
+and release a new version.
 
 The **CI** workflow (`ci.yml`) runs on every push to `main` and every pull request. It builds,
 tests and packs exactly as a release does, but unsigned, with no secrets, no `release` environment
@@ -1446,14 +1459,14 @@ These are Azure and GitHub settings, not code:
 1. **Federated credential.** On the Entra app registration that `hkdfguard-native-windows` signs as
    (or a new app with the same role), add a federated credential for this repository's `release`
    environment, with subject `repo:runsecure/hkdfguard-dotnet:environment:release`. A credential for
-   a branch or tag doesn't match a job that runs in an environment.
+   a branch doesn't match a job that runs in an environment.
 2. **Role.** The app holds **Artifact Signing Certificate Profile Signer** on the `RunSecureSigning`
    account or the `runsecure-release` profile. This is already true if you reuse the native repo's app.
 3. **Repository secrets:** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. There is no
    client secret; sign-in is OIDC only.
-4. **Environment.** Create a `release` environment (Settings > Environments) restricted to tags
-   matching `v*`, so only a release can reach the signing account. Add **required reviewers**.
-   This is required, not optional: see step 8.
+4. **Environment.** Create a `release` environment (Settings > Environments) with **deployment
+   branches limited to `main`** and no tags, you as a **required reviewer**, and administrators
+   not allowed to bypass. All three are required: see step 8.
 
 The signing account, profile and endpoint are in `build/signing/metadata.json`, which holds no
 secrets.
@@ -1466,25 +1479,39 @@ Pushing to nuget.org needs three more:
    create them.
 6. **Repository secret** `NUGET_USER`: the nuget.org profile name (not the email address) of the
    account that owns the policy.
-7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`, with
-   **required reviewers** who approve each push to nuget.org by hand. This is required, not
-   optional: see step 8.
+7. **Environment.** Create a `nuget` environment set up exactly as `release` is in step 4.
 
-And one that decides who can release at all:
+And these decide who can release at all:
 
-8. **Tag ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `v*` tags that restricts
-   creating, updating and deleting them to the people who cut releases. A pushed tag runs the
-   tagged commit's own copy of `release.yml`, so every check in it (on `main`, signed tag,
-   signatures) catches a mistake but not someone who edits it out. The Azure federated credential
-   and the nuget.org policy trust the environment and workflow file *names*, not the file's
-   contents. The ruleset, and required reviewers on the `release` and `nuget` environments, are
-   the only things that hold against that. Without all three, anyone who can push a tag can sign
-   and publish. The same signing profile also signs the native `HkdfGuard.dll`, so that would
-   also let them produce a native library the Windows loader accepts.
+8. **Main ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `main` that requires a pull
+   request and CI's status checks, and blocks force pushes and deletion, with an empty bypass list.
+   The Azure credential, the nuget.org policy and the release app trust the environment and
+   workflow file *names*, not the file's contents. What makes that safe is that both environments
+   accept only `main`, and `main` accepts only pull requests that pass CI.
+9. **Release app.** In the organization's settings (Developer settings > GitHub Apps), register an
+   app that can be installed only on this account, with no webhook and one repository permission:
+   Contents, read and write. Install it on this repository only. Under Credentials > Workload
+   federation, add a policy for this repository, workflow file `.github/workflows/release.yml`,
+   branch `main`, event `workflow_dispatch`, and the extra claim `environment` = `nuget`. Then set
+   the repository variable `RELEASE_APP_CLIENT_ID` to its client ID. Don't create a private key: the
+   workflow signs in without one. (Workload federation is in public preview, and needs the app to
+   belong to an organization.)
+10. **Tag rulesets.** Add two for `v*` tags: one that restricts creations, with the release app alone
+    on its bypass list, and one that restricts updates and deletions and blocks force pushes, with
+    an empty bypass list. A bypass covers a whole ruleset, so with only one the app could also move
+    or delete a tag.
+11. **Release branch ruleset.** Add a ruleset for `release/**` branches that blocks force pushes and
+    deletion, with an empty bypass list.
+12. **Immutable releases.** Turn on Settings > General > Releases > **Enable release immutability**,
+    so a published release's tag and files can't be changed. GitHub then attests each release too.
 
-   A sole maintainer can be the required reviewer on both environments and approve their own
-   runs: leave **Prevent self-review** off. Environment reviewers gate only the jobs that use
-   the environment, and have no effect on merging pull requests.
+**With a sole maintainer**, GitHub doesn't let you approve your own pull requests, and nobody else
+can approve your releases. So leave the main ruleset's required approvals at 0 and **Prevent
+self-review** off on both environments. That still stops a mistake, a stray tag, an edited workflow
+that was never merged and a replaced artifact. It does not stop someone who takes over the
+maintainer's account, so protect that account with a passkey or hardware security key. When a second
+maintainer joins, require one approval and code owner review (`.github/CODEOWNERS`) on `main`, add
+them as a reviewer on both environments, and turn on **Prevent self-review**.
 
 ### Signing on a developer machine
 
@@ -1515,18 +1542,19 @@ Get-AuthenticodeSignature pkg\lib\net10.0\HkdfGuard.DataEncryptionKey.dll |
 
 `Status` must be `Valid`, the signer `CN=Torin Blair, ...`, and `TimeStamperCertificate` set.
 
-Check the package came from this repository's release workflow, run for that version's tag:
+Check the package came from this repository's release workflow, run from `main`:
 
 ```bash
 gh attestation verify HkdfGuard.DataEncryptionKey.1.0.0.nupkg \
     --repo runsecure/hkdfguard-dotnet \
     --signer-workflow runsecure/hkdfguard-dotnet/.github/workflows/release.yml \
-    --source-ref refs/tags/v1.0.0
+    --source-ref refs/heads/main
 ```
 
 `--repo` alone would accept an attestation made by any workflow in the repository, run from any
-branch. `--signer-workflow` and `--source-ref` pin it to the release
-workflow run for that tag.
+branch. `--signer-workflow` and `--source-ref` pin it to the release workflow on `main`. Add
+`--source-digest <commit>` to pin it to the commit the version's tag points at. (Versions up to
+0.9.2 were released from their tag: use `--source-ref refs/tags/v<version>` for those.)
 
 The attestation covers the `.nupkg` as the release workflow made it, which is the file attached to
 the GitHub Release. nuget.org adds its repository signature (`.signature.p7s`) to the package it
@@ -1538,10 +1566,20 @@ doesn't change:
 gh attestation verify pkg/lib/net10.0/HkdfGuard.DataEncryptionKey.dll \
     --repo runsecure/hkdfguard-dotnet \
     --signer-workflow runsecure/hkdfguard-dotnet/.github/workflows/release.yml \
-    --source-ref refs/tags/v1.0.0
+    --source-ref refs/heads/main
 ```
 
 Attestations need a public repository, or GitHub Enterprise Cloud for a private one.
+
+The version's tag is signed by the release workflow's own identity, through Sigstore. GitHub may
+label it "Unverified", because it doesn't check Sigstore signatures. Check it with
+[gitsign](https://github.com/sigstore/gitsign):
+
+```bash
+gitsign verify-tag v1.0.0 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-identity https://github.com/runsecure/hkdfguard-dotnet/.github/workflows/release.yml@refs/heads/main
+```
 
 `dotnet nuget verify --all <package>.nupkg` reports a package downloaded from nuget.org as
 repository-signed by nuget.org. A package taken from a GitHub Release is unsigned at the NuGet

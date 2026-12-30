@@ -1,6 +1,6 @@
 # Continuous integration: every push to main, every pull request, and on
 # demand. Runs the same build.yml that release.yml runs - so a green CI
-# commit is one a tag will build and test identically - then packs from that
+# commit is one a release will build and test identically - then packs from that
 # build output exactly as a release does (dotnet pack --no-build in a second
 # job), unsigned, so a packaging mistake shows up here rather than in the
 # middle of a release.
@@ -25,6 +25,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What release.yml relies on, and that the version this commit is prepared
+  # for has its release notes.
+  release-scripts:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the release scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          bash scripts/tests/release-tag.test.sh
+          if ($LASTEXITCODE -ne 0) { throw "release-tag tests failed" }
+          ./scripts/tests/HkdfGuardRelease.Tests.ps1
+
+      - name: Check the prepared version has release notes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $root = (Get-Location).Path
+          Assert-HkdfGuardReleaseVersion -RepoRoot $root -Version (Get-HkdfGuardPreparedVersion -RepoRoot $root)
+
   build:
     uses: ./.github/workflows/build.yml
     permissions:
@@ -47,6 +76,12 @@ jobs:
         uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json # the SDK every build uses, pinned
+
+      # In Windows PowerShell, which release.yml's verify job uses; the
+      # release-scripts job runs them in PowerShell 7.
+      - name: Test the release scripts
+        shell: powershell
+        run: .\scripts\tests\HkdfGuardRelease.Tests.ps1
 
       - name: Download the unsigned build output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
