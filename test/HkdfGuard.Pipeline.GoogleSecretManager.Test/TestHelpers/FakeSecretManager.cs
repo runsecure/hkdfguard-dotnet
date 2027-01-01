@@ -12,7 +12,7 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager.Test.TestHelpers;
 /// wire, and deserialized through the call's own response marshaller, so a test can check what was
 /// left in that buffer afterwards. Secret IDs are matched exactly, as Google matches them. Any other
 /// call - ListSecrets and ListSecretVersions among them - is recorded and refused. Responses carry a
-/// CRC32C, as Google's do for payloads added with one.
+/// CRC32C, as Google's do.
 /// </summary>
 internal sealed class FakeSecretManager : CallInvoker
 {

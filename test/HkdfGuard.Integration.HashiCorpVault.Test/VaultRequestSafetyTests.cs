@@ -432,9 +432,9 @@ public class VaultRequestSafetyTests
         using var t = await TestClient.CreateAsync();
         t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.OK, TokenAsData);
 
-        var response = await t.Client.Secrets.KvV1ReadAsync("lookup-self", new VaultRequestOptions { MountPath = "auth/token" });
+        var response = await t.Client.Secrets.KvV1ReadAsync("lookup-self", new VaultRequestOptions { MountPath = "team/auth/token", AllowReservedMountSegments = true });
 
-        Assert.Contains("auth%2Ftoken", t.Vault.Single().Uri.AbsoluteUri, StringComparison.Ordinal);
+        Assert.Contains("team%2Fauth%2Ftoken", t.Vault.Single().Uri.AbsoluteUri, StringComparison.Ordinal);
         Assert.Equal(new string('*', FakeVault.Token.Length), response!.Data!["id"].GetString());
     }
 
@@ -496,5 +496,34 @@ public class VaultRequestSafetyTests
         var response = await t.Client.ReadAsync("identity/entity/name/app");
 
         Assert.Equal("entity-1", response!.Data!["id"].GetString());
+    }
+
+    // Vault has carried the request out by the time its answer is checked for tokens to blank.
+    [Fact]
+    public async Task ACompletedRequest_IsNotReportedFailed_ByAskingForTheTokenAgain()
+    {
+        var protector = (await TestRing.CreateAsync()).CreateProtector(VaultClient.TokenPurpose);
+        var provider = new OnceProvider(protector.Encrypt(FakeVault.Token));
+        var vault = new FakeVault { Respond = _ => FakeVault.Json(HttpStatusCode.OK, TokenAsData) };
+        using var client = new VaultClient(protector, new VaultClientOptions { Address = FakeVault.Address, HttpMessageHandler = vault, Token = provider });
+
+        var written = await client.WriteAsync("secret/app", new Dictionary<string, object?> { ["a"] = "b" });
+
+        Assert.Equal(new string('*', FakeVault.Token.Length), written!.Data!["id"].GetString());
+        Assert.Equal(1, provider.Calls);
+
+        // Sent with the request's own token: the client's is asked for only to blank it, and failing is no failure.
+        var other = await client.WriteAsync("secret/app", new Dictionary<string, object?> { ["a"] = "b" },
+            new VaultRequestOptions { Token = client.ProtectToken("hvs.request-token") });
+        Assert.NotNull(other);
+        Assert.Equal(2, provider.Calls);
+    }
+
+    private sealed class OnceProvider(string token) : IVaultTokenProvider
+    {
+        public int Calls { get; private set; }
+
+        public ValueTask<string> GetTokenAsync(CancellationToken cancellationToken)
+            => ++Calls == 1 ? ValueTask.FromResult(token) : throw new InvalidOperationException("The token provider is down.");
     }
 }

@@ -145,7 +145,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -164,7 +164,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -196,7 +196,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -217,7 +217,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             throw;
         }
     }
@@ -270,12 +270,14 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
     private async ValueTask<KeyTrackingValue?> GetValueAsync(string name, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(name);
+        // First, so a name that can't be a file's is a miss whatever is cached and however the values'
+        // comparer folds case.
+        if (!IsValidName(name))
+            return null;
         if (_values.TryGetValue(name, out var cached))
             return cached;
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsValidName(name))
-            return null;
 
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.Populate);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
@@ -296,7 +298,7 @@ public sealed class FilePerSecretCache : IProtectedReadOnlyCache
         }
         catch (Exception ex)
         {
-            ComponentTelemetry.RecordException(activity, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, name);
             RecordOperation("error");
             throw;
         }

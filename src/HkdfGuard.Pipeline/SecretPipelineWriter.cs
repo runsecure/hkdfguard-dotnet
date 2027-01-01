@@ -61,7 +61,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     // rw-r--r--: what each file in a tar archive is unpacked as.
     private const UnixFileMode SecretFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 
-    private readonly IPipelineDataProtector _protector;
+    private readonly IPipelineValueEncryptor _protector;
 
     // The secrets to pull, by the store's name: each is read once, for its whole value and its keys.
     private readonly Dictionary<string, List<SecretRequest>> _requests = new(StringComparer.Ordinal);
@@ -70,6 +70,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     // Windows and macOS, so two differing only in case are refused as one.
     private readonly Dictionary<string, string> _protectedSecrets = new(StringComparer.OrdinalIgnoreCase);
     private bool _pulled;
+    private int _missing;
 
     /// <param name="protector">Encrypts every value read. Owned by the caller: the writer never
     /// disposes it.</param>
@@ -83,7 +84,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, one whose
     /// file name another name could also make (see the class remarks), or two with the same file
     /// name, in any case; or defaultKey is empty or holds '#'</exception>
-    protected SecretPipelineWriter(IPipelineDataProtector protector, IList<string> secretNames, Func<string, bool> isValidSecretName,
+    protected SecretPipelineWriter(IPipelineValueEncryptor protector, IList<string> secretNames, Func<string, bool> isValidSecretName,
         string? defaultKey = null)
     {
         ArgumentNullException.ThrowIfNull(protector);
@@ -95,6 +96,13 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
         _protector = protector;
         AddRequests(secretNames, isValidSecretName, defaultKey);
     }
+
+    /// <summary>
+    /// Whether what a pull found may be written when it also reported secrets with no value, for a
+    /// store being filled in stages. Default false: every Write method then refuses the incomplete set,
+    /// so a caller that only logs the pull's exception can't deliver it by accident.
+    /// </summary>
+    public bool AllowPartial { get; init; }
 
     /// <inheritdoc/>
     public IReadOnlyDictionary<string, string> ProtectedSecrets => _protectedSecrets;
@@ -119,13 +127,14 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// </summary>
     /// <param name="cancellationToken">Cancels the reads</param>
     /// <exception cref="KeyNotFoundException">A secret doesn't exist, or has no such key, or its value
-    /// there is empty or isn't a value; every other secret is kept, so a caller that catches it and
-    /// writes anyway writes a partial set - deliberately, for a store being filled in stages</exception>
+    /// there is empty or isn't a value; every other secret is kept, but the Write methods refuse the
+    /// incomplete set unless <see cref="AllowPartial"/> is set</exception>
     /// <remarks>Any other failure <see cref="ReadSecretAsync"/> throws propagates, and nothing is kept.</remarks>
     public async Task PullSecretsAsync(CancellationToken cancellationToken = default)
     {
         _protectedSecrets.Clear();
         _pulled = false;
+        _missing = 0;
 
         var pulled = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, requests) in _requests)
@@ -144,6 +153,7 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
         _pulled = true;
 
         var missing = _requests.Values.SelectMany(r => r).Where(r => !pulled.ContainsKey(r.FileName)).Select(r => r.SecretName).ToList();
+        _missing = missing.Count;
         if (missing.Count > 0)
             throw new KeyNotFoundException($"The secret store holds no value for: {string.Join(", ", missing)}.");
     }
@@ -170,7 +180,9 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <para>
     /// Only encrypted values are written, but FilePerSecretCache refuses a folder or file anyone but
     /// administrators and the principals it trusts can modify: write them where the deployment can
-    /// set that, or set it once they're written.
+    /// set that. The folder must already be one only this user and administrators can change, all the
+    /// way up: on Windows, one made directly under a drive's root usually lets every signed-in user
+    /// modify it, and is refused.
     /// </para>
     /// </summary>
     /// <param name="folderPath">The folder to write to, absolute or relative to the working directory</param>
@@ -178,10 +190,11 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// (the default) or refused</param>
     /// <exception cref="ArgumentNullException">folderPath is null</exception>
     /// <exception cref="ArgumentException">folderPath is empty</exception>
-    /// <exception cref="InvalidOperationException">No pull has completed</exception>
+    /// <exception cref="InvalidOperationException">No pull has completed, or the last one reported
+    /// missing secrets and <see cref="AllowPartial"/> isn't set</exception>
     /// <exception cref="IOException">replaceExisting is false and a file is already there, or the
-    /// folder is a symbolic link or reparse point, or on Unix it, or a folder above it, can be
-    /// changed by someone other than this user and root (see SecureFileSystem.VerifyPrivateFolder)</exception>
+    /// folder is a symbolic link or reparse point, or it, or a folder above it, can be changed by
+    /// someone other than this user and administrators (see SecureFileSystem.VerifyPrivateFolder)</exception>
     public void WriteProtectedSecretFiles(string folderPath, bool replaceExisting = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(folderPath);
@@ -217,7 +230,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <exception cref="ArgumentException">filePath is empty</exception>
     /// <exception cref="IOException">The file's folder is a symbolic link or reparse point, or on
     /// Unix it, or a folder above it, can be changed by someone other than this user and root</exception>
-    /// <exception cref="InvalidOperationException">No pull has completed</exception>
+    /// <exception cref="InvalidOperationException">No pull has completed, or the last one reported
+    /// missing secrets and <see cref="AllowPartial"/> isn't set</exception>
     public void WriteJsonSecrets(string filePath)
     {
         ArgumentException.ThrowIfNullOrEmpty(filePath);
@@ -236,17 +250,33 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     private const UnixFileMode SecretFolderMode = SecretFileMode
         | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
-    // Creates folder (and any missing parents) if it doesn't exist; an existing one is used only if
+    // Creates folder (and any missing parents) if it doesn't exist, each only once the one it goes in
+    // has been checked: creating follows the links on the way, so a folder someone else controls could
+    // otherwise have folders created wherever they chose. An existing one is used only if
     // it is a real folder - not a symbolic link, junction or other reparse point, which would send
-    // the files wherever it points - and, on Unix, one only this user (or root) can change, all the
+    // the files wherever it points - and one only this user (or an administrator) can change, all the
     // way up (SecureFileSystem.VerifyPrivateFolder): whoever can write it, or a folder above it, can
     // replace or remove what is written, or swap the folder for another after this check.
     internal static void CreateFolder(string folder)
     {
-        if (OperatingSystem.IsWindows())
-            Directory.CreateDirectory(folder);
-        else
-            Directory.CreateDirectory(folder, SecretFolderMode);
+        if (!Directory.Exists(folder))
+        {
+            if (Path.GetDirectoryName(folder) is { Length: > 0 } above)
+            {
+                if (Directory.Exists(above))
+                    SecureFileSystem.VerifyParentFolder(above);
+                else
+                    CreateFolder(above);
+            }
+
+            // One level at a time, so each has this mode: Directory.CreateDirectory gives it to the last
+            // only, and a umask that leaves the group's write permission (002) would have the check
+            // below refuse the one above it.
+            if (OperatingSystem.IsWindows())
+                Directory.CreateDirectory(folder);
+            else
+                Directory.CreateDirectory(folder, SecretFolderMode);
+        }
 
         SecureFileSystem.VerifyPrivateFolder(folder);
     }
@@ -317,7 +347,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <param name="destination">Where to write the archive: a process's standard input</param>
     /// <param name="cancellationToken">Cancels the write</param>
     /// <exception cref="ArgumentNullException">destination is null</exception>
-    /// <exception cref="InvalidOperationException">No pull has completed</exception>
+    /// <exception cref="InvalidOperationException">No pull has completed, or the last one reported
+    /// missing secrets and <see cref="AllowPartial"/> isn't set</exception>
     public async Task WriteProtectedSecretFilesAsync(Stream destination, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -349,7 +380,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     /// <param name="destination">Where to write the JSON: a process's standard input</param>
     /// <param name="cancellationToken">Cancels the write</param>
     /// <exception cref="ArgumentNullException">destination is null</exception>
-    /// <exception cref="InvalidOperationException">No pull has completed</exception>
+    /// <exception cref="InvalidOperationException">No pull has completed, or the last one reported
+    /// missing secrets and <see cref="AllowPartial"/> isn't set</exception>
     public async Task WriteJsonSecretsAsync(Stream destination, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -378,6 +410,8 @@ public abstract class SecretPipelineWriter : ISecretPipelineWriter
     {
         if (!_pulled)
             throw new InvalidOperationException($"No secrets have been pulled: call {nameof(PullSecretsAsync)} first.");
+        if (_missing > 0 && !AllowPartial)
+            throw new InvalidOperationException($"The last pull found no value for {_missing} of the secrets named, so the set is incomplete and isn't written. Add them to the store and pull again, or make the writer with {nameof(AllowPartial)} set to deliver what was found.");
     }
 
     /// <summary>Releases the writer's connection to the store.</summary>

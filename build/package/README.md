@@ -32,6 +32,7 @@ Each package's own description says what it adds. Most applications start with:
 | `HkdfGuard.DataEncryptionKey` | `KeyRing`, `KeyRingBuilder` and `IDataProtector`: the application-facing API. |
 | `HkdfGuard.Native` | The keys a host uses: key files and native ephemeral keys, through the native library; and `NativeSecretSource`, for certificate passwords written by `hkdfguard protect`. |
 | `HkdfGuard.CryptoProvider.Managed` | Managed encryption, with no native library: in-memory keys, and the pipeline's `PipelineDataProtector`. |
+| `HkdfGuard.CryptoProvider.PipelineAgent` | For a pipeline on Linux: encryption under a key that never enters .NET, held by the native library's `hkdfguard-pipeline` tool. |
 | `HkdfGuard.Cache.*` | Protected caches over each secret store and over local files. |
 | `HkdfGuard.Pipeline.*` | Pipeline writers that pull secrets from each store and encrypt them for a host. |
 | `HkdfGuard.EncryptedConfiguration` | An `IConfigurationRoot` wrapper that holds only ciphertext. |

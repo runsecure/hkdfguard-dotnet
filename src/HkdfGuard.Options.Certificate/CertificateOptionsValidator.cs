@@ -97,6 +97,7 @@ public sealed class CertificateOptionsValidator : IValidateOptions<CertificateOp
 
     private static void ValidateLinux(LinuxOpenSslProviderOptions linux, bool requirePrivateKey, List<string> failures)
     {
+        var before = failures.Count;
         if (string.IsNullOrEmpty(linux.Provider) || !linux.Provider.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             failures.Add($"Linux.Provider must be an OpenSSL provider's name - \"tpm2\" or \"pkcs11\" - not '{linux.Provider}'.");
         else if (SoftwareProviders.Contains(linux.Provider, StringComparer.OrdinalIgnoreCase))
@@ -104,12 +105,12 @@ public sealed class CertificateOptionsValidator : IValidateOptions<CertificateOp
         if (requirePrivateKey && string.IsNullOrWhiteSpace(linux.KeyUri))
             failures.Add("Linux.KeyUri is required: the key as the provider names it, e.g. \"handle:0x81000001\".");
         else if (!string.IsNullOrWhiteSpace(linux.KeyUri))
-            ValidateKeyUri(linux.Provider, linux.KeyUri, failures);
+            ValidateKeyUri(linux.Provider, linux.KeyUri, failures, checkScheme: failures.Count == before);
         ValidatePath("Linux.CertificateFile", linux.CertificateFile, failures);
     }
 
     // The KeyUri is never quoted: a pkcs11 URI may hold a PIN.
-    private static void ValidateKeyUri(string? provider, string keyUri, List<string> failures)
+    private static void ValidateKeyUri(string? provider, string keyUri, List<string> failures, bool checkScheme)
     {
         if (keyUri.StartsWith('/'))
         {
@@ -130,9 +131,20 @@ public sealed class CertificateOptionsValidator : IValidateOptions<CertificateOp
 
         if (string.Equals(scheme, "file", StringComparison.OrdinalIgnoreCase))
             failures.Add("Linux.KeyUri must not be a file: URI; for a TPM key blob give its absolute path, which is read through TrustedFile.");
+        else if (checkScheme && !IsProvidersOwnScheme(provider, scheme))
+            failures.Add($"Linux.KeyUri must use a URI scheme the {provider} provider itself serves ({(string.Equals(provider, "tpm2", StringComparison.OrdinalIgnoreCase) ? "\"handle:0x81000001\"" : "\"pkcs11:...\"")}): OpenSSL hands any other to whichever store claims it, which may read the key from a file nothing has checked.");
         else if (string.Equals(scheme, "pkcs11", StringComparison.OrdinalIgnoreCase) && HoldsPinValue(keyUri[(colon + 1)..]))
             failures.Add("Linux.KeyUri must not hold the token's PIN (pin-value): configuration isn't a secret store. Use pin-source, naming a file only the service can read, or the provider's own configuration.");
     }
+
+    // tpm2-openssl also serves object:, which reads a file by itself, not through TrustedFile: a TPM
+    // key blob is given by its path instead. Any other provider is taken to be a PKCS#11 one, or to
+    // serve a scheme of its own name.
+    private static bool IsProvidersOwnScheme(string? provider, string scheme)
+        => string.Equals(provider, "tpm2", StringComparison.OrdinalIgnoreCase)
+            ? string.Equals(scheme, "handle", StringComparison.OrdinalIgnoreCase)
+            : string.Equals(scheme, "pkcs11", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(scheme, provider, StringComparison.OrdinalIgnoreCase);
 
     // RFC 7512: path attributes are separated by ';', query attributes follow '?' and are separated
     // by '&' - and pkcs11-provider reads pin-value in either part. Names may be percent-encoded.

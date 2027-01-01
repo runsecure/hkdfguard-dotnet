@@ -15,7 +15,7 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from one Google Cloud
-/// project's Secret Manager, encrypts each with an IPipelineDataProtector as soon as it is read,
+/// project's Secret Manager, encrypts each with an IPipelineValueEncryptor as soon as it is read,
 /// and writes them out as one file per secret - the folder layout <see cref="FilePerSecretCache"/>
 /// reads at runtime. It is independent of HkdfGuard.Cache.GoogleSecretManager's runtime cache, and
 /// of any key ring, with its own client. Naming, encrypting, keeping and writing are
@@ -44,8 +44,8 @@ namespace HkdfGuard.Pipeline.GoogleSecretManager;
 /// a list permission. On GKE, Workload Identity supplies the application default credential.
 /// </para>
 /// <para>
-/// A payload whose CRC32C doesn't match the checksum Google returns, or a response naming a
-/// different secret, is refused with a CryptographicException. The payload is encrypted straight
+/// A payload whose CRC32C doesn't match the checksum Google returns, or that comes without one, or a
+/// response naming a different secret, is refused with a CryptographicException. The payload is encrypted straight
 /// from the ByteString gRPC deserialized it into, which is then zeroed, refused or not; the
 /// writer's client also zeroes the pooled buffer gRPC received the message into (see
 /// ReceiveBufferScrubber). What can't be zeroed is below gRPC: the HTTP/2 stack's own buffers.
@@ -77,7 +77,7 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// digits, hyphens, dots and colons; or secretNames is empty, or holds a null, an ID Secret
     /// Manager can't hold (with a key), one whose file name isn't one FilePerSecretCache can read, or
     /// two with the same file name, in any case</exception>
-    public GoogleSecretManagerSecretPipelineWriter(CallInvoker callInvoker, string projectId, IPipelineDataProtector protector,
+    public GoogleSecretManagerSecretPipelineWriter(CallInvoker callInvoker, string projectId, IPipelineValueEncryptor protector,
         IList<string> secretNames)
         : base(protector, secretNames, IsValidSecretName)
     {
@@ -99,17 +99,18 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// <param name="protector">Encrypts every value read. Owned by the caller: the writer never
     /// disposes it.</param>
     /// <param name="secretNames">The secrets to pull, as for the constructor.</param>
+    /// <param name="allowPartial">See <see cref="SecretPipelineWriter.AllowPartial"/>.</param>
     /// <exception cref="ArgumentNullException">projectId, credential, protector or secretNames is null</exception>
     /// <exception cref="ArgumentException">As for the constructor</exception>
-    public static GoogleSecretManagerSecretPipelineWriter Create(string projectId, GoogleCredential credential, IPipelineDataProtector protector,
-        IList<string> secretNames)
+    public static GoogleSecretManagerSecretPipelineWriter Create(string projectId, GoogleCredential credential, IPipelineValueEncryptor protector,
+        IList<string> secretNames, bool allowPartial = false)
     {
         ArgumentNullException.ThrowIfNull(credential);
         var channel = GrpcChannel.ForAddress($"https://{SecretManagerServiceClient.DefaultEndpoint}",
             ReceiveBufferScrubber.ChannelOptions(credential.CreateScoped(SecretManagerServiceClient.DefaultScopes).ToChannelCredentials()));
         try
         {
-            return new GoogleSecretManagerSecretPipelineWriter(channel.CreateCallInvoker(), projectId, protector, secretNames) { _channel = channel };
+            return new GoogleSecretManagerSecretPipelineWriter(channel.CreateCallInvoker(), projectId, protector, secretNames) { _channel = channel, AllowPartial = allowPartial };
         }
         catch
         {
@@ -143,8 +144,8 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     /// <inheritdoc/>
     /// <exception cref="RpcException">Any Secret Manager failure but NOT_FOUND (permission denied, a
     /// disabled or destroyed latest version, Google unreachable, no credentials)</exception>
-    /// <exception cref="CryptographicException">The payload doesn't match its CRC32C, or the response
-    /// names a different secret</exception>
+    /// <exception cref="CryptographicException">The payload doesn't match its CRC32C or came without
+    /// one, or the response names a different secret</exception>
     /// <exception cref="InvalidDataException">The payload isn't UTF-8 text, or a JSON object payload
     /// holds a key twice</exception>
     protected override async Task ReadSecretAsync(string name, IReadOnlyList<SecretRequest> requests, IDictionary<string, string> values,
@@ -175,12 +176,15 @@ public sealed class GoogleSecretManagerSecretPipelineWriter : SecretPipelineWrit
     }
 
     // The response must be a version of the secret asked for (its project comes back as a number,
-    // so only the secret ID can be compared), and match its checksum when it has one.
+    // so only the secret ID can be compared), and match its checksum. Secret Manager sends one with
+    // every payload, so data without one can't be told from data corrupted in transit.
     private static void CheckResponse(AccessSecretVersionResponse response, string name, ByteString payload)
     {
         if (!SecretVersionName.TryParse(response.Name, out var version) || version.SecretId != name)
             throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with another secret.");
 
+        if (payload.Length > 0 && !response.Payload.HasDataCrc32C)
+            throw new CryptographicException($"The payload of secret '{name}' came without its CRC32C, so it can't be checked for corruption in transit.");
         if (response.Payload is { HasDataCrc32C: true } && response.Payload.DataCrc32C != Crc32C(payload.Span))
             throw new CryptographicException($"The payload of secret '{name}' doesn't match its CRC32C: it was corrupted in transit.");
     }

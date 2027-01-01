@@ -313,7 +313,8 @@ Encrypting and decrypting can also fail with:
 ## macOS
 
 Installed system-wide at `/Library/Application Support/HkdfGuard/v1`, or per user at
-`~/.hkdfguard/v1`, beside `libhkdfguard.dylib`. The
+`~/.hkdfguard/v1`, beside `libhkdfguard.dylib`. An application loads the library from a per-user
+install only after calling `HkdfGuardNative.AllowMacUserInstall()`. The
 KEK is a Secure Enclave key, so it needs Apple silicon and macOS 13 or later.
 
 - `provision --service-name <name>` creates the service's KEK, as on Windows.

@@ -10,7 +10,10 @@ namespace HkdfGuard.SecureFile;
 /// writable by others, and may be writable by its group only if that is a
 /// <see cref="KeyFileTrust.UnixGroupIds"/> group. On macOS an extended ACL counts too: an entry that
 /// lets anyone else change a file or directory - not root, a trusted user or a trusted group -
-/// refuses it, as the same grant in the mode bits would. A symbolic link is followed only if a trusted user
+/// refuses it, as the same grant in the mode bits would. Each must also be on a filesystem whose owners
+/// and modes mean what they say here: not a network filesystem or a folder shared by a virtual
+/// machine's host, not a macOS volume mounted with ownership ignored, and not a FUSE filesystem or macOS
+/// volume that anyone but root or a trusted user mounted. A symbolic link is followed only if a trusted user
 /// owns it, and its target is then checked in turn - so macOS's root-owned /etc to private/etc
 /// works, and a link anyone else made doesn't. Nothing under /tmp, /var/tmp or another
 /// world-writable directory passes, sticky or not.
@@ -34,7 +37,9 @@ internal static class UnixKeyFileChecks
     /// <param name="readLink">A symbolic link's stored target.</param>
     /// <exception cref="FileNotFoundException">Nothing is at the path, or a directory on it is missing.</exception>
     /// <exception cref="UnauthorizedAccessException">A component is not trusted, or the path isn't a regular file.</exception>
-    internal static string ResolveTrusted(string path, KeyFileTrust trust, Func<string, UnixFileStatus?> getStatus, Func<string, string?> readLink)
+    /// <param name="expectedType">What must be at the path: a regular file, or a unix domain socket.</param>
+    internal static string ResolveTrusted(string path, KeyFileTrust trust, Func<string, UnixFileStatus?> getStatus, Func<string, string?> readLink,
+        UnixFileType expectedType = UnixFileType.RegularFile)
     {
         if (!path.StartsWith('/'))
             throw new ArgumentException($"'{path}' is not an absolute path.", nameof(path));
@@ -86,16 +91,33 @@ internal static class UnixKeyFileChecks
             resolvedType = status.Type;
         }
 
-        if (resolvedType != UnixFileType.RegularFile)
-            throw Untrusted(path, $"it resolves to '{resolved}', which is not a regular file");
+        if (resolvedType != expectedType)
+            throw Untrusted(path, $"it resolves to '{resolved}', which is not a {(expectedType == UnixFileType.Socket ? "unix domain socket" : "regular file")}");
 
         return resolved;
     }
 
     private static void RequireTrusted(string candidate, UnixFileStatus status, KeyFileTrust trust, string path)
     {
+        // First: on these, the owner and mode checked below aren't what decides who can write.
+        var filesystem = status.Filesystem;
+        switch (filesystem.Kind)
+        {
+            case UnixFilesystemKind.Network:
+                throw Untrusted(path, $"'{candidate}' is on a network or host-shared filesystem ({filesystem.Name}), where another machine decides who may write a file, whatever owner and mode it shows here");
+            case UnixFilesystemKind.OwnersIgnored:
+                throw Untrusted(path, $"'{candidate}' is on a volume ({filesystem.Name}) mounted with ownership ignored, where whoever asks is treated as each file's owner");
+            case UnixFilesystemKind.UserMounted when filesystem.MountedBy is not { } user || !IsTrustedUser(user, trust):
+                throw Untrusted(path, $"'{candidate}' is on a filesystem ({filesystem.Name}) mounted by {(filesystem.MountedBy is { } uid ? $"uid {uid}" : "an unknown account")}, not root or a trusted user, and whoever mounts one decides the owners and modes it shows");
+        }
+
         if (!IsTrustedUser(status.OwnerId, trust))
             throw Untrusted(path, $"'{candidate}' is owned by uid {status.OwnerId}, not root or a trusted user");
+
+        // Write permission on a socket is permission to connect to it, not to replace it: that takes
+        // the folder it is in, which is checked like any other.
+        if (status.Type == UnixFileType.Socket)
+            return;
 
         if ((status.Permissions & UnixFileMode.OtherWrite) != 0)
             throw Untrusted(path, $"'{candidate}' is writable by every user");

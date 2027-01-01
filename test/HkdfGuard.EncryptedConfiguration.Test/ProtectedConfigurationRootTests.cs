@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Cache.Test.TestHelpers;
 using HkdfGuard.CryptoProvider.Managed;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.DataEncryptionKey;
@@ -414,5 +415,36 @@ public class ProtectedConfigurationRootTests
         public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted) => _inner.Parse(encrypted);
 
         public int GetMaxDecryptedLength(ReadOnlySpan<char> encrypted) => _inner.GetMaxDecryptedLength(encrypted);
+    }
+
+    [Fact]
+    public async Task AFailure_IsTracedWithoutTheKeysName()
+    {
+        var original = HkdfGuardTelemetry.EncryptedConfiguration.EnableSensitiveLogging;
+        HkdfGuardTelemetry.EncryptedConfiguration.EnableSensitiveLogging = false;
+        try
+        {
+            await using var ring = await CreateKeyRingAsync();
+            var root = new ConfigurationBuilder().Add(new ThrowingSource()).Build();
+            using var recorded = new RecordedFailures();
+            var sut = new ProtectedConfigurationRoot(root, ring);
+
+            Assert.Throws<IOException>(() => sut.Decrypt("ConnectionStrings:Admin", new char[16]));
+            Assert.Throws<IOException>(() => sut.Decrypt("ConnectionStrings:Admin", new byte[16]));
+
+            Assert.Equal(2, recorded.Texts.Count);
+            Assert.All(recorded.Texts, text => Assert.DoesNotContain("ConnectionStrings", text, StringComparison.Ordinal));
+        }
+        finally
+        {
+            HkdfGuardTelemetry.EncryptedConfiguration.EnableSensitiveLogging = original;
+        }
+    }
+
+    private sealed class ThrowingSource : ConfigurationProvider, IConfigurationSource
+    {
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => this;
+
+        public override bool TryGet(string key, out string? value) => throw new IOException($"can't read '{key}'");
     }
 }

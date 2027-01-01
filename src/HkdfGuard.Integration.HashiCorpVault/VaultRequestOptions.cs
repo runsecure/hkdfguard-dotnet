@@ -44,6 +44,15 @@ public sealed record VaultRequestOptions
     /// </summary>
     public string? MountPath { get; init; }
 
+    /// <summary>
+    /// Allows sys, auth and identity as a segment of <see cref="MountPath"/> after its first, and
+    /// anywhere in a KV version 1 secret's path, for the generated <see cref="VaultClient.Secrets"/>
+    /// methods. Those are Vault's own APIs under a namespace given as a path prefix, so they are refused
+    /// unless a secrets engine really is mounted there (<see cref="VaultHttp.CheckSecretsMountPath"/>). A
+    /// mount path whose first segment is one of them is refused regardless. Default false.
+    /// </summary>
+    public bool AllowReservedMountSegments { get; init; }
+
     /// <summary>Query parameters to add to the request; meant for the generic Read, ReadRaw, List and Delete.</summary>
     public IReadOnlyList<KeyValuePair<string, string>>? QueryParameters { get; init; }
 

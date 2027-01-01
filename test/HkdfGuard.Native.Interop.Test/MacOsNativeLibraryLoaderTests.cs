@@ -25,6 +25,7 @@ public class MacOsNativeLibraryLoaderTests
                                          | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
                                          | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
     private const UnixFileMode Mode775 = Mode755 | UnixFileMode.GroupWrite;
+    private const UnixFileMode Mode1775 = Mode775 | UnixFileMode.StickyBit;
     private const UnixFileMode Mode644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
     private const UnixFileMode Mode700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
@@ -34,12 +35,12 @@ public class MacOsNativeLibraryLoaderTests
     private static UnixFileStatus Dir(uint owner, uint group, UnixFileMode mode) => new(owner, group, mode, UnixFileType.Directory);
     private static UnixFileStatus File(uint owner, uint group, UnixFileMode mode) => new(owner, group, mode, UnixFileType.RegularFile);
 
-    // A standard system install: /Library/Application Support is root:admin and group-writable.
+    // A standard system install, on folders as macOS ships them.
     private static Dictionary<string, UnixFileStatus> SystemInstall() => new()
     {
         ["/"] = Dir(Root, Wheel, Mode755),
         ["/Library"] = Dir(Root, Wheel, Mode755),
-        ["/Library/Application Support"] = Dir(Root, Admin, Mode775),
+        ["/Library/Application Support"] = Dir(Root, Admin, Mode755),
         ["/Library/Application Support/HkdfGuard"] = Dir(Root, Wheel, Mode755),
         ["/Library/Application Support/HkdfGuard/v1"] = Dir(Root, Wheel, Mode755),
         [MacOsNativeLibraryLoader.SystemPath] = File(Root, Wheel, Mode644),
@@ -94,15 +95,29 @@ public class MacOsNativeLibraryLoaderTests
     }
 
     [Fact]
-    public void VerifyLocation_AcceptsAclGrantsTheModeBitsWouldAllow()
+    public void VerifyLocation_AcceptsAnAclGrantToTheInstallsOwner()
     {
-        // The install's owner may be granted what it owns already; the admin group may write the
-        // shared system directories above an install, as group-write there is accepted too.
-        var system = WithGrant(SystemInstall(), "/Library/Application Support", new AclWriteGrant(true, Admin));
-        Verify(system, MacOsNativeLibraryLoader.SystemPath, SystemOwners);
-
         var user = WithGrant(UserInstall(), $"{Home}/.hkdfguard/v1", new AclWriteGrant(false, User));
         Verify(user, MacOsNativeLibraryLoader.UserPath(Home), UserOwners);
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/Library")]
+    [InlineData("/Library/Application Support")]
+    public void VerifyLocation_RefusesAnAdministrativeGroupsAclGrant_EvenOnASharedSystemDirectory(string directory)
+    {
+        // The entry can grant deleting what is in the folder, whatever its sticky bit says.
+        foreach (var group in new[] { Wheel, Admin })
+        {
+            var fs = SystemInstall();
+            fs[directory] = Dir(Root, Admin, Mode1775);
+
+            var ex = Assert.Throws<SecurityException>(
+                () => Verify(WithGrant(fs, directory, new AclWriteGrant(true, group)), MacOsNativeLibraryLoader.SystemPath, SystemOwners));
+
+            Assert.Contains($"'{directory}' has an access control list entry", ex.Message);
+        }
     }
 
     [InstalledMacOsLibraryFact]
@@ -175,7 +190,7 @@ public class MacOsNativeLibraryLoaderTests
     [Fact]
     public void ChoosePath_PrefersTheSystemInstall_EvenWhenAUserInstallExists()
     {
-        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, Home);
+        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, Home, allowUserInstall: true);
 
         Assert.Equal(MacOsNativeLibraryLoader.SystemPath, path);
         Assert.True(isSystem);
@@ -188,7 +203,7 @@ public class MacOsNativeLibraryLoaderTests
     {
         var user = MacOsNativeLibraryLoader.UserPath(Home);
 
-        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(p => p == user ? Present : systemErrno, Home);
+        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(p => p == user ? Present : systemErrno, Home, allowUserInstall: true);
 
         Assert.Equal(user, path);
         Assert.False(isSystem);
@@ -203,7 +218,7 @@ public class MacOsNativeLibraryLoaderTests
         var probed = new List<string>();
 
         var ex = Assert.Throws<SecurityException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return errno; }, Home));
+            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return errno; }, Home, allowUserInstall: true));
 
         Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
         Assert.Contains($"errno {errno}", ex.Message);
@@ -214,7 +229,7 @@ public class MacOsNativeLibraryLoaderTests
     public void ChoosePath_WhenTheUserInstallCannotBeExamined_Refuses()
     {
         var ex = Assert.Throws<SecurityException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(p => p == MacOsNativeLibraryLoader.SystemPath ? ENOENT : EACCES, Home));
+            MacOsNativeLibraryLoader.ChoosePath(p => p == MacOsNativeLibraryLoader.SystemPath ? ENOENT : EACCES, Home, allowUserInstall: true));
 
         Assert.Contains(MacOsNativeLibraryLoader.UserPath(Home), ex.Message);
     }
@@ -223,7 +238,7 @@ public class MacOsNativeLibraryLoaderTests
     public void ChoosePath_WithNeitherInstallUsable_ThrowsNamingBothLocations()
     {
         var ex = Assert.Throws<DllNotFoundException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(_ => ENOENT, Home));
+            MacOsNativeLibraryLoader.ChoosePath(_ => ENOENT, Home, allowUserInstall: true));
 
         Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
         Assert.Contains(MacOsNativeLibraryLoader.UserPath(Home), ex.Message);
@@ -238,7 +253,7 @@ public class MacOsNativeLibraryLoaderTests
         var probed = new List<string>();
 
         var ex = Assert.Throws<DllNotFoundException>(() =>
-            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return p.EndsWith(".dylib") && !p.StartsWith('/') ? Present : ENOENT; }, home));
+            MacOsNativeLibraryLoader.ChoosePath(p => { probed.Add(p); return p.EndsWith(".dylib") && !p.StartsWith('/') ? Present : ENOENT; }, home, allowUserInstall: true));
 
         Assert.Equal([MacOsNativeLibraryLoader.SystemPath], probed);
         Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
@@ -248,10 +263,46 @@ public class MacOsNativeLibraryLoaderTests
     [Fact]
     public void ChoosePath_WithNoUsableAccountHome_StillUsesTheSystemInstall()
     {
-        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, null);
+        var (path, isSystem) = MacOsNativeLibraryLoader.ChoosePath(_ => Present, null, allowUserInstall: false);
 
         Assert.Equal(MacOsNativeLibraryLoader.SystemPath, path);
         Assert.True(isSystem);
+    }
+
+    [Fact]
+    public void ChoosePath_WithoutTheOptIn_RefusesAUserInstall_AndSaysHowToAllowIt()
+    {
+        var user = MacOsNativeLibraryLoader.UserPath(Home);
+
+        var ex = Assert.Throws<SecurityException>(() =>
+            MacOsNativeLibraryLoader.ChoosePath(p => p == user ? Present : ENOENT, Home, allowUserInstall: false));
+
+        Assert.Contains(user, ex.Message);
+        Assert.Contains("AllowMacUserInstall()", ex.Message);
+        Assert.Contains(MacOsNativeLibraryLoader.SystemPath, ex.Message);
+    }
+
+    [Fact]
+    public void ChoosePath_WithoutTheOptIn_StillUsesTheSystemInstall_AndReportsNothingInstalled()
+    {
+        Assert.Equal((MacOsNativeLibraryLoader.SystemPath, true),
+            MacOsNativeLibraryLoader.ChoosePath(_ => Present, Home, allowUserInstall: false));
+        Assert.Throws<DllNotFoundException>(() => MacOsNativeLibraryLoader.ChoosePath(_ => ENOENT, Home, allowUserInstall: false));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)] // allowed before it was loaded: nothing left to change
+    public void AllowUserInstall_BeforeTheLibraryIsLoaded_OrAgain_IsAccepted(bool allowed, bool loaded)
+        => Assert.True(MacOsNativeLibraryLoader.AllowUserInstall(allowed, loaded));
+
+    [Fact]
+    public void AllowUserInstall_OnceTheLibraryIsLoadedWithoutIt_Throws()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => MacOsNativeLibraryLoader.AllowUserInstall(allowed: false, loaded: true));
+
+        Assert.Contains("already loaded", ex.Message);
     }
 
     // --- The library's version ------------------------------------------------------------------
@@ -726,11 +777,11 @@ public class MacOsNativeLibraryLoaderTests
     public void AGroupWritableRootDirectory_IsRefused_UnlessTheGroupIsWheelOrAdmin()
     {
         var fs = SystemInstall();
-        fs["/Library/Application Support"] = Dir(Root, Staff, Mode775);
+        fs["/Library/Application Support"] = Dir(Root, Staff, Mode1775);
 
         Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners));
 
-        fs["/Library/Application Support"] = Dir(Root, Wheel, Mode775);
+        fs["/Library/Application Support"] = Dir(Root, Wheel, Mode1775);
         Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners);
     }
 
@@ -738,21 +789,33 @@ public class MacOsNativeLibraryLoaderTests
     [InlineData("/")]
     [InlineData("/Library")]
     [InlineData("/Library/Application Support")]
-    public void TheSystemDirectoriesAboveASystemInstall_MayBeAdminWritable(string directory)
+    public void TheSystemDirectoriesAboveASystemInstall_MayBeAdminWritable_OnlyIfSticky(string directory)
     {
         var fs = SystemInstall();
-        fs[directory] = Dir(Root, Admin, Mode775);
+        fs[directory] = Dir(Root, Admin, Mode1775);
 
         Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners);
+
+        // Without the sticky bit an administrator could rename the install's folder aside with no password.
+        foreach (var group in new[] { Wheel, Admin })
+        {
+            fs[directory] = Dir(Root, group, Mode775);
+            var ex = Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners));
+            Assert.Contains($"'{directory}' is writable by group {group}", ex.Message);
+            Assert.Contains("chmod g-w", ex.Message);
+        }
     }
 
     [Fact]
-    public void Users_MayBeAdminWritable_AboveAUserInstall()
+    public void Users_MayBeAdminWritable_AboveAUserInstall_OnlyIfSticky()
     {
         var fs = UserInstall();
-        fs["/Users"] = Dir(Root, Admin, Mode775);
+        fs["/Users"] = Dir(Root, Admin, Mode1775);
 
         Verify(fs, MacOsNativeLibraryLoader.UserPath(Home), UserOwners);
+
+        fs["/Users"] = Dir(Root, Admin, Mode775);
+        Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.UserPath(Home), UserOwners));
     }
 
     [Theory]
@@ -763,7 +826,7 @@ public class MacOsNativeLibraryLoaderTests
         foreach (var group in new[] { Wheel, Admin })
         {
             var fs = SystemInstall();
-            fs[directory] = Dir(Root, group, Mode775);
+            fs[directory] = Dir(Root, group, Mode1775);
 
             var ex = Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.SystemPath, SystemOwners));
 
@@ -786,7 +849,7 @@ public class MacOsNativeLibraryLoaderTests
         // The exception is by exact path: a root-owned, admin-writable directory elsewhere - here
         // a home directory a user install sits under - gets no exception.
         var fs = UserInstall();
-        fs[Home] = Dir(Root, Admin, Mode775);
+        fs[Home] = Dir(Root, Admin, Mode1775);
 
         Assert.Throws<SecurityException>(() => Verify(fs, MacOsNativeLibraryLoader.UserPath(Home), UserOwners));
     }

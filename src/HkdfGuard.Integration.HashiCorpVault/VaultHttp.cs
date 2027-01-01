@@ -63,14 +63,18 @@ public static class VaultHttp
     /// </summary>
     /// <param name="address">Vault's address, e.g. https://vault.example.com:8200 - the same value
     /// as VAULT_ADDR. Must be https, except on a loopback address (a local Vault Agent or dev server).</param>
+    /// <param name="requireHttps">Refuses http on a loopback address too: another local user can
+    /// listen there while the agent is down, and would be sent the token.</param>
     /// <exception cref="ArgumentNullException">address is null</exception>
-    /// <exception cref="ArgumentException">address isn't absolute, isn't https (or http on loopback),
-    /// or holds credentials, a query or a fragment</exception>
-    public static Uri ApiBase(Uri address)
+    /// <exception cref="ArgumentException">address isn't absolute, isn't https (or http on loopback,
+    /// without requireHttps), or holds credentials, a query or a fragment</exception>
+    public static Uri ApiBase(Uri address, bool requireHttps = false)
     {
         ArgumentNullException.ThrowIfNull(address);
         if (!address.IsAbsoluteUri)
             throw new ArgumentException($"Vault's address {Redacted(address)} isn't absolute, e.g. https://vault.example.com:8200.", nameof(address));
+        if (requireHttps && address.Scheme != Uri.UriSchemeHttps)
+            throw new ArgumentException($"Vault's address {Redacted(address)} must be https: RequireHttps is set.", nameof(address));
         if (address.Scheme != Uri.UriSchemeHttps && !(address.Scheme == Uri.UriSchemeHttp && IsLoopback(address)))
             throw new ArgumentException(
                 $"Vault's address {Redacted(address)} must be https; http is allowed only on a loopback address (a local Vault Agent or dev server), since every request carries a token.",
@@ -176,8 +180,9 @@ public static class VaultHttp
 
     /// <summary>
     /// The handler to send requests to Vault through when the caller supplies none: TLS 1.2 or
-    /// later, no automatic redirects, no cookies, connections recycled every 5 minutes, and no proxy
-    /// for a loopback address.
+    /// later, no automatic redirects, no cookies, connections recycled every 5 minutes, no proxy
+    /// for a loopback address, and no request tracing. A plain http request to "localhost" is sent
+    /// only to a loopback address, whatever the name resolves to as the connection is made.
     /// </summary>
     public static SocketsHttpHandler CreateHandler() => new()
     {
@@ -194,7 +199,62 @@ public static class VaultHttp
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         ConnectTimeout = TimeSpan.FromSeconds(30),
         SslOptions = { EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 },
+        // Without a propagator the handler reports no activity or DiagnosticSource event for its
+        // requests: either would hand the application's tracing the request itself, with the token
+        // still in its header, and a path that names the secret.
+        ActivityHeadersPropagator = null,
+        ConnectCallback = ConnectAsync,
     };
+
+    /// <summary>
+    /// Whether handler has a connect callback that isn't <see cref="CreateHandler"/>'s, which a unix
+    /// socket's can replace: it only keeps plain http on this machine, where a socket always is.
+    /// </summary>
+    internal static bool HasOwnConnectCallback(SocketsHttpHandler handler)
+        => handler.ConnectCallback is { } callback && callback != ConnectAsync;
+
+    // SocketsHttpHandler's own connect, except that a plain http request to a loopback name is
+    // connected only to loopback addresses. IsLoopback resolved the name when the address was
+    // checked, and what it resolves to can have changed since.
+    private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    {
+        var uri = context.InitialRequestMessage.RequestUri!;
+        var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            if (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)
+            {
+                var addresses = await LoopbackAddressesAsync(context.DnsEndPoint.Host, Dns.GetHostAddressesAsync, cancellationToken).ConfigureAwait(false);
+                await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await socket.ConnectAsync(context.DnsEndPoint, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>What host resolves to now, refused unless every address is a loopback one.</summary>
+    /// <param name="host">The host a plain http request is about to connect to.</param>
+    /// <param name="resolve">Resolves a host name; Dns.GetHostAddressesAsync, but for tests.</param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <exception cref="IOException">host has an address that isn't loopback, or none</exception>
+    internal static async Task<IPAddress[]> LoopbackAddressesAsync(string host, Func<string, CancellationToken, Task<IPAddress[]>> resolve,
+        CancellationToken cancellationToken)
+    {
+        host = host.Trim('[', ']');
+        var addresses = IPAddress.TryParse(host, out var literal) ? [literal] : await resolve(host, cancellationToken).ConfigureAwait(false);
+        return addresses.Length > 0 && addresses.All(IPAddress.IsLoopback)
+            ? addresses
+            : throw new IOException($"'{host}' doesn't resolve to this machine's loopback addresses alone, so the Vault token isn't sent there over plain http.");
+    }
 
     /// <summary>
     /// The HttpClient to send requests to Vault through: over supplied, which it doesn't dispose, or
@@ -282,6 +342,51 @@ public static class VaultHttp
         if (retryDelay < TimeSpan.Zero || retryDelay > MaxRetryDelay)
             throw new ArgumentOutOfRangeException(paramName, retryDelay, $"RetryDelay must be zero to {MaxRetryDelay}.");
     }
+
+    private static readonly string[] ReservedMountSegments = ["sys", "auth", "identity"];
+
+    /// <summary>
+    /// Refuses a secrets engine's mount path that holds sys, auth or identity as one of its
+    /// '/'-separated segments, ignoring ASCII case. Those are Vault's own APIs - at the top level, and
+    /// under every namespace, since Vault Enterprise and HCP Vault take a namespace as a path prefix: a
+    /// KV read with the mount path "admin/sys" calls namespace admin's sys API. A mount path often
+    /// comes from configuration; this keeps what it can reach to secrets engines.
+    /// </summary>
+    /// <param name="mountPath">The mount path; leading and trailing '/' are ignored.</param>
+    /// <param name="allowReservedMountSegments">Allows them after the first segment, for an
+    /// engine that really is mounted at such a path; the first is refused regardless.</param>
+    /// <param name="paramName">The parameter's name, which the exception carries.</param>
+    /// <exception cref="ArgumentException">The mount path holds one of them where it may not</exception>
+    public static void CheckSecretsMountPath(string mountPath, bool allowReservedMountSegments, string paramName)
+    {
+        ArgumentNullException.ThrowIfNull(mountPath);
+        var segments = mountPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < segments.Length; i++)
+        {
+            if (IsReserved(segments[i]) && (i == 0 || !allowReservedMountSegments))
+                throw new ArgumentException(
+                    $"The mount path '{QuoteServerText(mountPath, 256)}' has the segment '{segments[i]}', which is Vault's own API and never where a secrets engine is mounted"
+                    + (i == 0 ? "." : "; set AllowReservedMountSegments if an engine really is mounted there."), paramName);
+        }
+    }
+
+    /// <summary>
+    /// Whether path - a secret's path that goes straight after a secrets engine's mount path, as a KV
+    /// version 1 path does - may be sent: not if any of its segments is sys, auth or identity,
+    /// ignoring ASCII case. When the mount path is really a namespace, the mount path "admin" and
+    /// the path "team/sys/policies/acl/x" call namespace admin/team's sys API. Vault decodes an escaped
+    /// '/' first, so escaping the path doesn't help.
+    /// </summary>
+    /// <param name="path">The secret's path.</param>
+    /// <param name="allowReservedMountSegments">The mount path really is a secrets engine, whose
+    /// secrets may be named sys/..., auth/... or identity/...</param>
+    public static bool IsAllowedSecretPathAfterMount(string path, bool allowReservedMountSegments)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return allowReservedMountSegments || !Array.Exists(path.Split('/'), IsReserved);
+    }
+
+    private static bool IsReserved(string segment) => ReservedMountSegments.Contains(segment, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Refuses a supplied handler that follows redirects (<see cref="FollowsRedirects"/>) unless

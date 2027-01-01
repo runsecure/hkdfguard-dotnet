@@ -13,7 +13,8 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// honour DYLD_LIBRARY_PATH and the application directory; this loader replaces it.
 /// <list type="number">
 /// <item><b>Location.</b> The system install, <see cref="SystemDirectory"/>, is used whenever it
-/// exists; the per-user install, <c>~/.hkdfguard/v1</c>, only when there is no system install.
+/// exists; the per-user install, <c>~/.hkdfguard/v1</c>, only when there is no system install and
+/// the application opted in (<see cref="HkdfGuardNative.AllowMacUserInstall"/>).
 /// "~" is the effective user's home from the account database (getpwuid_r), never the HOME
 /// environment variable, which whoever starts the process could point anywhere.
 /// That order matters: anything running as the user can write to the user's home, so a per-user
@@ -24,11 +25,13 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// <item><b>Path integrity.</b> No component of the path, from the file up to /, may be a symbolic
 /// link, or writable by anyone other than its owner - except that the system directories above
 /// an install (/, /Library, /Library/Application Support, /Users) may also be writable by the
-/// wheel or admin group when root owns them, as /Library/Application Support often is. The
-/// install's own directories and the file get no such exception. Every component of a system install must be owned
+/// wheel or admin group when root owns them and they are sticky. Without the sticky bit a member of
+/// admin could, with no password, rename the install's folder aside between these checks and dlopen.
+/// The install's own directories and the file get no such exception. Every component of a system install must be owned
 /// by root; of a user install, by root or the current user. So only root, or for a user install
 /// the user themselves, could have put the file there. An extended ACL entry that lets anyone
-/// else change a component refuses it too, as the same grant in the mode bits would.</item>
+/// else change a component refuses it too, and one for a group always does: it can grant deleting
+/// what is in a folder, which the sticky bit doesn't stop.</item>
 /// <item><b>Code signature.</b> The file's signature must be valid and satisfy
 /// <see cref="CodeRequirement"/> - signed through Apple's CA by the HkdfGuard team. A second pass
 /// checks revocation with Apple's servers and refuses a certificate or notarization macOS reports
@@ -92,8 +95,8 @@ internal static class MacOsNativeLibraryLoader
         + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" // Developer ID Application leaf
         + $" and certificate leaf[subject.OU] = \"{TeamId}\"";
 
-    // gid 0 (wheel) and 80 (admin): on macOS, root-owned system directories such as
-    // /Library/Application Support may be writable by these groups. Both are administrators.
+    // gid 0 (wheel) and 80 (admin), which may write to a root-owned, sticky system directory: in
+    // one, only root can rename or remove what root owns.
     private static readonly uint[] AdministrativeGroups = [0, 80];
 
     // The only directories that exception applies to: the system ones above the two installs,
@@ -124,6 +127,7 @@ internal static class MacOsNativeLibraryLoader
 
     private static readonly Lock Gate = new();
     private static IntPtr _handle;
+    private static bool _userInstallAllowed;
 
     /// <summary>The verified path the library was loaded from; null until it has been.</summary>
     internal static string? LoadedPath { get; private set; }
@@ -136,6 +140,25 @@ internal static class MacOsNativeLibraryLoader
 
     /// <summary>The per-user install's full path under <paramref name="homeDirectory"/>.</summary>
     internal static string UserPath(string homeDirectory) => $"{homeDirectory.TrimEnd('/')}/{UserDirectoryUnderHome}/{FileName}";
+
+    /// <summary>See <see cref="HkdfGuardNative.AllowMacUserInstall"/>.</summary>
+    /// <exception cref="InvalidOperationException">The library is already loaded, and the per-user install wasn't allowed.</exception>
+    internal static void AllowUserInstall()
+    {
+        lock (Gate)
+            _userInstallAllowed = AllowUserInstall(_userInstallAllowed, loaded: _handle != IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// The opt-in's rule: once the library is loaded, which install it came from is settled, so a
+    /// call that would have changed nothing does nothing, and one that would have is refused rather
+    /// than looking as if it took effect. Returns the new setting, which is always true.
+    /// </summary>
+    internal static bool AllowUserInstall(bool allowed, bool loaded)
+        => allowed || !loaded
+            ? true
+            : throw new InvalidOperationException(
+                "The HkdfGuard native library is already loaded: call HkdfGuardNative.AllowMacUserInstall() before the library is first used (the first key opened, or NativeProcessHardening.Apply).");
 
     /// <summary>
     /// Verifies and loads the installed library, once per process; later calls return the same
@@ -159,7 +182,7 @@ internal static class MacOsNativeLibraryLoader
             // substitute for it would then be the one answering "signature valid".
             RefuseShadowing(Environment.GetEnvironmentVariable, File.Exists);
 
-            var (path, isSystem) = ChoosePath(MacOsNative.Probe, MacOsNative.GetAccountHomeDirectory());
+            var (path, isSystem) = ChoosePath(MacOsNative.Probe, MacOsNative.GetAccountHomeDirectory(), _userInstallAllowed);
 
             // Taken before the first check and compared twice: every check below, and dlopen, looks
             // the path up again, and for a per-user install anything running as the user can
@@ -222,15 +245,17 @@ internal static class MacOsNativeLibraryLoader
     }
 
     /// <summary>
-    /// The system install if it exists, otherwise the user install if that exists. "Exists" is
+    /// The system install if it exists, otherwise the user install if that exists and is allowed. "Exists" is
     /// decided by lstat, so that "can't look" is never mistaken for "not there".
     /// </summary>
     /// <param name="probe">lstat's result for a path: 0 if it exists, else the errno.</param>
     /// <exception cref="DllNotFoundException">Neither exists.</exception>
-    /// <exception cref="SecurityException">An install location could not be examined.</exception>
+    /// <exception cref="SecurityException">An install location could not be examined, or there is only
+    /// a user install and <paramref name="allowUserInstall"/> is false.</exception>
     /// <param name="homeDirectory">The user's home from the account database; null if there is none,
     /// and then only the system install is considered.</param>
-    internal static (string Path, bool IsSystem) ChoosePath(Func<string, int> probe, string? homeDirectory)
+    /// <param name="allowUserInstall">Whether the application opted in to the user install.</param>
+    internal static (string Path, bool IsSystem) ChoosePath(Func<string, int> probe, string? homeDirectory, bool allowUserInstall)
     {
         if (IsPresent(SystemPath, probe, "system-wide"))
             return (SystemPath, true);
@@ -242,10 +267,15 @@ internal static class MacOsNativeLibraryLoader
 
         var user = UserPath(homeDirectory);
         if (IsPresent(user, probe, "per-user"))
-            return (user, false);
+        {
+            return allowUserInstall
+                ? (user, false)
+                : throw new SecurityException(
+                    $"The HkdfGuard native KMS library is installed only for this user, at '{user}', which is loaded only when the application opts in with HkdfGuardNative.AllowMacUserInstall() before it first uses the library: another process of this user could replace that library as it is loaded, so it is for developer machines. Install it system-wide, at '{SystemPath}', for production.");
+        }
 
         throw new DllNotFoundException(
-            $"The HkdfGuard native KMS library is not installed. Install it at '{SystemPath}' (system-wide) or '{user}' (this user); it is never loaded from anywhere else.");
+            $"The HkdfGuard native KMS library is not installed. Install it at '{SystemPath}' (system-wide), or - on a developer machine, with HkdfGuardNative.AllowMacUserInstall() - at '{user}' (this user); it is never loaded from anywhere else.");
     }
 
     /// <summary>
@@ -587,17 +617,16 @@ internal static class MacOsNativeLibraryLoader
             throw new SecurityException($"'{path}' is writable by every user; the HkdfGuard native library is only loaded from a location only its owner can modify.");
 
         if (status.Permissions.HasFlag(UnixFileMode.GroupWrite)
-            && !(status.OwnerId == 0 && AdministrativeGroups.Contains(status.GroupId) && SharedSystemDirectories.Contains(path)))
+            && !(status.OwnerId == 0 && status.Permissions.HasFlag(UnixFileMode.StickyBit) && AdministrativeGroups.Contains(status.GroupId) && SharedSystemDirectories.Contains(path)))
             throw new SecurityException(
-                $"'{path}' is writable by group {status.GroupId}; the HkdfGuard native library is only loaded from a location only its owner can modify (administrators may also write only to the system directories above an install: {string.Join(", ", SharedSystemDirectories.Order(StringComparer.Ordinal))}).");
+                $"'{path}' is writable by group {status.GroupId}; the HkdfGuard native library is only loaded from a location only its owner can modify (administrators may also write to the system directories above an install, but only if sticky: {string.Join(", ", SharedSystemDirectories.Order(StringComparer.Ordinal))}). Remove group write (chmod g-w).");
 
-        // An extended ACL entry grants what the mode bits don't show; the same rule applies to it.
+        // An extended ACL entry grants what the mode bits don't show, so only a trusted owner may
+        // hold one. A group never may, not even an administrative one on a shared system directory:
+        // the entry can grant deleting what is in it, whatever the sticky bit says.
         foreach (var grant in status.AclWriteGrants ?? [])
         {
-            var allowed = grant.IsGroup
-                ? AdministrativeGroups.Contains(grant.Id) && SharedSystemDirectories.Contains(path)
-                : grant != AclWriteGrant.Unknown && trustedOwners.Contains(grant.Id);
-            if (!allowed)
+            if (grant.IsGroup || grant == AclWriteGrant.Unknown || !trustedOwners.Contains(grant.Id))
                 throw new SecurityException(
                     $"'{path}' has an access control list entry that lets {grant} change it; the HkdfGuard native library is only loaded from a location only its owner can modify. Remove the entry (chmod -a).");
         }

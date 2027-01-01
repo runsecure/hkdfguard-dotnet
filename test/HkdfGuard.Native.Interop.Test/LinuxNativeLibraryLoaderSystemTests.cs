@@ -26,6 +26,28 @@ public partial class LinuxNativeLibraryLoaderSystemTests
         Assert.StartsWith("/", Resolve(libc));
     }
 
+    // libc's own package stands in for the library's, which isn't installed on every test host.
+    [LinuxFact]
+    public void ThePackageManagersDatabase_RecordsTheVersionOfAnInstalledFile()
+    {
+        if (LinuxLibraryVersion.ReadPackageStatus() is { } status)
+        {
+            var version = LinuxLibraryVersion.InstalledVersion(status, "libc6", LinuxLibraryVersion.PackageArchitecture(RuntimeInformation.ProcessArchitecture));
+            Assert.False(string.IsNullOrEmpty(version));
+        }
+
+        if (File.Exists(LinuxLibraryVersion.RpmPath) && File.Exists("/usr/lib64/libc.so.6") && !File.Exists(LinuxLibraryVersion.PackageStatusPath))
+        {
+            Assert.False(string.IsNullOrEmpty(LinuxLibraryVersion.QueryRpm(LinuxLibraryVersion.RpmPath, ["/usr/lib64/libc.so.6"], ["glibc"])));
+            Assert.Null(LinuxLibraryVersion.QueryRpm(LinuxLibraryVersion.RpmPath, ["/usr/lib64/libc.so.6"], LinuxLibraryVersion.RpmPackageNames));
+            Assert.Null(LinuxLibraryVersion.QueryRpm(LinuxLibraryVersion.RpmPath, ["/usr/lib64/no-such-library.so.1"], ["glibc"]));
+        }
+    }
+
+    [LinuxFact]
+    public void AHostWithNoRpm_HasNoVersionFromIt()
+        => Assert.Null(LinuxLibraryVersion.QueryRpm("/usr/bin/no-such-rpm", ["/usr/lib64/libc.so.6"], ["glibc"]));
+
     [LinuxFact]
     public void TheRootAndSystemLibraryDirectories_AreTrusted()
     {

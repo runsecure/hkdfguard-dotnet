@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Authentication;
 using System.Text;
+using HkdfGuard.Diagnostics;
 using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
 
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
@@ -17,7 +18,7 @@ public class VaultClientResilienceTests
     [InlineData(HttpStatusCode.PreconditionFailed)]
     public async Task ARetryableStatus_IsRetried_EachAttemptWithTheTokenAndBody(HttpStatusCode status)
     {
-        using var t = await TestClient.CreateAsync();
+        using var t = await TestClient.CreateAsync(o => o.Retry.ReplayWrites = true);
         t.Vault.Then(status).Then(HttpStatusCode.OK, """{"data":{"ok":true}}""");
 
         var response = await t.Client.WriteAsync("a", new Dictionary<string, object?> { ["k"] = "v" });
@@ -79,6 +80,97 @@ public class VaultClientResilienceTests
         Assert.Equal(3, t.Vault.Requests.Count);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.PreconditionFailed, 3)]
+    [InlineData(HttpStatusCode.TooManyRequests, 3)]
+    [InlineData(HttpStatusCode.InternalServerError, 1)]
+    [InlineData(HttpStatusCode.BadGateway, 1)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 1)]
+    public async Task AWrite_IsRetried_OnlyOnAStatusVaultAnswersBeforeActing(HttpStatusCode status, int sent)
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => FakeVault.Json(status, null);
+
+        await Assert.ThrowsAsync<VaultResponseException>(() => t.Client.WriteAsync("auth/token/create", new Dictionary<string, object?>()));
+        Assert.Equal(sent, t.Vault.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(HttpRequestError.NameResolutionError, 3)]
+    [InlineData(HttpRequestError.ConnectionError, 3)]
+    [InlineData(HttpRequestError.ProxyTunnelError, 3)]
+    [InlineData(HttpRequestError.ResponseEnded, 1)]
+    [InlineData(HttpRequestError.Unknown, 1)]
+    public async Task AWriteWithNoAnswer_IsRetried_OnlyWhenNoConnectionWasMade(HttpRequestError error, int sent)
+    {
+        using var t = await TestClient.CreateAsync();
+        t.Vault.Respond = _ => throw new HttpRequestException(error, "failed");
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => t.Client.WriteAsync("auth/token/create", new Dictionary<string, object?>()));
+        Assert.Equal(sent, t.Vault.Requests.Count);
+    }
+
+    // A real socket: what SocketsHttpHandler itself reports for a refused and a dropped connection.
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task AWrite_OverARealConnection_IsSentAgainOnlyWhenRefused(bool listening, int retriesLost)
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var accepted = 0;
+        var serving = Task.CompletedTask;
+        if (listening)
+        {
+            serving = Task.Run(async () =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        using var connection = await listener.AcceptTcpClientAsync();
+                        Interlocked.Increment(ref accepted);
+                        Assert.NotEqual(0, await connection.GetStream().ReadAsync(new byte[4096]));
+                    }
+                }
+                catch (Exception e) when (e is ObjectDisposedException or System.Net.Sockets.SocketException or InvalidOperationException)
+                {
+                    // The listener was stopped.
+                }
+            });
+        }
+        else
+            listener.Stop();
+
+        var ring = await TestRing.CreateAsync();
+        var logger = new ListLogger();
+        using var client = new VaultClient(ring.CreateProtector(VaultClient.TokenPurpose), new VaultClientOptions
+        {
+            Address = new Uri($"http://127.0.0.1:{port}"),
+            Retry = { RetryWaitMin = TimeSpan.Zero, RetryWaitMax = TimeSpan.Zero },
+        }, logger);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.WriteAsync("a", new Dictionary<string, object?> { ["k"] = "v" }));
+        listener.Stop();
+        await serving;
+
+        Assert.Equal(retriesLost, accepted);
+        Assert.Equal(listening ? 0 : 2, logger.Entries.Count);
+    }
+
+    [Theory]
+    [InlineData("sys/wrapping/unwrap")]
+    [InlineData("ns1/sys/wrapping/rewrap")]
+    public async Task AnUnwrap_IsNeverReplayed_EvenWithReplayWrites(string path)
+    {
+        using var t = await TestClient.CreateAsync(o => o.Retry.ReplayWrites = true);
+        t.Vault.Respond = _ => FakeVault.Json(HttpStatusCode.ServiceUnavailable, null);
+
+        await Assert.ThrowsAsync<VaultResponseException>(() => t.Client.WriteAsync(path, new Dictionary<string, object?>()));
+        Assert.Single(t.Vault.Requests);
+    }
+
     [Fact]
     public async Task ARefusedCertificate_IsNotRetried()
     {
@@ -115,13 +207,17 @@ public class VaultClientResilienceTests
         Assert.Equal(3, t.Vault.Requests.Count);
     }
 
-    [Fact]
-    public async Task Retries_AreLogged_WithoutTheQuery()
+    // P-2: a KV path ends in the secret's name. The flag is process-wide; only this class's tests, which
+    // run one at a time, depend on it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retries_AreLogged_WithoutTheQuery_AndWithThePathOnlyWhileSensitiveLoggingIsOn(bool sensitive)
     {
         var logger = new ListLogger();
         var ring = await TestRing.CreateAsync();
         var protector = ring.CreateProtector(VaultClient.TokenPurpose);
-        var vault = new FakeVault().Then(HttpStatusCode.BadGateway).ThenThrow(new HttpRequestException("connection reset"));
+        var vault = new FakeVault().Then(HttpStatusCode.BadGateway).ThenThrow(new HttpRequestException("connection reset: https://vault.test/v1/secret/data/db"));
         using var client = new VaultClient(protector, new VaultClientOptions
         {
             Address = FakeVault.Address,
@@ -129,10 +225,19 @@ public class VaultClientResilienceTests
             Retry = { RetryWaitMin = TimeSpan.Zero, RetryWaitMax = TimeSpan.Zero },
         }, logger);
 
-        await client.ReadAsync("a", new VaultRequestOptions { QueryParameters = [new("secret_id", "s3cret")] });
+        HkdfGuardTelemetry.Root.EnableSensitiveLogging = sensitive;
+        try
+        {
+            await client.ReadAsync("secret/data/db", new VaultRequestOptions { QueryParameters = [new("secret_id", "s3cret")] });
+        }
+        finally
+        {
+            HkdfGuardTelemetry.Root.EnableSensitiveLogging = false;
+        }
 
         Assert.Equal(2, logger.Entries.Count);
-        Assert.All(logger.Entries, e => Assert.Contains("/v1/a", e));
+        Assert.All(logger.Entries, e => Assert.Equal(sensitive, e.Contains("secret/data/db", StringComparison.Ordinal)));
+        Assert.All(logger.Entries, e => Assert.Contains(sensitive ? "GET /v1/secret/data/db failed" : "GET [redacted] failed", e));
         Assert.All(logger.Entries, e => Assert.DoesNotContain("s3cret", e));
         Assert.Contains("502", logger.Entries[0]);
         Assert.Contains("connection reset", logger.Entries[1]);
@@ -177,8 +282,10 @@ public class VaultClientResilienceTests
         Assert.Single(t.Vault.Requests);
     }
 
-    [Fact]
-    public async Task AFollowedRedirect_IsLoggedWithoutUserInfoOrQuery()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFollowedRedirect_IsLoggedWithoutUserInfoOrQuery_AndWithPathsOnlyWhileSensitiveLoggingIsOn(bool sensitive)
     {
         var logger = new ListLogger();
         using var t = await TestClient.CreateAsync(o =>
@@ -190,10 +297,18 @@ public class VaultClientResilienceTests
         t.Vault.Then(HttpStatusCode.TemporaryRedirect, null, ("Location", "https://admin:hunter2@active.test:8200/v1/b?secret=1"))
             .Then(HttpStatusCode.OK, "{}");
 
-        await client.ReadAsync("a");
+        HkdfGuardTelemetry.Root.EnableSensitiveLogging = sensitive;
+        try
+        {
+            await client.ReadAsync("a");
+        }
+        finally
+        {
+            HkdfGuardTelemetry.Root.EnableSensitiveLogging = false;
+        }
 
         var entry = Assert.Single(logger.Entries);
-        Assert.Contains("active.test", entry, StringComparison.Ordinal);
+        Assert.Contains(sensitive ? "GET /v1/a to https://active.test:8200/v1/b;" : "GET [redacted] to https://active.test:8200;", entry, StringComparison.Ordinal);
         Assert.DoesNotContain("hunter2", entry, StringComparison.Ordinal);
         Assert.DoesNotContain("admin", entry, StringComparison.Ordinal);
         Assert.DoesNotContain("secret=1", entry, StringComparison.Ordinal);

@@ -1,8 +1,8 @@
 # Reusable build-and-test workflow, called by ci.yml (every push and pull
-# request) and release.yml (version tags), so a release ships exactly what CI
+# request) and release.yml, so a release ships exactly what CI
 # built and tested - there is one definition of "the build", not two.
 #
-# Two jobs. build restores the locked dependency graph, builds Release with
+# Three jobs. build restores the locked dependency graph, builds Release with
 # the given version stamped in, and uploads every src project's bin\ and obj\
 # UNSIGNED as "unsigned-build". It runs no test code at all, and passes on the
 # artifact's id and a SHA-256 digest of its files (Get-HkdfGuardFilesDigest),
@@ -16,8 +16,11 @@
 # signing happens only in release.yml's sign job.
 #
 # test builds the same commit again on its own runner (deterministic, as
-# Directory.Build.props sets in CI) and runs the tests. A caller's jobs that
-# need this workflow wait for both, so a failing test still signs nothing.
+# Directory.Build.props sets in CI) and runs the tests. pipeline-agent runs, on
+# Linux, the tests that job reports as skipped for want of hkdfguard-pipeline:
+# it builds the real tool from a pinned commit of hkdfguard-native-linux. A
+# caller's jobs that need this workflow wait for all three, so a failing test
+# still signs nothing.
 #
 # Windows, because the sign job that consumes this output must be Windows x64
 # (signtool and the Artifact Signing plugin), and because the Windows native
@@ -59,7 +62,7 @@ jobs:
           persist-credentials: false # nothing later in this job pushes
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json # the SDK every build uses, pinned
 
@@ -112,7 +115,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json # the SDK every build uses, pinned
 
@@ -124,3 +127,50 @@ jobs:
           $ErrorActionPreference = "Stop"
           . .\scripts\HkdfGuardPackaging.ps1
           Invoke-HkdfGuardBuild -RepoRoot (Get-Location).Path -Version $env:VERSION
+
+  # PipelineAgent end to end: hkdfguard-pipeline, and hkdfguard as the host.
+  pipeline-agent:
+    name: pipeline agent, with the native tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A commit, not a branch, so that a change there can't fail (or alter) a
+      # build here, a release's included. Nothing moves it by itself:
+      # Dependabot doesn't. Move it when hkdfguard-pipeline changes, and to the
+      # release's commit once a release has the tool.
+      - name: Check out hkdfguard-native-linux
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: runsecure/hkdfguard-native-linux
+          ref: 53667edaa6f2be69254e6da71a3cddf22e902a15 # 0.9.5, before its release
+          path: native-linux
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json # the SDK every build uses, pinned
+
+      - name: Install the Rust toolchain hkdfguard-native-linux pins
+        working-directory: native-linux
+        run: rustup toolchain install
+
+      # The agent accepts only a folder that nobody but this user or root can
+      # change, all the way up. One beneath / is that whatever the runner's
+      # home folder allows.
+      - name: Make a private folder for the tests
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /hkdfguard-tests
+
+      - name: Test the agent against the native tools
+        env:
+          HKDFGUARD_TEST_TMPDIR: /hkdfguard-tests
+        run: |
+          echo "RLIMIT_MEMLOCK: $(ulimit -l) KiB (the agent needs 4096)"
+          scripts/check-pipeline-agent.sh native-linux

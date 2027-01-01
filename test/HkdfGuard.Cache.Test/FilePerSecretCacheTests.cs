@@ -432,4 +432,19 @@ public sealed class FilePerSecretCacheTests : IDisposable
         Assert.Throws<ArgumentNullException>(() => cache.Decrypt(null!, new byte[16]));
         Assert.Throws<ArgumentNullException>(() => cache.TryGetMaxDecryptedLength(null!, out _));
     }
+
+    // Unicode's case folding, though not OrdinalIgnoreCase's, makes the Kelvin sign a 'k'.
+    [Fact]
+    public async Task ANameNoFileCanHave_IsAMiss_EvenWithALookalikeCached()
+    {
+        var ring = await NewRingAsync();
+        Write(ring, "key", "value");
+        var cache = CreateCache(ring);
+        Assert.Equal("value", DecryptString(cache, "key"));
+
+        Assert.False(cache.TryGetMaxDecryptedLength("\u212Aey", out _));
+        Assert.Equal(0, cache.Decrypt("\u212Aey", new byte[16]));
+        // The name is checked before anything else, so not even a cancelled token matters.
+        Assert.Equal(0, await cache.DecryptAsync("\u212Aey", new byte[16].AsMemory(), new CancellationToken(canceled: true)));
+    }
 }

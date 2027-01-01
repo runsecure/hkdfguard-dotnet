@@ -3,7 +3,7 @@ namespace HkdfGuard.Abstractions;
 /// <summary>
 /// The end of a provisioning pipeline that delivers secrets from a secret store as one encrypted file
 /// per secret - the folder layout FilePerSecretCache reads at runtime - before a durable KEK exists.
-/// An implementation is given the secrets to pull and an <see cref="IPipelineDataProtector"/> when
+/// An implementation is given the secrets to pull and an <see cref="IPipelineValueEncryptor"/> when
 /// it is created; <see cref="PullSecretsAsync"/> reads each secret and encrypts it at once, bound to
 /// its file name, keeping only the encrypted value; <see cref="WriteProtectedSecretFiles"/> then
 /// writes one file per secret, or <see cref="WriteJsonSecrets"/> one JSON file of them all. No key ring is involved: the protector's key is the only one, and it

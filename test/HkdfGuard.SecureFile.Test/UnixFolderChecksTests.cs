@@ -49,6 +49,23 @@ public class UnixFolderChecksTests
         public string Verify(string path)
             => UnixFolderChecks.VerifyPrivateFolder(path, Writer, p => Entries.TryGetValue(p, out var s) ? s : null,
                 p => Links.GetValueOrDefault(p));
+
+        public string VerifyParent(string path)
+            => UnixFolderChecks.VerifyParentFolder(path, Writer, p => Entries.TryGetValue(p, out var s) ? s : null,
+                p => Links.GetValueOrDefault(p));
+    }
+
+    [Fact]
+    public void AFolderToCreateIn_MayBeTmpOrATrustedLink_ButNotOneOthersControl()
+    {
+        var files = new FileSystem().Dir("/tmp", mode: Mode1777).Dir("/srv").Dir("/srv/shared", mode: Mode777).Dir("/srv/theirs", Other)
+            .Link("/srv/root-link", "/tmp").Link("/srv/their-link", "/tmp", Other);
+
+        Assert.Equal("/tmp", files.VerifyParent("/tmp"));
+        Assert.Equal("/tmp", files.VerifyParent("/srv/root-link"));
+        foreach (var refused in new[] { "/srv/shared", "/srv/theirs", "/srv/their-link" })
+            Assert.Throws<IOException>(() => files.VerifyParent(refused));
+        Assert.Throws<IOException>(() => files.Verify("/tmp"));
     }
 
     // /srv (root 755) / out (writer 755): the usual case.

@@ -188,9 +188,14 @@ Some things to know:
   template's text unresolved.
 - **A template that names a missing value throws** `ConfigurationKeyException` on lookup, rather
   than reporting the template's name missing. A template that resolves to nothing is reported
-  missing, as an empty value can't be cached.
+  missing, as an empty value can't be cached. The exception's message gives only the item's position. Its
+  `Key` is text from the template, so don't log it. Any other failure to read a template throws
+  `InvalidDataException`, which names the template but quotes none of it.
 - **Names match exactly**, as the sources' own names do. The cache keeps `Db` and `db` apart even
   though HkdfGuard's caches otherwise ignore ASCII case.
+  `Invalidate(name)` forgets every
+  spelling that differs only in ASCII case, and at most eight (`MaxCachedSpellings`) are kept at once: a
+  ninth makes the oldest be resolved again on its next lookup.
 - **Resolved values are capped** at `MaxResolvedLength` bytes, 1 MiB by default. A longer one
   throws `InvalidOperationException`.
 

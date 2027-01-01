@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Cache.Test.TestHelpers;
 using HkdfGuard.DataEncryptionKey;
 using HkdfGuard.DataEncryptionKey.FormatProvider;
 using HkdfGuard.Diagnostics;
@@ -515,5 +516,45 @@ public class PipelineDataProtectorTests
 
         Assert.NotEqual(new string(first.GetKeyAsBase64()), new string(second.GetKeyAsBase64()));
         Assert.Throws<AuthenticationTagMismatchException>(() => second.Decrypt(first.Encrypt("x", Id), Id, new char[16]));
+    }
+
+    [Fact]
+    public void AFailure_IsTracedWithoutTheSecretsName()
+    {
+        using var protector = new PipelineDataProtector(new NamingFormatProvider(), 1);
+        using var recorded = new RecordedFailures();
+
+        Assert.Throws<IOException>(() => protector.Encrypt("value", "admin-password"));
+        Assert.Throws<IOException>(() => protector.Decrypt("value", "admin-password", new char[16]));
+
+        Assert.Equal(2, recorded.Texts.Count);
+        Assert.All(recorded.Texts, text => Assert.DoesNotContain("admin-password", text, StringComparison.Ordinal));
+        Assert.All(recorded.Texts, text => Assert.Contains(ComponentTelemetry.RedactedName, text, StringComparison.Ordinal));
+    }
+
+    private sealed class NamingFormatProvider : IEncryptedFormatProvider
+    {
+        private static IOException Failure() => new("can't format 'admin-password'");
+
+        public string Format(int version, ReadOnlySpan<byte> value) => throw Failure();
+        public KeyTrackingValue Parse(ReadOnlySpan<char> encrypted) => throw Failure();
+        public int Parse(ReadOnlySpan<char> encrypted, Span<byte> value, out int version) => throw Failure();
+        public int GetMaxDecryptedLength(ReadOnlySpan<char> encrypted) => throw Failure();
+    }
+
+    // Encoded as U+FFFD it would decrypt to something else, and "a\uD800" and "a\uD801" to the same.
+    [Theory]
+    [InlineData("s3cret<")]
+    [InlineData(">s3cret")]
+    public void Encrypt_RefusesTextWithHalfASurrogatePair_WithoutQuotingIt(string text)
+    {
+        // An attribute can't hold half a pair: it is stored as UTF-8.
+        text = text.Replace('<', '\uD800').Replace('>', '\uDC00');
+        using var protector = Create();
+
+        var e = Assert.Throws<ArgumentException>("plaintext", () => protector.Encrypt(text, Id));
+
+        Assert.DoesNotContain("s3cret", e.Message);
+        Assert.Null(e.InnerException);
     }
 }

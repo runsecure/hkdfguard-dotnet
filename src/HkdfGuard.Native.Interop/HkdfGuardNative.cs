@@ -58,6 +58,27 @@ public static class HkdfGuardNative
         return 4 * ((plaintextLength + AeadOverhead + 2) / 3);
     }
 
+    /// <summary>
+    /// Lets this process load the native library from the per-user install on macOS,
+    /// <c>~/.hkdfguard/v1</c>, when there is no system-wide one at
+    /// <c>/Library/Application Support/HkdfGuard/v1</c>. Without it, a per-user install is refused
+    /// with a SecurityException.
+    /// <para>
+    /// For developer machines. The library is verified by its path and then loaded by it, so in a
+    /// folder the user can write, another process of the same user could swap in a library of its
+    /// own between the two - one that would be handed every DEK - or put back an older signed
+    /// release. The checks still catch a misplaced, unsigned or outdated library; they can't stop
+    /// that process. Production hosts install system-wide, where only root can write.
+    /// </para>
+    /// <para>
+    /// Call it before the library is first used: before the first key is opened, or
+    /// <see cref="NativeProcessHardening.Apply()"/>. It does nothing on Windows and Linux, which
+    /// have no per-user install, and nothing if the system-wide install is there.
+    /// </para>
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The library is already loaded, and this would have changed where from.</exception>
+    public static void AllowMacUserInstall() => MacOsNativeLibraryLoader.AllowUserInstall();
+
     /// <summary>The function groups the loaded library exports. Loads and verifies it on first use.</summary>
     /// <exception cref="PlatformNotSupportedException">No native library exists for this platform or architecture.</exception>
     /// <exception cref="DllNotFoundException">The library is not installed.</exception>

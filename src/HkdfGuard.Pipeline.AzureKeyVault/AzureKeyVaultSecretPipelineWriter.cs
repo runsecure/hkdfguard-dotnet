@@ -11,7 +11,7 @@ namespace HkdfGuard.Pipeline.AzureKeyVault;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from one Azure Key Vault,
-/// encrypts each with an IPipelineDataProtector as soon as it is read, and writes them out as one
+/// encrypts each with an IPipelineValueEncryptor as soon as it is read, and writes them out as one
 /// file per secret - the folder layout <see cref="FilePerSecretCache"/> reads at runtime. It is
 /// independent of HkdfGuard.Cache.AzureKeyVault's runtime cache, and of any key ring, with its own
 /// SecretClient. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
@@ -69,7 +69,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
     /// or credentials); or options log response content (which would log every secret's value) or
     /// set DisableChallengeResourceVerification (which would hand the bearer token to whatever the
     /// server's challenge names)</exception>
-    public AzureKeyVaultSecretPipelineWriter(Uri vaultUri, TokenCredential credential, IPipelineDataProtector protector,
+    public AzureKeyVaultSecretPipelineWriter(Uri vaultUri, TokenCredential credential, IPipelineValueEncryptor protector,
         IList<string> secretNames, SecretClientOptions? options = null)
         : base(protector, secretNames, IsValidSecretName)
     {
@@ -88,8 +88,9 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
            && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
 
     /// <inheritdoc/>
-    /// <exception cref="RequestFailedException">Any Key Vault failure but 404 (access denied, a
-    /// disabled secret, the vault unreachable); a credential that can't get a token throws its own
+    /// <exception cref="RequestFailedException">Any Key Vault failure but its own 404 for a
+    /// secret that doesn't exist (error code SecretNotFound): access denied, a
+    /// disabled secret, the vault unreachable, another 404; a credential that can't get a token throws its own
     /// exception</exception>
     /// <exception cref="InvalidDataException">The response isn't Key Vault's JSON, or a JSON object
     /// value holds a key twice</exception>
@@ -109,7 +110,7 @@ public sealed class AzureKeyVaultSecretPipelineWriter : SecretPipelineWriter
             {
                 await _client.GetSecretAsync(name, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
-            catch (RequestFailedException e) when (e.Status == 404)
+            catch (RequestFailedException e) when (KeyVaultErrorBody.IsSecretNotFound(e))
             {
                 // Missing: nothing handed over.
                 return;

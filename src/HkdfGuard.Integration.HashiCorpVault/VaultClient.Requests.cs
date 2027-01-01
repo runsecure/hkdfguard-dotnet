@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using HkdfGuard.Abstractions;
+using HkdfGuard.Diagnostics;
 
 namespace HkdfGuard.Integration.HashiCorpVault;
 
@@ -156,7 +157,7 @@ public sealed partial class VaultClient
                 if (!IsSuccess(response.StatusCode) && path != HealthPath)
                     throw VaultResponseException.Create(response, content.WrittenSpan, request.Method, request.RequestUri!);
 
-                await RedactTokensAsync(content.WrittenWritableMemory, request.RequestUri!, sentToken, token).ConfigureAwait(false);
+                await RedactTokensAsync(content.WrittenWritableMemory, request.RequestUri!, sentToken, options?.Token is not null, token).ConfigureAwait(false);
 
                 return Parse<T>(content.WrittenSpan);
             }
@@ -183,7 +184,7 @@ public sealed partial class VaultClient
     // lookup reached by a path IsTokenLookup doesn't recognise). Every other token a response
     // carries is protected as it's read; this one comes back as plain data, which would leave a
     // token the caller only holds protected as an ordinary string on the heap.
-    private async ValueTask RedactTokensAsync(Memory<byte> body, Uri requestUri, string? sentToken, CancellationToken cancellationToken)
+    private async ValueTask RedactTokensAsync(Memory<byte> body, Uri requestUri, string? sentToken, bool overridden, CancellationToken cancellationToken)
     {
         var ids = FindDataIds(body.Span);
         if (ids.Count == 0)
@@ -195,13 +196,28 @@ public sealed partial class VaultClient
             return;
         }
 
-        var ownToken = Volatile.Read(ref _modifiers).Token is { } provider
-            ? await provider.GetTokenAsync(cancellationToken).ConfigureAwait(false)
+        // The token sent is the one captured as the request was made. Only a request sent with
+        // another token than the client's asks the client's provider, and its failure is no reason to
+        // report a request Vault has already carried out as failed.
+        var ownToken = overridden && Volatile.Read(ref _modifiers).Token is { } provider
+            ? await TryGetTokenAsync(provider, cancellationToken).ConfigureAwait(false)
             : null;
         foreach (var candidate in (string?[])[sentToken, ownToken == sentToken ? null : ownToken])
         {
             if (candidate is not null)
                 RedactIdsEqualTo(body.Span, ids, candidate);
+        }
+    }
+
+    private static async ValueTask<string?> TryGetTokenAsync(IVaultTokenProvider provider, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await provider.GetTokenAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
@@ -390,9 +406,11 @@ public sealed partial class VaultClient
                     return (response, request, protectedToken);
                 }
 
-                // Without user info, as well as the query: either can hold a secret.
+                // Without user info, as well as the query: either can hold a secret. The target's path names
+                // the secret as the request's does, so only the server is logged with sensitive logging off.
                 if (_logger is not null)
-                    Log.FollowingRedirect(_logger, method, path, VaultHttp.WithoutQuery(target).GetLeftPart(UriPartial.Path));
+                    Log.FollowingRedirect(_logger, method, LoggedPath(path), VaultHttp.WithoutQuery(target)
+                        .GetLeftPart(HkdfGuardTelemetry.Root.EnableSensitiveLogging ? UriPartial.Path : UriPartial.Authority));
                 uri = target;
             }
             catch
@@ -436,7 +454,8 @@ public sealed partial class VaultClient
         if (from.Scheme == Uri.UriSchemeHttps && location.Scheme != Uri.UriSchemeHttps)
             throw new VaultRedirectException(status, "the redirect would cause a protocol downgrade", location, request.Method, from);
         if (location.Scheme != Uri.UriSchemeHttps
-            && !(location.Scheme == Uri.UriSchemeHttp && (_options.AllowUnencryptedHttp || VaultHttp.IsLoopback(location))))
+            && !(location.Scheme == Uri.UriSchemeHttp && (_options.AllowUnencryptedHttp || VaultHttp.IsLoopback(location))
+                 && !(_options.RequireHttps && _options.Address.Scheme != "unix")))
             throw new VaultRedirectException(status, "the redirect would send the token over unencrypted http", location, request.Method, from);
         if (!IsRedirectServer(location))
             throw new VaultRedirectException(status, "the redirect leads to a server that is neither Vault's address nor one of RedirectHosts", location, request.Method, from);
@@ -444,12 +463,29 @@ public sealed partial class VaultClient
         return location;
     }
 
-    // One request, sent until it succeeds, fails in a way not worth retrying, or runs out of retries.
+    // path as a log entry may show it: a KV path ends in the secret's name, and a secret's name is logged
+    // only while sensitive logging is on.
+    private static string LoggedPath(string path)
+        => HkdfGuardTelemetry.Root.EnableSensitiveLogging ? path : ComponentTelemetry.RedactedName;
+
+    // failure's message as a log entry may show it: a handler of the application's may quote the request.
+    private static string? LoggedFailure(Exception? failure, string path)
+        => failure is null ? null : HkdfGuardTelemetry.Root.LoggedException(failure, path, path.StartsWith("/v1/", StringComparison.Ordinal) ? path[4..] : null).Message;
+
+    // Whether path (under /v1/) uses up the token it is sent with - sys/wrapping/unwrap or rewrap - as
+    // Vault reads it: percent-decoded, with empty segments ignored, under any namespace given in it.
+    private static bool IsSingleUse(string path)
+        => Uri.UnescapeDataString(path).Split('/', StringSplitOptions.RemoveEmptyEntries) is ["v1", .., "sys", "wrapping", "unwrap" or "rewrap"];
+
+    // One request, sent until it succeeds, fails in a way not worth retrying, or runs out of retries. A
+    // write is sent again only when Vault can't have acted on it, unless VaultRetryOptions.ReplayWrites.
     // Each attempt is a new HttpRequestMessage: one can't be sent twice.
     private async Task<(HttpResponseMessage Response, HttpRequestMessage Request)> SendWithRetriesAsync(HttpMethod method, Uri uri, string path,
         ReadOnlyMemory<byte>? body, RequestModifiers modifiers, string[] states, string? protectedToken, CancellationToken cancellationToken)
     {
         var retry = _options.Retry;
+        var replayable = method != HttpMethod.Post && method != HttpMethod.Put && method != HttpMethod.Patch
+                         || (retry.ReplayWrites && !IsSingleUse(path));
         for (var attempt = 0; ; attempt++)
         {
             var request = CreateRequest(method, uri, body, modifiers, states);
@@ -462,7 +498,8 @@ public sealed partial class VaultClient
                 response = await SendOnceAsync(request, protectedToken, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is HttpRequestException or IOException && !cancellationToken.IsCancellationRequested
-                                      && attempt < retry.RetryMax && _checkRetry(null, e))
+                                      && attempt < retry.RetryMax
+                                      && (replayable || VaultRetryOptions.NeverSent(e)) && _checkRetry(null, e))
             {
                 failure = e;
             }
@@ -473,13 +510,14 @@ public sealed partial class VaultClient
                 throw;
             }
 
-            if (failure is not null || (attempt < retry.RetryMax && _checkRetry(response, null)))
+            if (failure is not null || (attempt < retry.RetryMax && (replayable || VaultRetryOptions.NotTakenUp(response!)) && _checkRetry(response, null)))
             {
                 var delay = _backoff(retry.RetryWaitMin, retry.RetryWaitMax, attempt, response);
                 if (delay < TimeSpan.Zero)
                     delay = TimeSpan.Zero;
                 if (_logger is not null)
-                    Log.Retrying(_logger, method, path, failure?.Message ?? $"{(int)response!.StatusCode} {response.StatusCode}", attempt + 1, retry.RetryMax, delay);
+                    Log.Retrying(_logger, method, LoggedPath(path), LoggedFailure(failure, path) ?? $"{(int)response!.StatusCode} {response.StatusCode}",
+                        attempt + 1, retry.RetryMax, delay);
 
                 response?.Dispose();
                 request.Dispose();

@@ -35,8 +35,8 @@ namespace HkdfGuard.Cache.GoogleSecretManager;
 /// A secret that doesn't exist, or has no versions (NOT_FOUND), or whose value is empty is reported
 /// missing. Any other failure (permission denied, a disabled or destroyed latest version, Google
 /// unreachable, no credentials) propagates as the gRPC RpcException. A payload whose CRC32C doesn't
-/// match the checksum Google returns, or a response naming a different secret, is refused with a
-/// CryptographicException.
+/// match the checksum Google returns, or that comes without one, or a response naming a different
+/// secret, is refused with a CryptographicException.
 /// </para>
 /// <para>
 /// The secret never becomes a string. Its payload arrives as protobuf bytes: the cache encrypts them
@@ -186,12 +186,15 @@ public sealed class GoogleSecretManagerSecretCache : RemoteSecretCache, IDisposa
     }
 
     // The response must be a version of the secret asked for (its project comes back as a number,
-    // so only the secret ID can be compared), and match its checksum when it has one.
+    // so only the secret ID can be compared), and match its checksum. Secret Manager sends one with
+    // every payload, so data without one can't be told from data corrupted in transit.
     private static void CheckResponse(AccessSecretVersionResponse response, string name, ByteString payload)
     {
         if (!SecretVersionName.TryParse(response.Name, out var version) || version.SecretId != name)
             throw new CryptographicException($"Secret Manager answered a request for secret '{name}' with another secret.");
 
+        if (payload.Length > 0 && !response.Payload.HasDataCrc32C)
+            throw new CryptographicException($"The payload of secret '{name}' came without its CRC32C, so it can't be checked for corruption in transit.");
         if (response.Payload is { HasDataCrc32C: true } && response.Payload.DataCrc32C != Crc32C(payload.Span))
             throw new CryptographicException($"The payload of secret '{name}' doesn't match its CRC32C: it was corrupted in transit.");
     }
