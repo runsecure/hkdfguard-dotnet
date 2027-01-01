@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Azure;
 using HkdfGuard.Abstractions;
 
 namespace HkdfGuard.Internal;
@@ -16,6 +17,13 @@ internal static class KeyVaultErrorBody
 {
     /// <summary>The most of an error body read. A larger one is not Key Vault's error and is withheld.</summary>
     internal const int MaxLength = 64 * 1024;
+
+    /// <summary>
+    /// Whether <paramref name="e"/> is Key Vault saying itself that the secret doesn't exist: a 404 whose
+    /// error code is SecretNotFound. Any other 404 - a proxy's page, a gateway's error, a wrong host -
+    /// says nothing about the secret.
+    /// </summary>
+    public static bool IsSecretNotFound(RequestFailedException e) => e is { Status: 404, ErrorCode: "SecretNotFound" };
 
     public static MemoryStream Read(Stream body, int status)
     {

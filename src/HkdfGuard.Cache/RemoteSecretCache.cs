@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using HkdfGuard.Abstractions;
 using HkdfGuard.Diagnostics;
+using HkdfGuard.Internal;
 using Microsoft.Extensions.Logging;
 
 namespace HkdfGuard.Cache;
@@ -42,7 +43,7 @@ public enum SecretNameMatching
 /// A name whose secret <see cref="IsValidName"/> rejects, or whose key isn't one, is reported
 /// missing without a fetch, so a cache can sit in a ProtectedCacheCollection beside sources with
 /// other naming rules. A name the fetch hands no value for, or an empty one, is reported missing -
-/// Decrypt returns 0 - and that is remembered for <see cref="MissLifetime"/> (30 seconds unless
+/// Decrypt returns 0 - and that is remembered for <see cref="MissLifetime"/> (5 seconds unless
 /// configured otherwise): lookups of it in that time are answered missing without a fetch, so a
 /// name that doesn't exist - or a key a cached secret doesn't hold - costs one call to the store
 /// per lifetime rather than one per lookup. At most <see cref="MaxRememberedMisses"/> misses are
@@ -92,8 +93,8 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
 
     private const char UpperCaseMarker = '!';
 
-    /// <summary>How long a missing name is remembered, unless configured otherwise: 30 seconds.</summary>
-    public static readonly TimeSpan DefaultMissLifetime = TimeSpan.FromSeconds(30);
+    /// <summary>How long a missing name is remembered, unless configured otherwise: 5 seconds.</summary>
+    public static readonly TimeSpan DefaultMissLifetime = TimeSpan.FromSeconds(5);
 
     /// <summary>The longest <see cref="MissLifetime"/> accepted: 1 hour.</summary>
     public static readonly TimeSpan MaxMissLifetime = TimeSpan.FromHours(1);
@@ -282,10 +283,7 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         var secretName = _matching == SecretNameMatching.Exact ? SecretName(secretEntryName) : secretEntryName;
         using var activity = HkdfGuardTelemetry.Cache.ActivitySource.StartActivity(ActivityNames.Cache.Populate);
         if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
-        {
             HkdfGuardTelemetry.Cache.LogSensitiveOperation(activity, ActivityNames.Cache.Populate, (AttributeNames.Name, secretName));
-            _logger?.SensitiveOperationLogged(ActivityNames.Cache.Populate, secretName);
-        }
 
         var sink = new SecretValueSink(_store, secretEntryName);
         try
@@ -295,6 +293,9 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
             else
                 await FetchAsync(secretName, sink, cancellationToken).ConfigureAwait(false);
             sink.Close();
+            // Only once the fetch has returned: an entry that says "completed" must not precede the outcome.
+            if (HkdfGuardTelemetry.Cache.EnableSensitiveLogging)
+                _logger?.SensitiveOperationLogged(ActivityNames.Cache.Populate, secretName);
             if (sink.Values.Count == 0)
             {
                 RecordOperation("not_found");
@@ -310,8 +311,8 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         catch (Exception ex)
         {
             sink.Close();
-            ComponentTelemetry.RecordException(activity, ex);
-            _logger?.OperationFailed(ActivityNames.Cache.Populate, ex);
+            HkdfGuardTelemetry.Cache.RecordFailure(activity, ex, secretEntryName, secretName);
+            _logger?.OperationFailed(ActivityNames.Cache.Populate, HkdfGuardTelemetry.Cache.LoggedException(ex));
             RecordOperation("error");
             throw;
         }
@@ -332,6 +333,9 @@ public abstract class RemoteSecretCache : IProtectedReadOnlyCache
         private readonly ConcurrentDictionary<string, long> _misses = new(NameComparer);
 
         internal int RememberedMissCount => _misses.Count;
+
+        protected override void OnDecryptFailed(Exception exception)
+            => owner._logger?.OperationFailed(ActivityNames.Cache.Decrypt, HkdfGuardTelemetry.Cache.LoggedException(exception));
 
         internal KeyTrackingValue EncryptEntry(string entryName, Span<byte> plaintext) => Encrypt(entryName, plaintext);
 
@@ -495,13 +499,14 @@ public sealed class SecretValueSink
     /// Encrypts text's UTF-8 bytes as the secret's whole value. The bytes are zeroed once encrypted;
     /// text itself is read-only and is left as it is.
     /// </summary>
+    /// <exception cref="ArgumentException">text is empty, or not valid UTF-16</exception>
     /// <exception cref="InvalidOperationException">The value was already set, or the fetch has returned</exception>
     public void SetText(ReadOnlySpan<char> text)
     {
         EnsureUnset(_secretEntryName);
 
         // On the stack, or pinned when too large: never somewhere the GC can copy it.
-        var byteCount = Encoding.UTF8.GetByteCount(text);
+        var byteCount = Utf8Plaintext.GetPlaintextByteCount(text, nameof(text));
         Span<byte> plaintext = byteCount <= ArrayUtility.MaxStackBytes
             ? stackalloc byte[byteCount]
             : ArrayUtility.AllocatePinned<byte>(byteCount);
@@ -520,7 +525,11 @@ public sealed class SecretValueSink
         try
         {
             if (!RemoteSecretCache.IsValidKey(key))
-                throw new ArgumentException($"'{key}' isn't a key: 1-{RemoteSecretCache.MaxKeyLength} printable ASCII characters other than space, '!' and '#'.", nameof(key));
+            {
+                var invalid = new ArgumentException($"'{key}' isn't a key: 1-{RemoteSecretCache.MaxKeyLength} printable ASCII characters other than space, '!' and '#'.", nameof(key));
+                ComponentTelemetry.NoteQuotedNames(invalid, key);
+                throw invalid;
+            }
 
             Set(_secretEntryName + RemoteSecretCache.KeySeparator + RemoteSecretCache.EntryName(key), plaintext);
         }

@@ -81,6 +81,9 @@ public class VaultHttpTests
         Assert.Equal(TimeSpan.FromMinutes(5), handler.PooledConnectionLifetime);
         Assert.Equal(SslProtocols.Tls12 | SslProtocols.Tls13, handler.SslOptions.EnabledSslProtocols);
         Assert.False(VaultHttp.FollowsRedirects(handler));
+        // Its own way of connecting, which keeps plain http on this machine.
+        Assert.NotNull(handler.ConnectCallback);
+        Assert.False(VaultHttp.HasOwnConnectCallback(handler));
     }
 
     [Fact]
@@ -445,4 +448,121 @@ public class VaultHttpTests
     }
 
     private sealed class PassThrough : DelegatingHandler;
+
+    [Fact]
+    public void ApiBase_RequiringHttps_RefusesLoopbackHttp()
+    {
+        Assert.Throws<ArgumentException>("address", () => VaultHttp.ApiBase(new Uri("http://127.0.0.1:8200"), requireHttps: true));
+        Assert.Equal("https://127.0.0.1:8200/v1/", VaultHttp.ApiBase(new Uri("https://127.0.0.1:8200"), requireHttps: true).ToString());
+    }
+
+    [Theory]
+    [InlineData("localhost", new[] { "127.0.0.1", "::1" }, true)]
+    [InlineData("[::1]", new string[0], true)] // an address is never looked up
+    [InlineData("localhost", new[] { "127.0.0.1", "192.0.2.1" }, false)]
+    [InlineData("localhost", new[] { "192.0.2.1" }, false)]
+    [InlineData("localhost", new string[0], false)]
+    public async Task PlainHttp_ConnectsOnlyToLoopbackAddresses_WhateverTheNameResolvesToNow(string host, string[] resolved, bool allowed)
+    {
+        Task<IPAddress[]> Lookup() => VaultHttp.LoopbackAddressesAsync(host, (_, _) => Task.FromResult(resolved.Select(IPAddress.Parse).ToArray()), default);
+
+        if (allowed)
+            Assert.All(await Lookup(), a => Assert.True(IPAddress.IsLoopback(a)));
+        else
+            Assert.Contains("isn't sent", (await Assert.ThrowsAsync<IOException>(Lookup)).Message);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("localhost")]
+    public async Task ARequest_ReachesALoopbackServer_AndNoTracingSeesIt(string host)
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            using var connection = await listener.AcceptTcpClientAsync();
+            var stream = connection.GetStream();
+            await stream.ReadAtLeastAsync(new byte[1024], 20);
+            await stream.WriteAsync("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"u8.ToArray());
+        });
+        var path = $"/v1/secret/{Guid.NewGuid():N}";
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var activities = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "System.Net.Http",
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) => System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = a => seen.Enqueue(string.Join(' ', a.TagObjects.Select(t => t.Value))),
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(activities);
+        using var events = System.Diagnostics.DiagnosticListener.AllListeners.Subscribe(new Observer<System.Diagnostics.DiagnosticListener>(source =>
+        {
+            if (source.Name == "HttpHandlerDiagnosticListener")
+                source.Subscribe(new Observer<KeyValuePair<string, object?>>(e => seen.Enqueue($"{e.Value}")));
+        }));
+
+        using var client = new HttpClient(VaultHttp.CreateHandler());
+        using var response = await client.GetAsync(new Uri($"http://{host}:{((IPEndPoint)listener.LocalEndpoint).Port}{path}"));
+        await server;
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.DoesNotContain(seen, s => s.Contains(path, StringComparison.Ordinal));
+    }
+
+    private sealed class Observer<T>(Action<T> onNext) : IObserver<T>
+    {
+        public void OnCompleted()
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void OnNext(T value) => onNext(value);
+    }
+
+    [Theory]
+    [InlineData("secret", false, true)]
+    [InlineData("kv/system/authors", false, true)]
+    [InlineData("sys", false, false)]
+    [InlineData("/SYS/", true, false)] // never a secrets engine's, allowed or not
+    [InlineData("auth/token", true, false)]
+    [InlineData("identity/x", true, false)]
+    [InlineData("admin/sys", false, false)]
+    [InlineData("admin/team/Auth/token", false, false)]
+    [InlineData("admin/sys", true, true)]
+    public void CheckSecretsMountPath_RefusesVaultsOwnApis(string mountPath, bool allowNested, bool accepted)
+    {
+        var e = Record.Exception(() => VaultHttp.CheckSecretsMountPath(mountPath, allowNested, "options"));
+
+        if (accepted)
+            Assert.Null(e);
+        else
+            Assert.Equal("options", Assert.IsType<ArgumentException>(e).ParamName);
+    }
+
+    [Theory]
+    [InlineData("team/app", false, true)]
+    [InlineData("system/app", false, true)]
+    [InlineData("sys/policies/acl/x", false, false)]
+    [InlineData("team/sys/policies/acl/x", false, false)]
+    [InlineData("team/app/Identity", false, false)]
+    [InlineData("team/sys/x", true, true)]
+    public void ASecretPathStraightAfterTheMount_MayNotReachVaultsOwnApis(string path, bool allowNested, bool accepted)
+        => Assert.Equal(accepted, VaultHttp.IsAllowedSecretPathAfterMount(path, allowNested));
+
+    [Fact]
+    public async Task TheSecretsMethods_RefuseAPathThatReachesVaultsOwnApis_SendingNothing()
+    {
+        using var t = await TestClient.CreateAsync();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV1ReadAsync("x", new VaultRequestOptions { MountPath = "admin/sys" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV1ReadAsync("team/sys/policies/acl/x", new VaultRequestOptions { MountPath = "admin" }));
+        await Assert.ThrowsAsync<ArgumentException>(() => t.Client.Secrets.KvV2ReadAsync("x", options: new VaultRequestOptions { MountPath = "auth" }));
+        Assert.Empty(t.Vault.Requests);
+
+        await t.Client.Secrets.KvV1ReadAsync("team/sys/x", new VaultRequestOptions { MountPath = "admin/sys", AllowReservedMountSegments = true });
+        Assert.Single(t.Vault.Requests);
+    }
 }

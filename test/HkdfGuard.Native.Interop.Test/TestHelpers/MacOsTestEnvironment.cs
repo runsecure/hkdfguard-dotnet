@@ -29,7 +29,7 @@ internal static class MacOsTestEnvironment
         {
             try
             {
-                return MacOsNativeLibraryLoader.ChoosePath(MacOsNative.Probe, HomeDirectory);
+                return MacOsNativeLibraryLoader.ChoosePath(MacOsNative.Probe, HomeDirectory, allowUserInstall: true);
             }
             catch (DllNotFoundException)
             {
@@ -73,4 +73,13 @@ internal static class MacOsTestEnvironment
 
         return (process.ExitCode, stdout.Result + stderr.Result);
     }
+}
+
+/// <summary>A developer's Mac may have only the per-user package, which the tests may use.</summary>
+internal static class MacUserInstallForTests
+{
+#pragma warning disable CA2255 // Not a library: the opt-in has to come before any test loads the native library.
+    [System.Runtime.CompilerServices.ModuleInitializer]
+#pragma warning restore CA2255
+    internal static void Allow() => HkdfGuardNative.AllowMacUserInstall();
 }

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Encrypts a deployment pipeline's secrets under a data encryption key that never enters .NET: drives the native library's hkdfguard-pipeline tool, whose agent process holds the key, encrypts each value and seals the key to each host. Linux only.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HkdfGuard.CryptoProvider.PipelineAgent.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HkdfGuard.Abstractions\HkdfGuard.Abstractions.csproj" />
+    <!-- DefaultFormatProvider: what the hosts read values with unless told otherwise. -->
+    <ProjectReference Include="..\HkdfGuard.DataEncryptionKey\HkdfGuard.DataEncryptionKey.csproj" />
+    <ProjectReference Include="..\HkdfGuard.Diagnostics\HkdfGuard.Diagnostics.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The plaintext's strict UTF-8 length; shared with every assembly that encodes one. -->
+    <Compile Include="..\Shared\Utf8Plaintext.cs" Link="Internal\Utf8Plaintext.cs" />
+  </ItemGroup>
+
+</Project>

@@ -325,4 +325,23 @@ public sealed class JsonSecretsFileReadOnlyCacheTests : IDisposable
         Assert.Throws<ArgumentNullException>(() => cache.Decrypt(null!, new byte[16]));
         Assert.Throws<ArgumentNullException>(() => cache.TryGetMaxDecryptedLength(null!, out _));
     }
+
+    // Reached by looking up another name: the member's isn't the one asked for.
+    [Theory]
+    [InlineData("""{"admin password":"x"}""", "admin password")]
+    [InlineData("""{"admin-password":1}""", "admin-password")]
+    public async Task AFailureNamingAMember_IsTracedWithoutTheName(string json, string member)
+    {
+        await using var ring = await NewRingAsync();
+        WriteRaw(json);
+        using var recorded = new RecordedFailures();
+        var outer = new ProtectedCacheCollection().Add(CreateCache(ring));
+
+        var thrown = Assert.Throws<InvalidDataException>(() => outer.Decrypt("other", new byte[16]));
+
+        Assert.Contains(member, thrown.Message, StringComparison.Ordinal);
+        Assert.Equal(3, recorded.Texts.Count); // the load, the lookup and the collection's
+        Assert.All(recorded.Texts, text => Assert.DoesNotContain(member, text, StringComparison.Ordinal));
+        Assert.All(recorded.Texts, text => Assert.Contains(ComponentTelemetry.RedactedName, text, StringComparison.Ordinal));
+    }
 }

@@ -339,16 +339,17 @@ files elsewhere, list that folder in the policy.
 
 | Project | Purpose |
 |---|---|
-| `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
-| `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `ICryptoProvider`, `ICryptoProviderFactory`, `AeadAlgorithm`, `EphemeralKeyStorage`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ServiceNames`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
+| `HkdfGuard.Diagnostics` | Every library's telemetry, centralized: `HkdfGuardTelemetry` (one `ComponentTelemetry` per component - `ActivitySource`, `Meter`, `EnableSensitiveLogging`, `RecordException`, `RecordFailure`, `LoggedException`, `LogSensitiveOperation`), `ActivityNames`/`AttributeNames`/`EventNames`/`MetricNames` (OpenTelemetry semantic-convention-style names, e.g. `hkdfguard.cache.add`), `CacheMetrics`, and `HkdfGuardLoggerExtensions` (`[LoggerMessage]`-generated `ILogger` extensions). No dependency on any other project in this solution - the lowest layer, designed so its naming/shape can be ported identically into a Java/Node/Python/Go implementation. |
+| `HkdfGuard.Abstractions` | Interfaces and pure data types only (`IKeyRing`, `ICryptoProvider`, `ICryptoProviderFactory`, `AeadAlgorithm`, `EphemeralKeyStorage`, `IDataEncryptionKey`, `IDataProtector`, `IProtectedCache`/`IProtectedReadOnlyCache` - the latter with `DecryptAsync`/`GetMaxDecryptedLengthAsync` defaulting to its synchronous members, `IEncryptedFormatProvider`, `IPipelineValueEncryptor`, `IPipelineDataProtector`, `ISecretPipelineWriter`, `KeyTrackingValue`, `ServiceNames`, `ArrayUtility`, `ProtectedCacheBase`, `EncryptionLimitReachedException`). Depends only on `HkdfGuard.Diagnostics`. |
 | `HkdfGuard.Native.Interop` | Every call into the native HkdfGuard library, and every protection around loading it: the per-platform loaders and resolver (see [Where each platform's library comes from](#1-install-the-native-library-and-provision-a-service)), `HkdfGuardNative` (span-in, status-out methods for the library's AEAD, wrapped-key and protected-secret functions, and `Capabilities`), `NativeStatus` and its descriptions, and `NativeProcessHardening`. Depends on `HkdfGuard.Abstractions`. |
 | `HkdfGuard.Native` | The native library's keys. `NativeCryptoProviderFactory` (an `ICryptoProviderFactory`) opens key files and native ephemeral keys in the library, which alone reads key files, and refuses to open one key file under two algorithms in a process; `NativeCryptoProvider` encrypts and decrypts through it in the value form, mapping every native status to the exception .NET code expects. `NativeSecretSource` is an `IProtectedReadOnlyCache` over passwords written by `hkdfguard protect` - for `CertificateOptionsLoader`'s password, say. `NativeLockedMemory.Reserve` raises a Windows process's working set for the memory the library locks (4 KiB plus 28 KiB a session). Depends on `HkdfGuard.Native.Interop`, `HkdfGuard.CryptoProvider.Managed` and `HkdfGuard.Diagnostics`. |
 | `HkdfGuard.CryptoProvider.Managed` | Everything that encrypts in managed code, with no native library: the AES-256-GCM and ChaCha20-Poly1305 sessions (internal; ChaCha20-Poly1305 keyed by the same derived key as the native library's), `InMemoryCryptoProvider` (a managed ephemeral key), `ManagedCryptoProviderFactory` (an `ICryptoProviderFactory` for rings of managed ephemeral keys alone), `EncryptionBudget`, and `PipelineDataProtector` (an `IPipelineDataProtector` over one in-memory DEK, for protecting values in a pipeline - see below). Its `HkdfGuardTelemetry.CryptoProviderManaged` component keeps its own independent `EnableSensitiveLogging` flag rather than sharing `Root`'s. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
+| `HkdfGuard.CryptoProvider.PipelineAgent` | `PipelineAgent`, for a pipeline on Linux whose DEK never enters .NET: it drives the native library's `hkdfguard-pipeline` (0.9.5 or later), whose agent process generates the DEK in locked memory, encrypts each value (`Encrypt`, as an `IPipelineValueEncryptor`) and seals the DEK to each host pinned in `hosts.toml` (`ExportSealedAsync`). Loads no native library. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.DataEncryptionKey` (for `DefaultFormatProvider`) and `HkdfGuard.Diagnostics`. |
 | `HkdfGuard.SecureFile` | `TrustedFile.ReadAsync` (and `Read`, for a caller that can't await) and `KeyFileTrust`, for the files .NET does read - secrets files and certificates, never key files: it refuses a file unless it, and every folder above it, is owned and modifiable only by the operating system's administrators and the principals a `KeyFileTrust` adds (Windows ACLs and final-path check; Linux/macOS ownership and mode bits, following only trusted symbolic links), with a caller-chosen size limit, read at most one byte past whatever the file reports; its parser overload reads into pinned memory zeroed once the parser returns, for contents that are themselves secret. Depends on `HkdfGuard.Abstractions`. |
 | `HkdfGuard.DataEncryptionKey` | The application-facing API: `KeyRing`/`KeyRingBuilder`, `IDataProtector`/`DataProtector`, `DataEncryptionKey` (the `IDataEncryptionKey` over an `ICryptoProvider` - output sizing and telemetry; disposing it disposes its provider), and the default `enc::v{version}::{base64}` wire format. Never references native code. Depends on `HkdfGuard.Abstractions`/`HkdfGuard.Diagnostics`. |
 | `HkdfGuard.Cache` | `ProtectedCache` (an `IProtectedCache` backed by an `IKeyRing` - encrypts under the ring's current key on Add/AddOrUpdate and records its version, reveals under that version on Decrypt, so it follows key rotation; nothing held as plaintext beyond a single call; each value is bound to its name as AAD, so a ciphertext under any other name fails authentication, and names match ignoring ASCII case only) `ProtectedCacheCollection` (aggregates multiple `IProtectedReadOnlyCache` sources behind one read-only surface, checked in registration order), `FilePerSecretCache` (an `IProtectedReadOnlyCache` over a local folder of one already-encrypted file per secret, each read through `TrustedFile` on its first lookup and cached still encrypted, as the file holds it; each value bound to its file name through `ProtectedConfigurationPurpose`, and names that can't be a file name inside the folder reported missing), and `RemoteSecretCache` (the shared base of the secret-store caches below: fetch-on-miss of one named secret through a `SecretValueSink` bound to that name - its whole value and, by `secret#key`, the keys it holds, all from one fetch - one fetch per secret at a time, missing values not remembered, exact or ASCII-case-insensitive name matching, and telemetry - a subclass supplies only `IsValidName` and `Fetch`) with `SecretJsonBody` (takes a secret out of a JSON response body into pinned memory and returns the body with it blanked, for an SDK to parse). Depends on `HkdfGuard.Abstractions`, `HkdfGuard.Diagnostics` and `HkdfGuard.SecureFile`. |
 | `HkdfGuard.Cache.JsonSecretsFile` | `JsonSecretsFileReadOnlyCache` - an `IProtectedReadOnlyCache` over one JSON file holding every secret, as `ISecretPipelineWriter.WriteJsonSecrets` writes it: a single object mapping each secret's name to its already-encrypted value. The whole file is read through `TrustedFile` on the first lookup, every value authenticated under its name (any failure refuses the whole file, which is read again next time), and the values kept still encrypted; names match ignoring ASCII case, and follow `FilePerSecretCache`'s name rule. Depends on `HkdfGuard.Cache`, `HkdfGuard.Diagnostics` and `HkdfGuard.SecureFile`. |
-| `HkdfGuard.Pipeline` | `SecretPipelineWriter` (the shared base of the secret stores' `ISecretPipelineWriter`s: takes a fixed list of secret names - `name` or `name#key` - and an `IPipelineDataProtector`, reads each secret once however many of its keys are listed, encrypts every value at once bound to its file name (`/` and `#` become `__`; a name is refused if it holds `__`, has `_` beside `/` or `#`, has an empty part, or has `/` or `#` in its key, so a file name comes from only one secret name - see [Name the secrets](docs/how-to/deliver-a-dek.md#name-the-secrets)), keeps only the encrypted values, and writes them as one file per secret, the layout `FilePerSecretCache` reads (replacing a file already there, or with `replaceExisting: false` refusing to, for a folder runs share), or as one JSON file of them all (`WriteJsonSecrets`), the file `JsonSecretsFileReadOnlyCache` reads - each also to a stream, as a tar archive of the files or as the JSON, for a remote command's stdin such as `ssh -T host sudo -n tar -x …`; no key ring is involved - a store's writer supplies only `ReadSecretAsync`) and `PinnedBody` (reads a response body into pinned memory). Implemented in `HkdfGuard.Pipeline.HashiCorpVault`, `HkdfGuard.Pipeline.AwsSecretsManager`, `HkdfGuard.Pipeline.AzureKeyVault` and `HkdfGuard.Pipeline.GoogleSecretManager`, which never reference the runtime caches. A value that isn't UTF-8 text is refused, since the protector encrypts text. Depends on `HkdfGuard.Abstractions` and `HkdfGuard.Cache` (for `FilePerSecretCache`'s file-name rule). |
+| `HkdfGuard.Pipeline` | `SecretPipelineWriter` (the shared base of the secret stores' `ISecretPipelineWriter`s: takes a fixed list of secret names - `name` or `name#key` - and an `IPipelineValueEncryptor`, reads each secret once however many of its keys are listed, encrypts every value at once bound to its file name (`/` and `#` become `__`; a name is refused if it holds `__`, has `_` beside `/` or `#`, has an empty part, or has `/` or `#` in its key, so a file name comes from only one secret name - see [Name the secrets](docs/how-to/deliver-a-dek.md#name-the-secrets)), keeps only the encrypted values, and writes them as one file per secret, the layout `FilePerSecretCache` reads (replacing a file already there, or with `replaceExisting: false` refusing to, for a folder runs share), or as one JSON file of them all (`WriteJsonSecrets`), the file `JsonSecretsFileReadOnlyCache` reads - each also to a stream, as a tar archive of the files or as the JSON, for a remote command's stdin such as `ssh -T host sudo -n tar -x …`; no key ring is involved - a store's writer supplies only `ReadSecretAsync`) and `PinnedBody` (reads a response body into pinned memory). Implemented in `HkdfGuard.Pipeline.HashiCorpVault`, `HkdfGuard.Pipeline.AwsSecretsManager`, `HkdfGuard.Pipeline.AzureKeyVault` and `HkdfGuard.Pipeline.GoogleSecretManager`, which never reference the runtime caches. A value that isn't UTF-8 text is refused, since the protector encrypts text. Depends on `HkdfGuard.Abstractions` and `HkdfGuard.Cache` (for `FilePerSecretCache`'s file-name rule). |
 | `HkdfGuard.Pipeline.HashiCorpVault` | `HashiCorpVaultSecretPipelineWriter` (a `SecretPipelineWriter` over one HashiCorp Vault KV engine, version 1 or 2: `path` or `path#key`, a name without a key reading `HashiCorpVaultPipelineOptions.DefaultKey`; the token comes from an `IVaultTokenSource`, in pinned memory zeroed once sent, so no key ring is needed) and `HashiCorpVaultPipelineOptions`. Depends on `HkdfGuard.Pipeline` and `HkdfGuard.Integration.HashiCorpVault`. |
 | `HkdfGuard.Pipeline.AwsSecretsManager` | `AwsSecretsManagerSecretPipelineWriter` (a `SecretPipelineWriter` over AWS Secrets Manager: `name` for the whole SecretString or `name#key` for a member of a key/value secret, read with `GetSecretValue` through the writer's own client, whose pipeline hands the response body to the writer from pinned memory and the SDK an empty object; credentials from the SDK's default chain - IRSA or EKS Pod Identity on EKS - or given; a SecretBinary is refused). Depends on `HkdfGuard.Pipeline` and `AWSSDK.SecretsManager`. |
 | `HkdfGuard.Pipeline.AzureKeyVault` | `AzureKeyVaultSecretPipelineWriter` (a `SecretPipelineWriter` over one Azure Key Vault: `name` for a secret's whole value or `name#key` for a member of a JSON object value, read with Get Secret through the writer's own `SecretClient`, whose pipeline policy hands the response body to the writer from pinned memory and `SecretClient` an empty object; any `TokenCredential` - Workload Identity on AKS; several writers may share one `SecretClientOptions`, though a fresh one each is tidier). Depends on `HkdfGuard.Pipeline` and `Azure.Security.KeyVault.Secrets`. |
@@ -364,7 +365,7 @@ files elsewhere, list that folder in the policy.
 | `HkdfGuard.DependencyInjection` | `AddKeyRingAsync` - builds a `KeyRing` asynchronously at registration and registers it as a singleton in an `IServiceCollection`. |
 | `HkdfGuard.Options` | `HkdfGuardOptions`/`HkdfGuardOptionsValidator`/`HkdfGuardOptionsExtensions.ApplyTo` - a plain-data mirror of `KeyRingBuilder`'s configuration surface (`ServiceName`, `Algorithm`, `EphemeralKeyStorage`, the ephemeral rotation and retention, key files - each a `Version`, `Path` and optional `Algorithm` - and ephemeral keys), for binding a `KeyRing`'s identity, policy and key files from configuration. `ApplyTo` doesn't run the validator - partial options are fine - but it throws `ArgumentException` when `DisableEphemeralKeyRotation` and `EphemeralKeyRotationHours` are both set, rather than let the later one win. Depends on `HkdfGuard.DataEncryptionKey`. |
 | `HkdfGuard.Options.Certificate` | `CertificateOptions`/`CertificateOptionsValidator`/`CertificateOptionsLoader` - a plain-data description of where one `X509Certificate2` and its private key are opened from: exactly one of a Windows certificate store or a macOS keychain (an X509 `StoreLocation` and `StoreName`, and the certificate's subject distinguished name - so a renewal under the same subject needs no configuration change, and the one opened is the one valid now that expires last), an OpenSSL 3 provider on Linux (`tpm2` or `pkcs11`, the key's URI, and the certificate as a PEM file - .NET's own `X509Store` on Linux is unprotected key files, so it isn't offered), or a PKCS#12 or PEM file. A file's key must be password-protected, and the password is never in the options: `PasswordSecretName` names the secret it is read from, unless `AllowUnprotectedPrivateKey` is set for development. The validator refuses a native source on another operating system, a subject that isn't a distinguished name, and a thumbprint that isn't 40 or 64 hex digits. `CertificateOptionsLoader` (`Load`/`LoadAsync`) validates the options and opens the `X509Certificate2`: from a store, the certificate with that subject that is valid now - with its private key, when required - and expires last; from Linux, the PEM certificate with the OpenSSL provider key attached; from a file, with its password decrypted from an `IProtectedReadOnlyCache` into pinned memory, zeroed once the key is read, and the key imported non-exportable and not into the user's key store (a PEM key on Windows is moved out of the ephemeral key .NET imports it as, so SChannel can present it). Dispose the certificate: on Windows and macOS its key is held in a temporary key container or keychain file that only disposing it deletes. A certificate that isn't valid now, or lacks a required private key, is refused. `Thumbprint` (SHA-1 or SHA-256 hex, however it was copied) pins the one certificate to open: from a store it chooses only the certificate with that hash, with `Subject` then optional, so another certificate added under the same subject by whoever can write to the store is never picked; from a file or Linux certificate file the certificate read must have it, so a replaced file is refused. Every certificate and private key file is read through `TrustedFile` with the loader's `KeyFileTrust` (administrators only by default): refused unless only those principals could have written or replaced it and the folders above it, and read into pinned memory zeroed once parsed; a certificate file that also holds a private key (any `PRIVATE KEY` PEM block) is refused, so the key goes in its own file. Opening the OpenSSL provider key and the operating system's own store is excluded from coverage, as the native bindings are. Depends on `HkdfGuard.Abstractions`, `HkdfGuard.SecureFile` and `Microsoft.Extensions.Options`. |
-| `HkdfGuard.Diagnostics.Test`, `HkdfGuard.Abstractions.Test`, `HkdfGuard.Native.Interop.Test`, `HkdfGuard.Native.Test`, `HkdfGuard.CryptoProvider.Managed.Test`, `HkdfGuard.SecureFile.Test`, `HkdfGuard.DataEncryptionKey.Test`, `HkdfGuard.Cache.Test`, `HkdfGuard.Cache.JsonSecretsFile.Test`, `HkdfGuard.Cache.AzureKeyVault.Test`, `HkdfGuard.Cache.AwsSecretsManager.Test`, `HkdfGuard.Cache.GoogleSecretManager.Test`, `HkdfGuard.Cache.HashiCorpVault.Test`, `HkdfGuard.Pipeline.Test`, `HkdfGuard.Pipeline.AwsSecretsManager.Test`, `HkdfGuard.Pipeline.AzureKeyVault.Test`, `HkdfGuard.Pipeline.GoogleSecretManager.Test`, `HkdfGuard.Pipeline.HashiCorpVault.Test`, `HkdfGuard.Integration.HashiCorpVault.Test`, `HkdfGuard.EncryptedConfiguration.Test`, `HkdfGuard.Integration.ConfigurationResolver.Test`, `HkdfGuard.DependencyInjection.Test`, `HkdfGuard.Options.Test`, `HkdfGuard.Options.Certificate.Test` | xUnit test suites, maintained at full line/branch coverage for their respective projects. |
+| `HkdfGuard.Diagnostics.Test`, `HkdfGuard.Abstractions.Test`, `HkdfGuard.Native.Interop.Test`, `HkdfGuard.Native.Test`, `HkdfGuard.CryptoProvider.Managed.Test`, `HkdfGuard.CryptoProvider.PipelineAgent.Test`, `HkdfGuard.SecureFile.Test`, `HkdfGuard.DataEncryptionKey.Test`, `HkdfGuard.Cache.Test`, `HkdfGuard.Cache.JsonSecretsFile.Test`, `HkdfGuard.Cache.AzureKeyVault.Test`, `HkdfGuard.Cache.AwsSecretsManager.Test`, `HkdfGuard.Cache.GoogleSecretManager.Test`, `HkdfGuard.Cache.HashiCorpVault.Test`, `HkdfGuard.Pipeline.Test`, `HkdfGuard.Pipeline.AwsSecretsManager.Test`, `HkdfGuard.Pipeline.AzureKeyVault.Test`, `HkdfGuard.Pipeline.GoogleSecretManager.Test`, `HkdfGuard.Pipeline.HashiCorpVault.Test`, `HkdfGuard.Integration.HashiCorpVault.Test`, `HkdfGuard.EncryptedConfiguration.Test`, `HkdfGuard.Integration.ConfigurationResolver.Test`, `HkdfGuard.DependencyInjection.Test`, `HkdfGuard.Options.Test`, `HkdfGuard.Options.Certificate.Test` | xUnit test suites, maintained at full line/branch coverage for their respective projects. |
 
 Requires **.NET 10** (`net10.0`).
 
@@ -397,7 +398,7 @@ Where each platform's library comes from:
 | Platform | Library | How it is found |
 |---|---|---|
 | Windows | `HkdfGuard.dll` | Installed to `%ProgramFiles%\HkdfGuard\v1` and loaded only from there. Not shipped in the package. |
-| macOS | `libhkdfguard.dylib` | Installed system-wide to `/Library/Application Support/HkdfGuard/v1`, or per user to `~/.hkdfguard/v1`, and loaded only from there. Not shipped in the package. Requires Apple silicon and macOS 13 or later, with an arm64 .NET runtime (not an x64 one under Rosetta). |
+| macOS | `libhkdfguard.dylib` | Installed system-wide to `/Library/Application Support/HkdfGuard/v1`, or per user to `~/.hkdfguard/v1` (used only after `HkdfGuardNative.AllowMacUserInstall()`), and loaded only from there. Not shipped in the package. Requires Apple silicon and macOS 13 or later, with an arm64 .NET runtime (not an x64 one under Rosetta). |
 | Linux | `libhkdfguard.so.1` | Installed by the `libhkdfguard1` package (`hkdfguard-libs` on RPM distributions) to `/usr/lib/<multiarch>` or `/usr/lib64`, and loaded only from there. Not shipped in the package. x64 and arm64. |
 
 The NuGet package contains no native library. Each one is distributed and installed separately,
@@ -447,7 +448,9 @@ the runtime, each would first be looked for in the host's native search director
 self-contained or single-file deployment, the application folder.
 
 On **macOS**, `MacOsNativeLibraryLoader` uses the system install whenever it exists, and the
-per-user install only when there is no system install. Anything running as the user can write to
+per-user install only when there is no system install and the application has called
+`HkdfGuardNative.AllowMacUserInstall()` before first using the library. Without that call a per-user
+install is refused, with an error that says so. Anything running as the user can write to
 the user's home, so a per-user file must never be able to override a root-owned system one. The
 home is the effective user's entry in the account database (`getpwuid_r`), never the `HOME`
 environment variable, which whoever starts the process could point anywhere; with no usable entry,
@@ -460,8 +463,12 @@ system install that merely can't be examined (say, a directory this process may 
   user.
 - No component is writable by anyone but its owner. The one exception is the system directories
   above an install (`/`, `/Library`, `/Library/Application Support`, `/Users`), which may also be
-  writable by the `wheel` or `admin` group when root owns them, as `/Library/Application Support`
-  often is. The install's own directories and the library file never are.
+  writable by the `wheel` or `admin` group when root owns them and they are sticky: otherwise an
+  administrator's process could, with no password, swap the install's folder while it is being
+  loaded. If one is refused, run `sudo chmod g-w` on it. The install's own directories and the
+  library file never are.
+- No component has an extended ACL entry letting anyone but its trusted owners change it. An entry
+  for a group is always refused, `admin` included; remove it with `chmod -a`.
 - The file's code signature is valid, carries the identifier `libhkdfguard`, and was made with
   a Developer ID Application certificate issued through Apple's CA to the HkdfGuard team
   (`MFW3T8R8J3`). A development-signed build, or any other binary the team signs, is refused.
@@ -479,8 +486,8 @@ That last check detects a replacement; it cannot prevent one. A system install c
 by root. A per-user install can be changed by anything running as the user, which can swap an
 impostor in for the instant of the load and the genuine file back: the swap is noticed, but if it
 lands just before `dlopen` the impostor's initializers have already run. **A per-user install is
-therefore no defence against other code running as the same user.** Use the system install
-wherever that matters.
+therefore no defence against other code running as the same user**, which is why it has to be
+allowed in code. Use the system install wherever that matters.
 
 Certificate revocation is not checked on macOS. Apple's code-signing check can be told to require
 it, but then a host that can't reach Apple's servers couldn't load the library, turning a network
@@ -544,9 +551,25 @@ the loader's reach: the TPM transport module tpm2-tss loads at the first TPM cal
 environment check covers, and the .NET runtime's own injection points (startup hooks, CLR
 profilers), which need a protected service environment on every platform.
 
+Before loading, the library must be version 0.9.4 or later, as on the other platforms. From 0.9.5 on
+it states its version in an ELF note, which the loader reads from the file, however it was installed: by
+a package, from the container overlay image or from the tarball. 0.9.4 has no note, so its installed
+package's version is used: `libhkdfguard1` in dpkg's database, or else the package that owns the file,
+as `rpm` reports it. A library with neither is refused, and so is one without a note whose package is
+recorded as 0.9.5 or later, since it can't be that package's file.
+
 Linux has no platform code signature, and the loader does not pin the file's content. Verify a
-native Linux release's Sigstore build-provenance attestation (with `cosign` or
-`gh attestation verify`) before installing its package; the loader then relies on path integrity.
+native Linux release's Sigstore build-provenance attestation before installing its package; the
+loader then relies on path integrity:
+
+```bash
+gh attestation verify <package file> \
+    --repo runsecure/hkdfguard-native-linux \
+    --signer-workflow runsecure/hkdfguard-native-linux/.github/workflows/release.yml \
+    --source-ref refs/heads/main
+```
+
+0.9.4 was released from its tag: use `--source-ref refs/tags/v0.9.4` for it.
 
 ### Process hardening
 
@@ -809,10 +832,10 @@ Span<char> buffer = stackalloc char[256];
 int written = secrets.Decrypt("Db-Password", buffer); // 0 if the secret doesn't exist
 ```
 
-A missing (404) or empty secret returns 0, and is remembered as missing for `MissLifetime` (30
+A missing secret (Key Vault's own 404, whose error code is `SecretNotFound`) or an empty one returns 0, and is remembered as missing for `MissLifetime` (5
 seconds by default, zero to turn it off, at most 1,024 names at once) so repeated lookups of it don't
 each call Key Vault - the same holds for every remote cache here; any other failure
-(access denied, a disabled secret, the vault unreachable) throws the Azure exception. A name Key
+(access denied, a disabled secret, the vault unreachable, a 404 from anything else) throws the Azure exception. A name Key
 Vault can't hold (anything but 1-127 ASCII letters, digits and hyphens, e.g.
 `ConnectionStrings:Admin`) returns 0 without a call, so the cache can go last in a
 `ProtectedCacheCollection` behind other sources. Put it last: a collection asks its sources in
@@ -892,8 +915,8 @@ returns 0 without a call. The payload is cached as its bytes. `Create` makes and
 to use your own, pass its `CallInvoker` to the constructor instead, and make that channel with
 `GrpcChannelOptions.CompressionProviders` set to an empty list as `Create` does: gRPC reads a
 compressed response into a pooled buffer the cache can't zero. A payload whose
-CRC32C doesn't match the checksum Google returns, or a response naming a different secret, is
-refused with a `CryptographicException`. A secret that doesn't exist or has no versions returns 0;
+CRC32C doesn't match the checksum Google returns, or that comes without one, or a response naming a
+different secret, is refused with a `CryptographicException`. A secret that doesn't exist or has no versions returns 0;
 a disabled or destroyed latest version, like any other failure, throws the gRPC `RpcException`.
 Refresh behavior is as for Key Vault above.
 
@@ -949,7 +972,7 @@ Paths match exactly, as Vault's do. A name whose path segments aren't ASCII lett
 `_` and `.` - or that holds a `.`/`..` segment, e.g. `ConnectionStrings:Admin` - returns 0
 without a call. A secret that doesn't exist (404 with no errors), whose latest version is deleted
 or destroyed, or that lacks the key or holds no value there that is cached, returns 0 and is
-remembered as missing for `MissLifetime` (30 seconds by default), then looked up again. Any other answer (403, a 404 naming an error such as a missing
+remembered as missing for `MissLifetime` (5 seconds by default), then looked up again. Any other answer (403, a 404 naming an error such as a missing
 mount, a sealed Vault) throws an `HttpRequestException` carrying Vault's status and errors, never
 the token. A request that fails transiently - no answer (connection refused or reset, DNS), a
 connection lost mid-response, an attempt that took longer than `Timeout`, or 429 or a 5xx other than
@@ -1095,8 +1118,30 @@ by hand. [Deliver a DEK from a pipeline to a host](docs/how-to/deliver-a-dek.md)
 pipeline: reading a secret store, signed and plaintext delivery, and that entry.
 
 The secret stores' pipeline writers (`HkdfGuard.Pipeline.AwsSecretsManager`, `.AzureKeyVault`,
-`.GoogleSecretManager` and `.HashiCorpVault`) take any `IPipelineDataProtector`, and write each
-secret's encrypted value in the layout `FilePerSecretCache` or `JsonSecretsFileReadOnlyCache` reads.
+`.GoogleSecretManager` and `.HashiCorpVault`) take any `IPipelineValueEncryptor`, which every
+`IPipelineDataProtector` is, and write each secret's encrypted value in the layout
+`FilePerSecretCache` or `JsonSecretsFileReadOnlyCache` reads.
+
+**On Linux, the DEK can stay out of .NET altogether.** `PipelineAgent` (in
+`HkdfGuard.CryptoProvider.PipelineAgent`) is an `IPipelineValueEncryptor` too. It drives
+`hkdfguard-pipeline`, the native library's pipeline tool (0.9.5 or later): `StartAsync` has the tool
+generate the DEK in an agent process, in locked memory, `Encrypt` sends it one value at a time, and
+`ExportSealedAsync` has it seal the DEK, signed, to each host pinned in `hosts.toml`, and end. The
+values are the same as `PipelineDataProtector`'s.
+
+```csharp
+await using var agent = await PipelineAgent.StartAsync(new PipelineAgentOptions
+{
+    ServiceName = "com.company.orders", HostsFile = "deploy/hosts.toml",
+    KeyVersion = 3, Algorithm = AeadAlgorithm.Aes256Gcm,
+}); // disposing it ends the agent, unless ExportSealedAsync already has
+```
+
+Secret values still pass through .NET, and each secret's name is an argument of the tool's, which
+other accounts on the machine may be able to read. Elsewhere than Linux, `StartAsync` throws
+`PlatformNotSupportedException`: use `PipelineDataProtector`. [Keep the DEK out of the pipeline's
+process](docs/how-to/deliver-a-dek.md#keep-the-dek-out-of-the-pipelines-process-linux) shows a whole
+run.
 
 `ProtectedConfigurationRoot` reads each value back with the same purpose the pipeline derived from
 its secret identifier, so the value only decrypts under the key it was written for - an attacker
@@ -1145,10 +1190,15 @@ decide before turning it on in production whether your tracing backend may hold 
 - **Key versions**: which version encrypted a value, and whether an added version became current.
 
 Failures are different: an operation that fails is logged at Error with its exception, and the
-exception recorded on its activity, whether or not the flag is on. A remote cache's failure
-message names the secret it asked for - a name that passed the cache's name rule - and never
-quotes what the store sent back: a name, an id or a body from the response is any text, line
-breaks included.
+exception recorded on its activity, whether or not the flag is on. While it is off, every
+occurrence of the secret's name in what is logged or recorded - the message, inner exceptions and
+stack trace, with the name as written or as a URL or JSON escapes it - is replaced with
+`[redacted]`; the exception's type stays visible. The exception your code catches is unchanged and
+may name the secret, so a logger of your own that writes it writes the name. A cache or provider of
+your own gets the same from `ComponentTelemetry.LoggedException` and `RecordFailure`, given the
+names a failure could quote. A remote cache's failure message names the secret it asked for - a
+name that passed the cache's name rule - and never quotes what the store sent back: a name, an id
+or a body from the response is any text, line breaks included.
 
 Activities come from `HkdfGuard.Abstractions` (`ProtectedCacheBase`, on `Root`), `HkdfGuard.Cache`
 (`Cache`), `HkdfGuard.DataEncryptionKey` (`DataProtection`), `HkdfGuard.CryptoProvider.Managed`
@@ -1181,7 +1231,8 @@ meant to translate identically into each Java/Node/Python/Go port's own OpenTele
 it accepts an optional, nullable `ILogger<ProtectedCache>` (via `HkdfGuardLoggerExtensions`'
 source-generated `[LoggerMessage]` methods) alongside its existing `Activity` telemetry, and
 increments `CacheMetrics.Operations` (a `Counter<long>` on `HkdfGuardTelemetry.Cache.Meter`) on
-every Add/AddOrUpdate, and on each re-encryption after a rotation (`hkdfguard.cache.re_encrypt`). Rolling the same optional-logger/metrics pattern out to every other
+every Add/AddOrUpdate, on every Decrypt (`success`, `not_found` or `error`), and on each
+re-encryption after a rotation (`hkdfguard.cache.re_encrypt`). Rolling the same optional-logger/metrics pattern out to every other
 component is deliberate future work, not yet done everywhere.
 
 ## Testing
@@ -1214,6 +1265,20 @@ every native status's exception, the plaintext zeroed on every path, and bad len
 library refused. The compatibility corpus in `HkdfGuard.DataEncryptionKey.Test`, generated from
 0.9.2 before the value form changed and never edited, checks that values written then still read
 back through every cache and `ProtectedConfigurationRoot`.
+
+### Pipeline agent tests
+
+`HkdfGuard.CryptoProvider.PipelineAgent.Test` runs `PipelineAgent` against a fake tool, on Linux. Its
+`RealToolTests` run it end to end against the real `hkdfguard-pipeline`. They need no installed library
+or provisioned service, only a checkout of `hkdfguard-native-linux` and Rust to build it with:
+
+```bash
+scripts/check-pipeline-agent.sh ../hkdfguard-native-linux
+```
+
+CI runs that script against a commit of `hkdfguard-native-linux` pinned in `build.yml`. Nothing moves
+that commit automatically: when `hkdfguard-pipeline` changes, update it there, so that CI tests the
+agent against the new tool.
 
 ### Native integration tests
 
@@ -1307,7 +1372,7 @@ dotnet test test/HkdfGuard.Native.Test     # as the test account
 ```
 
 **macOS.** The installed-library cases need `libhkdfguard.dylib` at
-`/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`) and `hkdfguard` beside it. The
+`/Library/Application Support/HkdfGuard/v1` (or `~/.hkdfguard/v1`, which the tests allow) and `hkdfguard` beside it. The
 first call under the test service from a freshly built test host can raise a keychain dialog
 ("Always Allow"); if nobody answers it within 60 seconds the tests fail and say so, rather than
 hang.
@@ -1344,32 +1409,23 @@ from strong naming, which these assemblies don't use.
 
 ### Cutting a release
 
-```bash
-git tag -s v0.9.4 -m v0.9.4
-git push origin v0.9.4
-```
+1. Open a pull request to `main` that sets `<Version>` in `Directory.Build.props` and adds a
+   `## <version>` heading with the release's notes to `docs/release-notes.md`. Merge it once CI
+   passes.
+2. Start the **Release** workflow from `main`, on GitHub (Actions > Release > Run workflow) or with:
 
-The tagged commit must be on `main`, and the tag must be annotated and **signed** by a key in
-`.github/release-signers` on `main` (git's `allowed_signers` format; the same release key as
-`hkdfguard-native-mac`). The signed tag object must also carry the tag's own name and point at the
-commit being built, so a new tag name can't reuse an old release's signed tag. The workflow reads
-`release-signers` from `main`, not from the tagged commit, and refuses a tag that is unsigned,
-lightweight, signed by any other key, or made for another name or commit. An unmodified workflow
-fails on any of these before anything is built or signed. These checks run from the tagged
-commit's own `release.yml`, though, so they stop mistakes, not a tag pusher who edits them out:
-the tag ruleset and the environments' required reviewers in [One-time setup](#one-time-setup) do
-that. To sign with an SSH key, once:
+   ```bash
+   gh workflow run release.yml --ref main -f version=0.9.4
+   ```
 
-```bash
-git config gpg.format ssh
-git config user.signingkey ~/.ssh/id_ed25519.pub
-git config gpg.ssh.allowedSignersFile .github/release-signers  # so git tag -v checks it locally
-```
+3. Approve the `release` environment when asked, to sign the assemblies.
+4. Approve the `nuget` environment when asked, to publish. Check the version and commit first:
+   nothing after this can be undone.
 
-Add or remove a release signer only in a reviewed commit to `main`. The tag must be `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`v1.2.0-rc.1`). The
-version without the `v` is stamped into every assembly and package. `Version` in
-`Directory.Build.props` is only what a plain local build stamps in; keep it at the release being
-prepared, updating it alongside the tag. The **Release** workflow
+Never create the `v<version>` tag or the `release/<version>` branch by hand: the workflow creates
+both. The version is `MAJOR.MINOR.PATCH`, optionally with a pre-release suffix (`1.2.0-rc.1`). The
+run refuses a version other than the one in `Directory.Build.props`, one without release notes, and
+one that already has a tag or a package on nuget.org. The workflow
 (`.github/workflows/release.yml`) then:
 
 1. **build** (the shared `build.yml`, the same one CI runs): restores the locked dependency
@@ -1386,20 +1442,42 @@ prepared, updating it alongside the tag. The **Release** workflow
    depends only on sibling packages at this version or the project's locked direct dependencies,
    that each assembly in it is validly signed by the publisher above (subject, Artifact Signing
    profile and root) and timestamped, and that each package's own assembly is byte-identical to
-   what **sign** signed. Then it attests build
-   provenance of the packages and assemblies. It runs no `dotnet`. Any failure fails the release;
-   there is no unsigned fallback.
+   what **sign** signed. Then it writes `release-manifest.json`, which names the commit and every
+   package's SHA-256, and attests build provenance of the packages, the manifest and the
+   assemblies. It runs no `dotnet`. Any failure fails the release; there is no unsigned fallback.
    Jobs hand artifacts on by id, never by name, and each download is checked against the digest
    the uploading job computed, so no job can replace another's output under the same name.
-5. **publish**: creates a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`. Versions
-   `0.x`, and any with a pre-release suffix, are published as GitHub pre-releases.
-6. **nuget** (in the `nuget` environment): once the GitHub Release exists, pushes the same
-   `.nupkg` and `.snupkg` files to nuget.org. It signs in with
+5. **publish** (in the `nuget` environment): checks the packages again, against the digest, the
+   manifest and their attestations. It then creates the signed tag `v<version>` and the branch
+   `release/<version>`, both on the released commit and in one push, so there is never one without
+   the other. Last, it pushes the packages to nuget.org, signing in with
    [NuGet Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)
-   (OIDC), so no API key is stored. A version pushed to nuget.org can be unlisted but never
-   replaced; re-running the job after a partial push skips a package already there only after
-   comparing it with this release's: every entry but `.signature.p7s`, which nuget.org
-   countersigns, must be the same, or the job fails and names what differs.
+   (OIDC), so no API key is stored.
+6. **github-release**: publishes a GitHub Release with every `.nupkg`, `.snupkg` and `.sha256`, the
+   manifest, and `release-record.json`: the tag, the branch, who approved the run and what happened
+   to each package. Versions `0.x`, and any with a pre-release suffix, are published as GitHub
+   pre-releases.
+7. **verify-published**: waits for nuget.org to serve every package and checks that each is the
+   one built here, all but the signature nuget.org adds.
+
+The `release/<version>` branch marks what was released, and is a place to prepare a fix for it.
+Releases themselves are only ever cut from `main`, so bring the fix there to publish it.
+
+#### If a release fails
+
+Use **Re-run failed jobs** on the same run. That keeps the packages already built and approved.
+Don't start a new run for the same version once its tag exists; it is refused.
+
+| Failed in | What exists | What to do |
+|---|---|---|
+| version, build, sign, pack, verify | Nothing public | Re-run the failed jobs, or fix `main` and start a new run. |
+| publish, before the tag | Nothing public | The same. If GitHub refuses the tag because `main`'s workflows have changed since the run started, start a new run. |
+| publish, after the tag | The tag, the branch, perhaps some packages; the run's summary lists each one | Re-run the failed jobs and approve again. A tag, branch or package already there is checked and kept, never replaced. |
+| github-release | Everything on nuget.org | Re-run the failed jobs. |
+| verify-published | Everything | If it timed out, re-run it later. If a package differs, unlist it on nuget.org and investigate. |
+
+A run's failed jobs can be re-run for 30 days. If a tagged version can't be completed, leave its tag
+and release a new version.
 
 The **CI** workflow (`ci.yml`) runs on every push to `main` and every pull request. It builds,
 tests and packs exactly as a release does, but unsigned, with no secrets, no `release` environment
@@ -1423,14 +1501,14 @@ These are Azure and GitHub settings, not code:
 1. **Federated credential.** On the Entra app registration that `hkdfguard-native-windows` signs as
    (or a new app with the same role), add a federated credential for this repository's `release`
    environment, with subject `repo:runsecure/hkdfguard-dotnet:environment:release`. A credential for
-   a branch or tag doesn't match a job that runs in an environment.
+   a branch doesn't match a job that runs in an environment.
 2. **Role.** The app holds **Artifact Signing Certificate Profile Signer** on the `RunSecureSigning`
    account or the `runsecure-release` profile. This is already true if you reuse the native repo's app.
 3. **Repository secrets:** `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. There is no
    client secret; sign-in is OIDC only.
-4. **Environment.** Create a `release` environment (Settings > Environments) restricted to tags
-   matching `v*`, so only a release can reach the signing account. Add **required reviewers**.
-   This is required, not optional: see step 8.
+4. **Environment.** Create a `release` environment (Settings > Environments) with **deployment
+   branches limited to `main`** and no tags, you as a **required reviewer**, and administrators
+   not allowed to bypass. All three are required: see step 8.
 
 The signing account, profile and endpoint are in `build/signing/metadata.json`, which holds no
 secrets.
@@ -1443,25 +1521,39 @@ Pushing to nuget.org needs three more:
    create them.
 6. **Repository secret** `NUGET_USER`: the nuget.org profile name (not the email address) of the
    account that owns the policy.
-7. **Environment.** Create a `nuget` environment restricted to tags matching `v*`, with
-   **required reviewers** who approve each push to nuget.org by hand. This is required, not
-   optional: see step 8.
+7. **Environment.** Create a `nuget` environment set up exactly as `release` is in step 4.
 
-And one that decides who can release at all:
+And these decide who can release at all:
 
-8. **Tag ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `v*` tags that restricts
-   creating, updating and deleting them to the people who cut releases. A pushed tag runs the
-   tagged commit's own copy of `release.yml`, so every check in it (on `main`, signed tag,
-   signatures) catches a mistake but not someone who edits it out. The Azure federated credential
-   and the nuget.org policy trust the environment and workflow file *names*, not the file's
-   contents. The ruleset, and required reviewers on the `release` and `nuget` environments, are
-   the only things that hold against that. Without all three, anyone who can push a tag can sign
-   and publish. The same signing profile also signs the native `HkdfGuard.dll`, so that would
-   also let them produce a native library the Windows loader accepts.
+8. **Main ruleset.** Add a ruleset (Settings > Rules > Rulesets) for `main` that requires a pull
+   request and CI's status checks, and blocks force pushes and deletion, with an empty bypass list.
+   The Azure credential, the nuget.org policy and the release app trust the environment and
+   workflow file *names*, not the file's contents. What makes that safe is that both environments
+   accept only `main`, and `main` accepts only pull requests that pass CI.
+9. **Release app.** In the organization's settings (Developer settings > GitHub Apps), register an
+   app that can be installed only on this account, with no webhook and one repository permission:
+   Contents, read and write. Install it on this repository only. Under Credentials > Workload
+   federation, add a policy for this repository, workflow file `.github/workflows/release.yml`,
+   branch `main`, event `workflow_dispatch`, and the extra claim `environment` = `nuget`. Then set
+   the repository variable `RELEASE_APP_CLIENT_ID` to its client ID. Don't create a private key: the
+   workflow signs in without one. (Workload federation is in public preview, and needs the app to
+   belong to an organization.)
+10. **Tag rulesets.** Add two for `v*` tags: one that restricts creations, with the release app alone
+    on its bypass list, and one that restricts updates and deletions and blocks force pushes, with
+    an empty bypass list. A bypass covers a whole ruleset, so with only one the app could also move
+    or delete a tag.
+11. **Release branch ruleset.** Add a ruleset for `release/**` branches that blocks force pushes and
+    deletion, with an empty bypass list.
+12. **Immutable releases.** Turn on Settings > General > Releases > **Enable release immutability**,
+    so a published release's tag and files can't be changed. GitHub then attests each release too.
 
-   A sole maintainer can be the required reviewer on both environments and approve their own
-   runs: leave **Prevent self-review** off. Environment reviewers gate only the jobs that use
-   the environment, and have no effect on merging pull requests.
+**With a sole maintainer**, GitHub doesn't let you approve your own pull requests, and nobody else
+can approve your releases. So leave the main ruleset's required approvals at 0 and **Prevent
+self-review** off on both environments. That still stops a mistake, a stray tag, an edited workflow
+that was never merged and a replaced artifact. It does not stop someone who takes over the
+maintainer's account, so protect that account with a passkey or hardware security key. When a second
+maintainer joins, require one approval and code owner review (`.github/CODEOWNERS`) on `main`, add
+them as a reviewer on both environments, and turn on **Prevent self-review**.
 
 ### Signing on a developer machine
 
@@ -1492,18 +1584,19 @@ Get-AuthenticodeSignature pkg\lib\net10.0\HkdfGuard.DataEncryptionKey.dll |
 
 `Status` must be `Valid`, the signer `CN=Torin Blair, ...`, and `TimeStamperCertificate` set.
 
-Check the package came from this repository's release workflow, run for that version's tag:
+Check the package came from this repository's release workflow, run from `main`:
 
 ```bash
 gh attestation verify HkdfGuard.DataEncryptionKey.1.0.0.nupkg \
     --repo runsecure/hkdfguard-dotnet \
     --signer-workflow runsecure/hkdfguard-dotnet/.github/workflows/release.yml \
-    --source-ref refs/tags/v1.0.0
+    --source-ref refs/heads/main
 ```
 
 `--repo` alone would accept an attestation made by any workflow in the repository, run from any
-branch. `--signer-workflow` and `--source-ref` pin it to the release
-workflow run for that tag.
+branch. `--signer-workflow` and `--source-ref` pin it to the release workflow on `main`. Add
+`--source-digest <commit>` to pin it to the commit the version's tag points at. (Versions up to
+0.9.2 were released from their tag: use `--source-ref refs/tags/v<version>` for those.)
 
 The attestation covers the `.nupkg` as the release workflow made it, which is the file attached to
 the GitHub Release. nuget.org adds its repository signature (`.signature.p7s`) to the package it
@@ -1515,10 +1608,20 @@ doesn't change:
 gh attestation verify pkg/lib/net10.0/HkdfGuard.DataEncryptionKey.dll \
     --repo runsecure/hkdfguard-dotnet \
     --signer-workflow runsecure/hkdfguard-dotnet/.github/workflows/release.yml \
-    --source-ref refs/tags/v1.0.0
+    --source-ref refs/heads/main
 ```
 
 Attestations need a public repository, or GitHub Enterprise Cloud for a private one.
+
+The version's tag is signed by the release workflow's own identity, through Sigstore. GitHub may
+label it "Unverified", because it doesn't check Sigstore signatures. Check it with
+[gitsign](https://github.com/sigstore/gitsign):
+
+```bash
+gitsign verify-tag v1.0.0 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-identity https://github.com/runsecure/hkdfguard-dotnet/.github/workflows/release.yml@refs/heads/main
+```
 
 `dotnet nuget verify --all <package>.nupkg` reports a package downloaded from nuget.org as
 repository-signed by nuget.org. A package taken from a GitHub Release is unsigned at the NuGet

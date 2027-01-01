@@ -157,4 +157,21 @@ public class DataProtectorTests
         public int Decrypt(ReadOnlySpan<byte> ciphertext, Span<byte> result) => throw new NotSupportedException();
         public int Decrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> aad, Span<byte> result) => throw new NotSupportedException();
     }
+
+    // Encoded as U+FFFD it would decrypt to something else, and "a\uD800" and "a\uD801" to the same.
+    [Theory]
+    [InlineData("s3cret<")]
+    [InlineData(">s3cret")]
+    public async Task Encrypt_RefusesTextWithHalfASurrogatePair_WithoutQuotingIt(string text)
+    {
+        // An attribute can't hold half a pair: it is stored as UTF-8.
+        text = text.Replace('<', '\uD800').Replace('>', '\uDC00');
+        await using var ring = await CreateRingWithOneKeyAsync();
+        var protector = ring.CreateProtector("purpose");
+
+        var e = Assert.Throws<ArgumentException>("plaintext", () => protector.Encrypt(text));
+
+        Assert.DoesNotContain("s3cret", e.Message);
+        Assert.Null(e.InnerException);
+    }
 }

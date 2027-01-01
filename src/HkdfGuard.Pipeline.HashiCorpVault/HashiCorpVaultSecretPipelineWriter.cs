@@ -8,7 +8,7 @@ namespace HkdfGuard.Pipeline.HashiCorpVault;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from one HashiCorp Vault KV
-/// secrets engine, encrypts each with an IPipelineDataProtector as soon as it is read, and writes
+/// secrets engine, encrypts each with an IPipelineValueEncryptor as soon as it is read, and writes
 /// them out as one file per secret - the folder layout <see cref="FilePerSecretCache"/> reads at
 /// runtime. It is independent of HkdfGuard.Cache.HashiCorpVault's runtime cache, and of any key
 /// ring. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
@@ -73,16 +73,28 @@ public sealed class HashiCorpVaultSecretPipelineWriter : SecretPipelineWriter
     /// that isn't one, an HttpMessageHandler that follows redirects without AllowRedirects, or TLS options
     /// that can't be read</exception>
     /// <exception cref="ArgumentOutOfRangeException">The KV version isn't one, or the timeout isn't positive</exception>
-    public HashiCorpVaultSecretPipelineWriter(Uri address, IVaultTokenSource tokenSource, IPipelineDataProtector protector,
+    public HashiCorpVaultSecretPipelineWriter(Uri address, IVaultTokenSource tokenSource, IPipelineValueEncryptor protector,
         IList<string> secretNames, HashiCorpVaultPipelineOptions? options = null,
         Microsoft.Extensions.Logging.ILogger? logger = null)
         : base(protector, secretNames, IsValidSecretName, (options ?? new HashiCorpVaultPipelineOptions()).DefaultKey)
     {
         ArgumentNullException.ThrowIfNull(tokenSource);
         options ??= new HashiCorpVaultPipelineOptions();
-        var apiBase = VaultHttp.ApiBase(address);
+        var apiBase = VaultHttp.ApiBase(address, options.RequireHttps);
 
         VaultHttp.CheckSettings(options.MountPath, options.Namespace, options.Timeout, options.RetryCount, options.RetryDelay, nameof(options));
+        VaultHttp.CheckSecretsMountPath(options.MountPath, options.AllowReservedMountSegments, nameof(options));
+        // KV version 2 puts data/ between the mount path and the secret's.
+        if (options.KvVersion != VaultKvVersion.V2)
+        {
+            foreach (var secretName in secretNames)
+            {
+                var separator = secretName.IndexOf(KeySeparator);
+                if (!VaultHttp.IsAllowedSecretPathAfterMount(separator < 0 ? secretName : secretName[..separator], options.AllowReservedMountSegments))
+                    throw new ArgumentException($"'{secretName}' has a segment that is Vault's own API (sys, auth or identity), which it calls if the mount path before it is a namespace; set AllowReservedMountSegments if the mount path really is a secrets engine.", nameof(secretNames));
+            }
+        }
+
         if (!Enum.IsDefined(options.KvVersion))
             throw new ArgumentOutOfRangeException(nameof(options), options.KvVersion, "The KV version must be V1 or V2.");
         VaultHttp.CheckRedirects(options.HttpMessageHandler, options.AllowRedirects, nameof(options));

@@ -275,6 +275,27 @@ public class AzureKeyVaultSecretCacheTests
         }
     }
 
+    [Theory]
+    [InlineData("<html><body><h1>404 Not Found</h1></body></html>")]
+    [InlineData("")]
+    [InlineData("""{"error":{"code":"ResourceNotFound","message":"No such host."}}""")]
+    [InlineData("""{"message":"SecretNotFound"}""")]
+    public async Task A404ThatIsNotKeyVaults_Throws_AndIsNotRememberedAsMissing(string body)
+    {
+        var (cache, vault) = await CreateAsync();
+        vault.Set("item", "value");
+        vault.RawStatus = HttpStatusCode.NotFound;
+        vault.RawBody = body;
+
+        var sync = Assert.Throws<RequestFailedException>(() => cache.Decrypt("item", new byte[16]));
+        var async = await Assert.ThrowsAsync<RequestFailedException>(() => cache.DecryptAsync("item", new byte[16].AsMemory()).AsTask());
+        Assert.Equal(404, sync.Status);
+        Assert.Equal(404, async.Status);
+
+        vault.RawBody = null;
+        Assert.Equal("value", DecryptString(cache, "item"));
+    }
+
     [Fact]
     public async Task KeyVaultsOwnError_StillReachesTheException()
     {

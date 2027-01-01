@@ -28,6 +28,14 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
     /// <summary>A folder to write to, which doesn't exist until a test makes it.</summary>
     protected string Folder { get; }
 
+    /// <summary>Creates a folder only its owner can write, whatever the umask: a writer refuses any other.</summary>
+    protected static void CreateFolder(string path)
+    {
+        Directory.CreateDirectory(path);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, File.GetUnixFileMode(path) & ~(UnixFileMode.GroupWrite | UnixFileMode.OtherWrite));
+    }
+
     /// <summary>The store's writer, reading from this test's fake.</summary>
     protected abstract ISecretPipelineWriter CreateWriter(IPipelineDataProtector protector, IList<string> secretNames);
 
@@ -119,7 +127,7 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
     }
 
     [Fact]
-    public async Task MissingValues_AreAllReported_AndTheRestKept()
+    public async Task MissingValues_AreAllReported_AndTheRestKept_ButNotWritten()
     {
         SetKeys("db-login", """{"username":"app","empty":"","nothing":null,"nested":{"a":"b"},"list":[1]}""");
         SetText("plain", "not json");
@@ -135,9 +143,10 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
             + "db-login#nested, db-login#list, plain#key, trailing#key, array#key, blank.", ex.Message);
         Assert.Equal(["db-login__username"], writer.ProtectedSecrets.Keys);
 
-        // What was found is still written.
-        writer.WriteProtectedSecretFiles(Folder);
-        Assert.Equal(["db-login__username"], Directory.GetFiles(Folder).Select(Path.GetFileName));
+        // Kept to look at, but not delivered as if it were the whole set.
+        Assert.Throws<InvalidOperationException>(() => writer.WriteProtectedSecretFiles(Folder));
+        Assert.Throws<InvalidOperationException>(() => writer.WriteJsonSecrets(Path.Join(Folder, "secrets.json")));
+        Assert.False(Directory.Exists(Folder) && Directory.EnumerateFileSystemEntries(Folder).Any());
     }
 
     [Fact]
@@ -209,7 +218,7 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
         Assert.Throws<ArgumentNullException>(() => writer.WriteJsonSecrets(null!));
         Assert.Throws<ArgumentException>(() => writer.WriteJsonSecrets(""));
 
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         var path = Path.Join(Folder, "secrets.json");
         await File.WriteAllTextAsync(path, """{"stale":"value","padding":"making the old file longer than the new one"}""");
         SetText("item", "new");
@@ -253,7 +262,7 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
 
         // The same files WriteProtectedSecretFiles writes, byte for byte.
         stdin.Position = 0;
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         await TarFile.ExtractToDirectoryAsync(stdin, Folder, overwriteFiles: false);
         Assert.Equal(writer.ProtectedSecrets["api-key"], await File.ReadAllTextAsync(Path.Join(Folder, "api-key")));
     }
@@ -291,7 +300,7 @@ public abstract class SecretPipelineWriterContractTests : IDisposable
     [Fact]
     public async Task WriteProtectedSecretFiles_ReplacesOnlyItsOwnFiles()
     {
-        Directory.CreateDirectory(Folder);
+        CreateFolder(Folder);
         await File.WriteAllTextAsync(Path.Join(Folder, "item"), "old");
         await File.WriteAllTextAsync(Path.Join(Folder, "unrelated"), "untouched");
         SetText("item", "new");

@@ -153,15 +153,17 @@ public sealed class CertificateFileOptions
     /// <summary>
     /// The name of the secret holding the key's password, as a protected secret source - a
     /// FilePerSecretCache, a remote secret cache, protected configuration - is asked for it. The
-    /// password is decrypted only while the key is read, into memory zeroed straight after.
+    /// password is decrypted only while the key is read, into memory zeroed straight after. An empty
+    /// secret counts as missing, never as the empty password.
     /// </summary>
     public string? PasswordSecretName { get; set; }
 
     /// <summary>
     /// Accepts a key file with no password - a PKCS#12 file without one (no MAC, or its key in a plain
     /// keyBag), or a plain PEM key - whose
-    /// private key is then plaintext on disk, protected only by file permissions. Default false;
-    /// set it only for development.
+    /// private key is then plaintext on disk, protected only by file permissions. It has no effect
+    /// when <see cref="PasswordSecretName"/> names a password: the file must then be protected by it.
+    /// Default false; set it only for development.
     /// </summary>
     public bool AllowUnprotectedPrivateKey { get; set; }
 }

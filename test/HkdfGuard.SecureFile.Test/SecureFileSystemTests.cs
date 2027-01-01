@@ -104,6 +104,22 @@ public sealed class SecureFileSystemTests : IDisposable
         Assert.Throws<IOException>(() => SecureFileSystem.VerifyPrivateFolder(PathOf("link")));
     }
 
+    [UnixFact]
+    public void VerifyPrivateFolder_RefusesDotDot_WhichTheSystemResolvesThroughALink()
+    {
+        // <folder>/link/../out is <folder>/out as text, but elsewhere/out to the system.
+        foreach (var folder in new[] { "out", "elsewhere", "elsewhere/inner", "elsewhere/out" })
+            Directory.CreateDirectory(PathOf(folder), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Directory.CreateSymbolicLink(PathOf("link"), PathOf("elsewhere/inner"));
+
+        foreach (var folder in new[] { PathOf("link") + "/../out", PathOf("out") + "/..", "..", "../out" })
+            Assert.Throws<ArgumentException>("folder", () => SecureFileSystem.VerifyPrivateFolder(folder));
+
+        // Only a whole component counts.
+        Directory.CreateDirectory(PathOf("..out"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        SecureFileSystem.VerifyPrivateFolder(PathOf("..out"));
+    }
+
     [Fact]
     public void VerifyPrivateFolder_RefusesAMissingFolder()
         => Assert.Throws<DirectoryNotFoundException>(() => SecureFileSystem.VerifyPrivateFolder(PathOf("missing")));

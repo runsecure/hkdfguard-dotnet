@@ -26,6 +26,10 @@ namespace HkdfGuard.Native.Interop.Internal;
 /// platform code signature and the file is not content-pinned: a release's authenticity is
 /// verified with Sigstore/cosign when the package is installed, so path integrity is what this
 /// loader enforces.</item>
+/// <item><b>Version.</b> The library must be <see cref="LinuxLibraryVersion.Minimum"/> or later, by
+/// the version it states in its own ELF note, or, for a release before 0.9.5, which has none, by its
+/// installed package's: dpkg's status file, or rpm where dpkg has no record. One with neither is
+/// refused (<see cref="LinuxLibraryVersion"/>).</item>
 /// <item><b>Environment.</b> An absolute path is never searched for, but the library's
 /// dependencies are found by name: through LD_LIBRARY_PATH, and after LD_PRELOAD and LD_AUDIT
 /// objects that can interpose on any symbol. So every directory on LD_LIBRARY_PATH and every
@@ -107,7 +111,9 @@ internal static class LinuxNativeLibraryLoader
                 return _handle;
 
             var candidates = CandidatePaths(RuntimeInformation.ProcessArchitecture);
-            var path = ResolveTrusted(ChoosePath(candidates, LinuxNative.Probe), UnixFileType.RegularFile, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink)!;
+            var chosen = ChoosePath(candidates, LinuxNative.Probe);
+            var path = ResolveTrusted(chosen, UnixFileType.RegularFile, LinuxNative.GetStatusOrNull, LinuxNative.ReadLink)!;
+            LinuxLibraryVersion.Verify(path, chosen);
 
             var initialEnvironment = RequireInitialEnvironment(LinuxNative.ReadInitialEnvironment());
             var environment = ReadEnvironment(Environment.GetEnvironmentVariable, initialEnvironment);

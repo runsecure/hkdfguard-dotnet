@@ -1,6 +1,8 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using ConfigurationResolver.Exceptions;
+using ConfigurationResolver.Interfaces;
 using ConfigurationResolver.Providers;
 using ConfigurationResolver.Tokens;
 using HkdfGuard.Abstractions;
@@ -44,6 +46,35 @@ public class ResolvingProtectedCacheCollectionTests
         Assert.True(collection.TryGetMaxDecryptedLength(name, out var maxLength));
         var result = new byte[maxLength];
         return Encoding.UTF8.GetString(result, 0, collection.Decrypt(name, result));
+    }
+
+    // Its private store is looked in first for every name, and would count each as a decrypt not found.
+    [Fact]
+    public async Task ItsOwnLookups_ArentCountedAsCacheDecrypts()
+    {
+        // Counted on this test's own async flow: other tests record to the same meter meanwhile.
+        var flow = new AsyncLocal<StrongBox<int>?>();
+        var count = flow.Value = new StrongBox<int>();
+        using var listener = new System.Diagnostics.Metrics.MeterListener
+        {
+            InstrumentPublished = (instrument, l) =>
+            {
+                if (instrument.Name == HkdfGuard.Diagnostics.MetricNames.Cache.Operations)
+                    l.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
+        {
+            if (flow.Value is { } counted)
+                counted.Value++;
+        });
+        listener.Start();
+        var (collection, _) = await CreateAsync();
+
+        Assert.Equal("Host=db.internal;Password=s3cret", DecryptChars(collection, "conn"));
+        Assert.Equal("db.internal", DecryptBytes(collection, "host"));
+
+        Assert.Equal(0, count.Value); // PlainSource counts nothing itself
     }
 
     // The buffer a template is read into holds plaintext as soon as the source starts writing it.
@@ -262,6 +293,60 @@ public class ResolvingProtectedCacheCollectionTests
 
         Assert.True(collection.Invalidate("password"));
         Assert.Equal("first", DecryptChars(collection, "password"));
+    }
+
+    // name in its i-th ASCII-case spelling: bit j of i upper-cases letter j.
+    private static string Spelling(string name, int i)
+        => string.Concat(name.Select((c, j) => (i >> j & 1) != 0 ? char.ToUpperInvariant(c) : c));
+
+    [Fact]
+    public async Task Invalidate_ForgetsEverySpellingOfTheName()
+    {
+        string[] spellings = ["conn", "Conn", "CONN"];
+        var source = new PlainSource { ["password"] = "s3cret", ["host"] = "db", ["Host"] = "db", ["conns"] = "${host}" };
+        foreach (var name in spellings)
+            source[name] = "${password}";
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+        foreach (var name in (string[])[.. spellings, "Host", "conns"])
+            DecryptChars(collection, name);
+
+        source["password"] = "rotated";
+        Assert.True(collection.Invalidate("cOnN"));
+        Assert.All(spellings, name => Assert.Equal("rotated", DecryptChars(collection, name)));
+
+        source["Host"] = "a longer name";
+        Assert.True(collection.Invalidate("HOST"));
+        Assert.False(collection.Invalidate("HOST"));
+        DecryptChars(collection, "conns");
+        Assert.Equal(1, source.DecryptCount("conns"));
+    }
+
+    // Security review P-10: one value can't be cached once for every way of writing its name.
+    [Fact]
+    public async Task SpellingsOfOneName_AreKeptUpToALimit_TheOldestForgottenFirst()
+    {
+        const int max = ResolvingProtectedCacheCollection.MaxCachedSpellings;
+        var source = new PlainSource { ["value"] = "v" };
+        for (var i = 0; i <= max; i++)
+        {
+            source[Spelling("template", i)] = "${value}";
+            source[Spelling("literal", i)] = "x";
+        }
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+        var result = new byte[16];
+        foreach (var name in (string[])["template", "literal"])
+        {
+            for (var i = 0; i <= max; i++)
+                collection.Decrypt(Spelling(name, i), result);
+        }
+
+        for (var i = max; i >= 0; i--)
+        {
+            collection.Decrypt(Spelling("template", i), result);
+            Assert.Equal(i == 0 ? 2 : 1, source.DecryptCount(Spelling("template", i)));
+            collection.Decrypt(Spelling("literal", i), result);
+            Assert.Equal(i == 0 ? 2 : 1, source.LengthLookupCount(Spelling("literal", i)));
+        }
     }
 
     [Fact]
@@ -506,5 +591,133 @@ public class ResolvingProtectedCacheCollectionTests
         var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).Add(source);
 
         Assert.Equal("pa$${ss}word", DecryptChars(collection, "value"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailureAboutATemplatesItem_IsTracedWithoutItsName(bool async)
+    {
+        var source = new PlainSource { ["conn"] = "Password=${admin-password}", ["admin-password"] = "x" };
+        source.OnFirstDecrypt = ("admin-password", () => throw new IOException("can't read 'admin-password'"));
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(source);
+        using var recorded = new RecordedFailures();
+
+        var thrown = async
+            ? await Assert.ThrowsAsync<IOException>(async () => await collection.DecryptAsync("conn", new byte[64]))
+            : Assert.Throws<IOException>(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.Contains("admin-password", thrown.Message, StringComparison.Ordinal);
+        var text = Assert.Single(recorded.Texts);
+        Assert.Contains(ComponentTelemetry.RedactedName, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("admin-password", text, StringComparison.Ordinal);
+    }
+
+    // Not the resolver saying the buffer is too small: a larger one would only repeat the call.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("destination")]
+    public async Task AValueProvidersArgumentException_IsItsOwnFailure_AndIsNotRetried(string? paramName)
+    {
+        var provider = new FailingProvider(new ArgumentException("The provider refused.", paramName));
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync())
+            .AddTemplateSource(new PlainSource { ["conn"] = "${blob}" })
+            .AddValueProvider(provider);
+
+        Assert.Same(provider.Failure, Assert.Throws<ArgumentException>(() => collection.Decrypt("conn", new byte[64])));
+        Assert.Equal(1, provider.Calls);
+    }
+
+    private sealed class FailingProvider(Exception failure) : IValueProvider
+    {
+        public Exception Failure => failure;
+
+        public int Calls { get; private set; }
+
+        public ValueStatus TryGetBytes(string key, Span<byte> destination, out int bytesWritten)
+        {
+            Calls++;
+            throw failure;
+        }
+
+        public ValueStatus TryGetChar(string key, Span<char> destination, out int charsWritten) => throw failure;
+
+        public ValueStatus TryGetValue(string key, out string? value) => throw failure;
+    }
+
+    // A secret that isn't a template, but looks like a broken one.
+    [Theory]
+    [InlineData("hunter2${unfinished")]
+    [InlineData("hunter2${ a b\u0001 }")]
+    [InlineData("hunter2${x${y}hunter2}")]
+    [InlineData("${}hunter2")]
+    public async Task AMalformedTemplate_NeverPutsItsTextInAnError(string value)
+    {
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(new PlainSource { ["conn"] = value });
+
+        var e = Record.Exception(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.True(e is null or ConfigurationKeyException);
+        Assert.DoesNotContain("hunter2", $"{e}");
+        Assert.DoesNotContain("a b", $"{e}");
+    }
+
+    // The one failure of the library that is passed on: this fails if a new version puts more in it.
+    [Fact]
+    public async Task AMissingItemsError_GivesItsPositionAlone()
+    {
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()).AddTemplateSource(new PlainSource { ["conn"] = "pw=${hunter2}" });
+
+        var e = Assert.Throws<ConfigurationKeyException>(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.Equal("The configuration item at index 3 could not be resolved (NotFound).", e.Message);
+        Assert.Null(e.InnerException);
+        Assert.DoesNotContain("hunter2", $"{e}");
+    }
+
+    // A later version of the library that quotes the template it fails on, while reading or resolving it.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task ATemplateLibraryFailure_IsReplacedByOneThatQuotesNothing(int keysCalls, bool async)
+    {
+        var reader = new QuotingReader(failsReading: keysCalls == 0, keysCalls);
+        var collection = new ResolvingProtectedCacheCollection(await CreateRingAsync()) { CreateReader = _ => reader }
+            .AddTemplateSource(new PlainSource { ["conn"] = "hunter2${a}", ["a"] = "x" });
+        using var recorded = new RecordedFailures();
+
+        var e = async
+            ? await Assert.ThrowsAsync<InvalidDataException>(async () => await collection.DecryptAsync("conn", new byte[64]))
+            : Assert.Throws<InvalidDataException>(() => collection.Decrypt("conn", new byte[64]));
+
+        Assert.True(reader.Failed);
+        Assert.Equal("The value of 'conn' can't be read as a template (FormatException).", e.Message);
+        Assert.Null(e.InnerException);
+        Assert.DoesNotContain("hunter2", $"{e}{Assert.Single(recorded.Texts)}");
+        Assert.DoesNotContain("conn", Assert.Single(recorded.Texts), StringComparison.Ordinal);
+    }
+
+    private sealed class QuotingReader(bool failsReading, int keysCalls) : IConfigurationItemReader
+    {
+        private int _keysCalls = keysCalls;
+
+        public bool Failed { get; private set; }
+
+        private FormatException Failure()
+        {
+            Failed = true;
+            return new FormatException("Can't parse 'hunter2${a}'.");
+        }
+
+        // The collection asks first; the resolver, whose call fails, after it.
+        public IEnumerable<string> Keys() => _keysCalls-- == 0 ? throw Failure() : ["a"];
+
+        public IReadOnlyList<string> ReadKeys(ReadOnlySpan<byte> utf8Text) => failsReading ? throw Failure() : ["a"];
+
+        public IReadOnlyList<string> ReadKeys(ReadOnlySpan<char> text) => throw new NotSupportedException();
+        public IReadOnlyList<string> ReadKeys(Stream stream, System.Text.Encoding? encoding = null) => throw new NotSupportedException();
+        public IReadOnlyList<string> ReadKeys(IEnumerable<string> texts) => throw new NotSupportedException();
     }
 }

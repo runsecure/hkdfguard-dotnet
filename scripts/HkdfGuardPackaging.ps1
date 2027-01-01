@@ -30,7 +30,7 @@ $script:HkdfGuardConfiguration = "Release"
 # The release version from a tag: v1.2.3 -> 1.2.3, v1.2.3-rc.1 -> 1.2.3-rc.1.
 function ConvertFrom-HkdfGuardTag {
     param([Parameter(Mandatory)][string]$Tag)
-    if ($Tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?)$') {
+    if ($Tag -notmatch '^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?)\z') {
         throw "Tag '$Tag' is not vMAJOR.MINOR.PATCH, optionally with a pre-release suffix such as -rc.1."
     }
     return $Matches[1]
@@ -86,6 +86,18 @@ function Invoke-HkdfGuardTest {
     param([Parameter(Mandatory)][string]$RepoRoot)
     $solution = Join-Path $RepoRoot "HkdfGuard.sln"
     Invoke-Dotnet @("test", $solution, "--configuration", $script:HkdfGuardConfiguration, "--no-build", "-nologo")
+}
+
+# Invoke-HkdfGuardTest, then fails unless every file the build left under
+# src\*\bin and src\*\obj is as it was before: none changed, added or removed.
+function Invoke-HkdfGuardTestUnchanged {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    $before = Get-HkdfGuardFilesDigest -Root $RepoRoot -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $RepoRoot)
+    Invoke-HkdfGuardTest -RepoRoot $RepoRoot
+    $after = Get-HkdfGuardFilesDigest -Root $RepoRoot -Files (Get-HkdfGuardBuildOutputFiles -RepoRoot $RepoRoot)
+    if ($after -ne $before) {
+        throw "The tests changed the build output under src (digest $after, was $before), so it isn't signed."
+    }
 }
 
 # Every assembly built from this repository that ships: <Project>.dll in each

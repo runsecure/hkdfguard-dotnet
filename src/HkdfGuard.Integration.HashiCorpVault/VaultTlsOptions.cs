@@ -76,6 +76,17 @@ public sealed class VaultTlsOptions
     public bool InsecureSkipVerify { get; set; }
 
     /// <summary>
+    /// Whether Vault's certificate, and those that issued it, are checked for revocation - with the
+    /// CA's servers for Online, or what this machine already holds for Offline. A status that can't be
+    /// found then refuses the connection. NoCheck by default, as .NET's own TLS is: most private CAs
+    /// publish no revocation list.
+    /// </summary>
+    public X509RevocationMode RevocationMode { get; set; } = X509RevocationMode.NoCheck;
+
+    // The environment variable VaultClientOptions.FromEnvironment took the CA certificates from, if any.
+    internal string? CertificateAuthoritiesFrom { get; set; }
+
+    /// <summary>
     /// A PKCS#12 key store of the CA certificates Vault's certificate must chain to: its certificates
     /// without a private key. Needs <see cref="TrustStorePassword"/>; can't be combined with the PEM CA
     /// certificates.
@@ -115,7 +126,7 @@ public sealed class VaultTlsOptions
     internal bool IsEmpty => ServerCertificateFile is null && ServerCertificatePem is not { Length: > 0 } && ServerCertificateDirectory is null
                              && ClientCertificateFile is null && ClientCertificatePem is not { Length: > 0 }
                              && ClientCertificateKeyFile is null && ClientCertificateKeyPem is not { Length: > 0 }
-                             && ServerName is null && !InsecureSkipVerify
+                             && ServerName is null && !InsecureSkipVerify && RevocationMode == X509RevocationMode.NoCheck
                              && TrustStoreFile is null && ClientKeyStoreFile is null;
 
     /// <summary>
@@ -167,11 +178,19 @@ public sealed class VaultTlsOptions
                 "InsecureSkipVerify can't be applied to a supplied HttpMessageHandler: it would turn off certificate checks for every other request through that handler. Let the client create its own handler, or configure yours yourself.",
                 "options");
 
+        if (!Enum.IsDefined(RevocationMode))
+            throw new ArgumentException($"RevocationMode must be NoCheck, Online or Offline, not {RevocationMode}.", "options");
+        var revocationMode = RevocationMode;
         var roots = ServerCertificates();
         var serverName = ServerName;
         var validates = InsecureSkipVerify || roots is not null || serverName is not null;
         if (supplied && validates && handler.SslOptions.RemoteCertificateValidationCallback is not null)
             throw Occupied("a certificate validation callback");
+        // The system's own chain, used without roots, takes its revocation setting from SslOptions,
+        // which ignores that setting once it has a chain policy.
+        var systemRevocation = !InsecureSkipVerify && roots is null && revocationMode != X509RevocationMode.NoCheck;
+        if (supplied && systemRevocation && handler.SslOptions.CertificateChainPolicy is not null)
+            throw Occupied("a certificate chain policy");
 
         var client = ClientCertificate();
         if (supplied && client is not null && handler.SslOptions.LocalCertificateSelectionCallback is not null)
@@ -189,8 +208,13 @@ public sealed class VaultTlsOptions
         else if (validates)
         {
             handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
-                IsTrusted(certificate, chain, errors, roots, serverName);
+                IsTrusted(certificate, chain, errors, roots, serverName, revocationMode);
         }
+
+        if (systemRevocation)
+            handler.SslOptions.CertificateRevocationCheckMode = revocationMode;
+        if (roots is not null && CertificateAuthoritiesFrom is { } variable && logger is not null)
+            Log.CertificateAuthoritiesFromEnvironment(logger, variable);
 
         if (client is not null)
         {
@@ -230,7 +254,7 @@ public sealed class VaultTlsOptions
     // Vault's certificate chains to roots (or the system's trust, without roots) and is issued to
     // serverName (or the address's host, without one).
     private static bool IsTrusted(X509Certificate? certificate, X509Chain? systemChain, SslPolicyErrors errors,
-        X509Certificate2Collection? roots, string? serverName)
+        X509Certificate2Collection? roots, string? serverName, X509RevocationMode revocationMode)
     {
         if (certificate is null || errors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
             return false;
@@ -251,7 +275,7 @@ public sealed class VaultTlsOptions
             foreach (var element in systemChain.ChainElements)
                 chain.ChainPolicy.ExtraStore.Add(element.Certificate);
         }
-        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.RevocationMode = revocationMode;
         // Issued for TLS servers, as the system's own validation requires: otherwise any certificate
         // the CA issued under Vault's name - a client certificate, say - could stand in for Vault's.
         chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));

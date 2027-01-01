@@ -60,7 +60,7 @@ public sealed class AwsSecretsManagerSecretCache : RemoteSecretCache, IDisposabl
     /// <param name="credentials">Authorizes every call; null for the SDK's default credential chain.</param>
     /// <param name="logger">Optional; see RemoteSecretCache.</param>
     /// <exception cref="ArgumentNullException">keyRing is null</exception>
-    /// <exception cref="ArgumentException">config logs responses (LogResponse)</exception>
+    /// <exception cref="ArgumentException">config logs responses (LogResponse), or its endpoint is plain http on another machine</exception>
     /// <exception cref="InvalidOperationException">AWSConfigs.LoggingConfig.LogResponses isn't Never:
     /// either would log an error response's body, which can hold a secret's value</exception>
     public AwsSecretsManagerSecretCache(IKeyRing keyRing, AmazonSecretsManagerConfig? config = null, AWSCredentials? credentials = null,

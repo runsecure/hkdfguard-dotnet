@@ -11,7 +11,7 @@ namespace HkdfGuard.Pipeline.AwsSecretsManager;
 
 /// <summary>
 /// The end of a provisioning pipeline: pulls a fixed list of secrets from AWS Secrets Manager,
-/// encrypts each with an IPipelineDataProtector as soon as it is read, and writes them out as one
+/// encrypts each with an IPipelineValueEncryptor as soon as it is read, and writes them out as one
 /// file per secret - the folder layout <see cref="FilePerSecretCache"/> reads at runtime. It is
 /// independent of HkdfGuard.Cache.AwsSecretsManager's runtime cache, and of any key ring, with its
 /// own client. Naming, encrypting, keeping and writing are <see cref="SecretPipelineWriter"/>'s.
@@ -64,7 +64,7 @@ public sealed class AwsSecretsManagerSecretPipelineWriter : SecretPipelineWriter
     /// two with the same file name, in any case; or config logs responses (LogResponse)</exception>
     /// <exception cref="InvalidOperationException">AWSConfigs.LoggingConfig.LogResponses isn't Never:
     /// either would log an error response's body, which can hold a secret's value</exception>
-    public AwsSecretsManagerSecretPipelineWriter(IPipelineDataProtector protector, IList<string> secretNames,
+    public AwsSecretsManagerSecretPipelineWriter(IPipelineValueEncryptor protector, IList<string> secretNames,
         AmazonSecretsManagerConfig? config = null, AWSCredentials? credentials = null)
         : base(protector, secretNames, IsValidSecretName)
     {

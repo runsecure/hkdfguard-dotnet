@@ -59,6 +59,28 @@ internal static class WindowsKeyFileChecks
         new("S-1-5-64-10"),                                         // NTLM Authentication: every NTLM logon
         new("S-1-18-1"),                                            // Authentication authority asserted identity
         new("S-1-5-80-0"),                                          // All Services
+        new("S-1-2-0"),                                             // LOCAL: everyone signed in at the machine
+        new("S-1-2-1"),                                             // CONSOLE LOGON
+        new("S-1-3-0"),                                             // CREATOR OWNER: whoever creates an item
+        new("S-1-3-1"),                                             // CREATOR GROUP
+        new("S-1-3-4"),                                             // OWNER RIGHTS: whoever owns the item
+        new("S-1-5-1"),                                             // DIALUP
+        new("S-1-5-10"),                                            // SELF
+        new("S-1-5-12"),                                            // RESTRICTED: every restricted token
+        new("S-1-5-17"),                                            // IUSR: every anonymous IIS request
+        new("S-1-5-19"),                                            // LOCAL SERVICE: shared by every service run as it
+        new("S-1-5-20"),                                            // NETWORK SERVICE: likewise
+        new("S-1-5-33"),                                            // WRITE RESTRICTED
+        new("S-1-5-64-14"),                                         // SChannel Authentication
+        new("S-1-5-64-21"),                                         // Digest Authentication
+        new("S-1-5-1000"),                                          // Other Organization
+        new("S-1-5-32-547"),                                        // BUILTIN\Power Users
+        new("S-1-5-32-554"),                                        // BUILTIN\Pre-Windows 2000 Compatible Access
+        new("S-1-5-32-555"),                                        // BUILTIN\Remote Desktop Users
+        new("S-1-5-32-568"),                                        // BUILTIN\IIS_IUSRS: every application pool
+        new("S-1-15-2-1"),                                          // ALL APPLICATION PACKAGES
+        new("S-1-15-2-2"),                                          // ALL RESTRICTED APPLICATION PACKAGES
+        new("S-1-18-2"),                                            // Service asserted identity
     ];
 
     // Groups every account of a domain is in, by their relative ids in that domain (Domain Users,
@@ -212,7 +234,7 @@ internal static class WindowsKeyFileChecks
     private static UnauthorizedAccessException Untrusted(string path, string why)
         => new($"'{path}' is not trusted: {why}. Keep it in a folder of its own that only administrators (or a trusted deployer, see KeyFileTrust) can modify, with inherited permissions removed.");
 
-    private static string Describe(IdentityReference? identity)
+    internal static string Describe(IdentityReference? identity)
     {
         if (identity is null)
             return "an unknown principal";

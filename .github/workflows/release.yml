@@ -1,35 +1,55 @@
-# Builds, tests, signs and packs every HkdfGuard NuGet package, then publishes
-# them as one versioned GitHub Release and pushes them to nuget.org.
+# Builds, tests, signs and packs every HkdfGuard NuGet package, publishes them
+# to nuget.org and as one GitHub Release, and creates the version's signed tag
+# and its release/<version> branch.
 #
-# Triggered by pushing a version tag (vX.Y.Z, optionally with a pre-release
-# suffix such as v1.2.3-rc.1). Reuses this repo's scripts/ rather than
-# duplicating their logic here. Seven jobs:
+# Started by hand, from main, never by pushing a tag. Merge a pull request that
+# sets <Version> in Directory.Build.props and adds its heading to
+# docs/release-notes.md, then:
 #
-#   version  turns the tag into a package version; fails on a malformed tag,
-#            one whose commit is not on main, or one that is not an annotated
-#            tag, signed by a key in main's .github/release-signers, naming
-#            this tag and the commit being built.
-#   build    build.yml, the same reusable workflow ci.yml runs: build and
-#            upload the UNSIGNED output in one job, test in another. Holds no
-#            signing access at all.
-#   sign     one Windows x64 job, in the "release" environment: Authenticode-
-#            signs every assembly built from this repository with
-#            scripts/ArtifactSigning.ps1 (the same code as a local
-#            scripts\build-signed.bat). Runs no dotnet and no package code
-#            while signed in to Azure.
-#   pack     packs with --no-build, so the packages carry the signed
-#            assemblies. Holds no environment, id-token or secrets, because
-#            package build logic runs here.
-#   verify   opens every package and checks it holds only what pack puts
-#            there for that project, its nuspec names this id, version and
-#            commit and only the dependencies the lock files allow, and each
-#            assembly is signed by the HkdfGuard publisher and byte-identical
-#            to what the sign job signed; then attests provenance. Runs no
-#            dotnet.
-#   publish  creates the GitHub Release from the verified packages.
-#   nuget    in the "nuget" environment: pushes the same .nupkg and .snupkg
-#            files to nuget.org, after the GitHub Release exists. Signs in
-#            with NuGet Trusted Publishing (OIDC), so no API key is stored.
+#   gh workflow run release.yml --ref main -f version=0.9.4
+#
+# A pushed tag would run the tagged commit's own copy of this file, so whoever
+# pushed it would control every check here. Instead, the "release" and "nuget"
+# environments accept only runs from main, and GitHub applies that before a job
+# in them starts: only the copy merged into main can sign or publish. See
+# README.md, "One-time setup", for every setting this depends on.
+#
+# Eight jobs. The two marked * wait for approval; approve each when asked:
+#
+#   version    requires main, the version Directory.Build.props and the release
+#              notes are prepared for, and one no tag or package has yet.
+#   build      build.yml, the same reusable workflow ci.yml runs: build and
+#              upload the UNSIGNED output in one job, test in another. Holds no
+#              signing access at all.
+#   sign *     one Windows x64 job, in the "release" environment: Authenticode-
+#              signs every assembly built from this repository with
+#              scripts/ArtifactSigning.ps1 (the same code as a local
+#              scripts\build-signed.bat). Runs no dotnet and no package code
+#              while signed in to Azure.
+#   pack       packs with --no-build, so the packages carry the signed
+#              assemblies. Holds no environment, id-token or secrets, because
+#              package build logic runs here.
+#   verify     opens every package and checks it holds only what pack puts
+#              there for that project, its nuspec names this id, version and
+#              commit and only the dependencies the lock files allow, and each
+#              assembly is signed by the HkdfGuard publisher and byte-identical
+#              to what the sign job signed; then writes release-manifest.json
+#              and attests provenance. Runs no dotnet.
+#   publish *  in the "nuget" environment: checks the packages against verify's
+#              digest, the manifest and their attestations; creates the signed
+#              tag v<version> and the branch release/<version> together
+#              (scripts/release-tag.sh); then pushes the packages to nuget.org.
+#   github-release
+#              writes release-record.json from what the jobs reported and
+#              publishes the GitHub Release. Last, because an immutable release
+#              can't be added to, so its record must already be complete.
+#   verify-published
+#              waits for nuget.org to serve every package and checks each is
+#              the one built here.
+#
+# If a job fails, use "Re-run failed jobs" on the same run, never a new run
+# once the tag exists: a re-run keeps the packages already built and skips what
+# is already published, after checking it. See README.md, "If a release fails".
 #
 # Artifacts pass between jobs by id, never by name, and each is checked
 # against a SHA-256 digest (Get-HkdfGuardFilesDigest) that the job uploading
@@ -39,54 +59,15 @@
 #
 # The packages themselves are NOT NuGet-signed (see README.md, "Signing and
 # releases"): the assemblies inside them are Authenticode-signed.
-#
-# To cut a release: git tag -s v0.1.0 -m v0.1.0; git push origin v0.1.0
-# The tag must be signed (SSH) by a key in .github/release-signers on main;
-# see README.md, "Cutting a release".
-# Any v0.x.y tag, and any tag with a pre-release suffix, is published as a
-# GitHub pre-release.
-#
-# Signing setup this workflow depends on (Azure and GitHub, not code):
-#   - Repository secrets AZURE_CLIENT_ID (the Entra app GitHub signs in as),
-#     AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. No client secret.
-#   - That app holds "Artifact Signing Certificate Profile Signer" on the
-#     signing account named in build/signing/metadata.json.
-#   - The app has a federated credential trusting this repository's
-#     "release" environment. The sign job runs in that environment, so the
-#     OIDC subject GitHub presents is
-#       repo:runsecure/hkdfguard-dotnet:environment:release
-#     A credential for a branch or tag does not match a job that runs in an
-#     environment.
-#   - The "release" environment (Settings > Environments) restricted to tags
-#     matching v*, so only a release can sign, and with required reviewers
-#     (required, not optional: see "Who can release" below).
-#
-# NuGet setup this workflow depends on (nuget.org and GitHub, not code):
-#   - A Trusted Publishing policy on nuget.org (profile menu > Trusted
-#     Publishing) for repository owner "runsecure", repository
-#     "hkdfguard-dotnet", workflow file "release.yml", environment "nuget".
-#   - Repository secret NUGET_USER: the nuget.org profile name (not the email
-#     address) of the account that owns that policy.
-#   - A "nuget" environment (Settings > Environments) restricted to tags
-#     matching v*, with required reviewers who approve each push by hand: a
-#     version pushed to nuget.org can be unlisted but never replaced.
-#
-# Who can release (GitHub settings, not code):
-#   - A tag ruleset (Settings > Rules > Rulesets) for v* tags that restricts
-#     creating, updating and deleting them to the people who cut releases.
-#     Anyone who can push a v* tag starts this workflow from the tagged
-#     commit's own copy of this file, so the checks in it are theirs to edit;
-#     the ruleset, and required reviewers on the "release" and "nuget"
-#     environments, are the controls that hold against that. Without them,
-#     every check in this file is advisory: the Azure signing credential and
-#     the nuget.org policy trust the environment and file names, not the
-#     file's contents.
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to release, without the v: 0.9.4, or 1.2.0-rc.1"
+        required: true
+        type: string
 
 # Least privilege by default; each job asks for exactly what it needs below.
 permissions:
@@ -98,105 +79,54 @@ permissions:
 # the new tag's commit (git ls-remote https://github.com/<action> refs/tags/<tag>;
 # for an annotated tag use the ^{} line) and replace both.
 
+# One release at a time, whatever its version.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   version:
-    runs-on: windows-2022
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
+      # Says early what the environments' deployment rules enforce.
+      - name: Require main
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            echo "::error::Releases run only from main; this run is on $REF. Run it with --ref main."
+            exit 1
+          fi
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # all branches, so the tagged commit can be placed on main
+          fetch-depth: 0 # every tag, for the check below
 
-      # A release is cut from main only. Every later job needs this one, so a
-      # tag on any other commit signs and publishes nothing. This guards
-      # against a tag pushed to the wrong commit by mistake; it runs from the
-      # tagged commit's own copy of this file, so it does not stop someone who
-      # can push tags and edits it out - the tag ruleset and the environments'
-      # required reviewers (see the header) are what stop that.
-      - name: Require the tagged commit to be on main
-        shell: powershell
-        env:
-          TAG: ${{ github.ref_name }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          git rev-parse --verify --quiet "refs/remotes/origin/main^{commit}" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "origin/main was not fetched, so the tagged commit cannot be placed on it." }
-          git merge-base --is-ancestor $env:COMMIT refs/remotes/origin/main
-          if ($LASTEXITCODE -eq 1) { throw "Tag $env:TAG points at $env:COMMIT, which is not on main. Releases are cut from main only." }
-          if ($LASTEXITCODE -ne 0) { throw "git merge-base failed (exit $LASTEXITCODE)" }
-          Write-Host "Tag $env:TAG ($env:COMMIT) is on main."
-
-      # Signed by a key main lists, as in hkdfguard-native-mac. The tag is
-      # fetched again as itself: on a tag push, checkout can leave it as a
-      # plain ref without its tag object, and so without its signature. The
-      # allowed signers come from main, never from the tagged commit, so a tag
-      # can't bring its own key. (The workflow file itself still comes from
-      # the tagged commit; the tag ruleset and the environments' reviewers
-      # remain the controls against someone who can push tags and edits this
-      # step out.) The token is passed to this one fetch only, since checkout
-      # keeps no credentials.
-      #
-      # verify-tag checks the signature on whatever tag object the ref points
-      # at, so two more checks bind that object to this release: its own
-      # "tag" header must name this tag, and it must resolve to the commit
-      # being built (the one the on-main check placed). Without them, a new
-      # ref pointing at an old release's signed tag object would pass and
-      # publish old code as a new version.
-      - name: Require a tag signed by a release signer
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-          COMMIT: ${{ github.sha }}
-          TOKEN: ${{ github.token }}
-          # This runner's bash is Git Bash (MSYS2), which rewrites arguments
-          # that look like POSIX path lists before passing them to git.exe:
-          # "origin/main:.github/release-signers" became
-          # "origin\main;.github\release-signers". Turn that rewriting off.
-          MSYS_NO_PATHCONV: "1"
-          MSYS2_ARG_CONV_EXCL: "*"
-        run: |
-          set -euo pipefail
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=$auth" \
-            fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
-          [ "$(git cat-file -t "refs/tags/$TAG")" = tag ] \
-            || { echo "::error::$TAG is not an annotated, signed tag"; exit 1; }
-          signers="$RUNNER_TEMP/release-signers"
-          git show refs/remotes/origin/main:.github/release-signers > "$signers" \
-            || { echo "::error::main has no .github/release-signers"; exit 1; }
-          git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$TAG" \
-            || { echo "::error::$TAG is not signed by a key in main's .github/release-signers"; exit 1; }
-          named="$(git cat-file tag "refs/tags/$TAG" | sed -n '/^$/q; s/^tag //p')"
-          [ "$named" = "$TAG" ] \
-            || { echo "::error::$TAG points at the signed tag object for '$named', not for $TAG"; exit 1; }
-          [ "$(git rev-parse --verify "refs/tags/$TAG^{commit}")" = "$COMMIT" ] \
-            || { echo "::error::$TAG does not resolve to the commit being built ($COMMIT)"; exit 1; }
-          echo "$TAG is signed by a release signer and names $COMMIT."
-
-      - name: Determine the release version
+      - name: Check the release version
         id: version
-        shell: powershell
+        shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          . .\scripts\HkdfGuardPackaging.ps1
-          $version = ConvertFrom-HkdfGuardTag -Tag $env:TAG
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $root = (Get-Location).Path
+          Assert-HkdfGuardReleaseVersion -RepoRoot $root -Version $env:VERSION
+          $version = $env:VERSION
+          if (git tag --list "v$version") { throw "v$version already exists. If its release failed part way, re-run that run's failed jobs; otherwise use a new version." }
+          Assert-HkdfGuardVersionUnpublished -PackageIds @((Get-HkdfGuardPackableProjects -RepoRoot $root).BaseName) -Version $version
           $prerelease = if (Test-HkdfGuardPrerelease -Version $version) { "true" } else { "false" }
           Write-Host "Version $version (pre-release: $prerelease)"
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version", "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
   # Build and test; uploads unsigned-build. The same workflow ci.yml runs on
   # every push.
@@ -214,8 +144,8 @@ jobs:
   sign:
     needs: [version, build]
     runs-on: windows-2022 # x64: signtool and the Artifact Signing plugin are Windows x64
-    # The Entra app's federated credential trusts this environment (see the
-    # header). Restrict the environment to v* tags in the repository settings.
+    # The Entra app's federated credential trusts this environment (see
+    # README.md). Restrict the environment to main in the repository settings.
     environment: release
     permissions:
       contents: read
@@ -466,8 +396,8 @@ jobs:
       # dependencies, every assembly in it is validly signed by the HkdfGuard
       # publisher and timestamped, and its own assembly is byte-identical to
       # the one the sign job signed. Also requires a package for every
-      # project, and the .snupkg beside each. Writes the SHA-256 files that go
-      # out with the release.
+      # project, and the .snupkg beside each. Writes the SHA-256 files and
+      # the release manifest that go out with the release.
       - name: Verify the packages
         id: verify
         shell: powershell
@@ -479,6 +409,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           . .\scripts\ArtifactSigning.ps1
           . .\scripts\HkdfGuardPackaging.ps1
+          . .\scripts\HkdfGuardRelease.ps1
           $root = (Get-Location).Path
           $config = [PSCustomObject]@{ SignTool = Get-ArtifactSigningSignTool }
           $signedRoot = Join-Path $root "signed-assemblies"
@@ -506,6 +437,7 @@ jobs:
               Out-File -Encoding ascii "$($file.FullName).sha256"
           }
           $assets = Join-Path $root "release-assets"
+          New-HkdfGuardReleaseManifest -Assets $assets -Version $env:VERSION -Repository $env:GITHUB_REPOSITORY -Commit $env:COMMIT -RunId $env:GITHUB_RUN_ID
           $digest = Get-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets)
           Write-Host "verified-release-assets digest: $digest"
           "digest=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -522,10 +454,11 @@ jobs:
           subject-path: |
             release-assets/*.nupkg
             release-assets/*.snupkg
+            release-assets/release-manifest.json
             signed-assemblies/src/*/bin/Release/*/*.dll
 
-      # The packages and their SHA-256 files, for the GitHub Release and
-      # nuget.org, which download them by id and check the digest above.
+      # The packages, their SHA-256 files and the manifest, for the publish and
+      # github-release jobs, which download them by id and check the digest above.
       - name: Upload the verified release assets
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -534,72 +467,28 @@ jobs:
           path: release-assets/
           if-no-files-found: error
 
+  # Everything that can't be undone, behind one approval. Builds nothing.
   publish:
     needs: [version, verify]
-    runs-on: windows-2022 # only needs the `gh` CLI (preinstalled)
-    permissions:
-      contents: write # required for the "Create GitHub Release" step below
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download the signed release assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
-          merge-multiple: true
-          path: release-assets
-
-      - name: Check the release assets are what verify checked
-        shell: powershell
-        env:
-          DIGEST: ${{ needs.verify.outputs.verified-release-assets-digest }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          . .\scripts\HkdfGuardPackaging.ps1
-          $assets = Join-Path (Get-Location).Path "release-assets"
-          Assert-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets) -Expected $env:DIGEST -What "verified-release-assets"
-
-      - name: Create GitHub Release
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          PRERELEASE: ${{ needs.version.outputs.prerelease }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          $files = Get-ChildItem -Path release-assets -File | Select-Object -ExpandProperty FullName
-          Write-Host "Release assets:"
-          $files | ForEach-Object { Write-Host "  $_" }
-          # A 0.x or suffixed version is pre-release testing: published as a
-          # GitHub pre-release, so it is never shown as "Latest".
-          $extra = @()
-          if ($env:PRERELEASE -eq "true") {
-            $extra += "--prerelease"
-            Write-Host "Publishing as a pre-release"
-          }
-          gh release create $env:TAG $files --title $env:TAG --generate-notes @extra --repo $env:REPOSITORY
-          if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE)" }
-
-  # After publish, so a release that fails before the GitHub Release exists
-  # pushes nothing: a version on nuget.org can be unlisted, never replaced.
-  nuget:
-    needs: [version, verify, publish]
-    runs-on: windows-2022
-    # The nuget.org Trusted Publishing policy trusts this environment (see the
-    # header). Restrict the environment to v* tags in the repository settings.
+    runs-on: ubuntu-24.04
+    # The nuget.org Trusted Publishing policy and the release app's workload
+    # federation policy both trust this environment (see README.md). Restrict
+    # the environment to main in the repository settings.
     environment: nuget
     permissions:
-      contents: read  # checkout
-      id-token: write # NuGet Trusted Publishing sign-in (OIDC)
+      contents: read     # checkout; the tag and branch use the release app's token
+      attestations: read # check the packages' provenance
+      id-token: write    # the release app, the tag's signature and nuget.org sign-in (OIDC)
+    outputs:
+      tag-object: ${{ steps.tag.outputs.tag_object }}
+      branch: ${{ steps.tag.outputs.branch }}
+      nuget: ${{ steps.push.outputs.results }}
     steps:
-      # For the digest check only: nothing from the repository is built here.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # tags and history, for release-tag.sh
 
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -608,7 +497,7 @@ jobs:
 
       # By id, then checked: this job can wait days for approval, and the
       # assets must still be exactly what verify checked and attested.
-      - name: Download the signed release assets
+      - name: Download the verified release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
@@ -616,14 +505,79 @@ jobs:
           path: release-assets
 
       - name: Check the release assets are what verify checked
-        shell: powershell
+        shell: pwsh
         env:
           DIGEST: ${{ needs.verify.outputs.verified-release-assets-digest }}
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
-          . .\scripts\HkdfGuardPackaging.ps1
-          $assets = Join-Path (Get-Location).Path "release-assets"
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $root = (Get-Location).Path
+          $assets = Join-Path $root "release-assets"
           Assert-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets) -Expected $env:DIGEST -What "verified-release-assets"
+          Assert-HkdfGuardReleaseManifest -Assets $assets -Version $env:VERSION -Repository $env:GITHUB_REPOSITORY -Commit $env:COMMIT -RunId $env:GITHUB_RUN_ID -PackageIds @((Get-HkdfGuardPackableProjects -RepoRoot $root).BaseName)
+
+      # The attestation was signed by this workflow's own identity, so it holds
+      # even against something that could replace an artifact and its digests.
+      - name: Check the packages' provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for file in release-assets/*.nupkg release-assets/*.snupkg release-assets/release-manifest.json; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$COMMIT" --deny-self-hosted-runners >/dev/null \
+              || { echo "::error::$file has no valid attestation from this workflow at $COMMIT"; exit 1; }
+            echo "$file: provenance verified"
+          done
+
+      # Pinned by version and SHA-256. To update, take the new version's
+      # gitsign_<version>_linux_amd64 line from its release's checksums.txt.
+      - name: Get gitsign
+        shell: bash
+        env:
+          GITSIGN_VERSION: 0.18.0
+          GITSIGN_SHA256: 2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gitsign"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 -o "$RUNNER_TEMP/gitsign/gitsign" \
+            "https://github.com/sigstore/gitsign/releases/download/v$GITSIGN_VERSION/gitsign_${GITSIGN_VERSION}_linux_amd64"
+          echo "$GITSIGN_SHA256  $RUNNER_TEMP/gitsign/gitsign" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/gitsign/gitsign"
+          echo "$RUNNER_TEMP/gitsign" >> "$GITHUB_PATH"
+
+      # The only identity the v* tag ruleset lets create a tag. No key is
+      # stored: the app trusts this workflow, on main, in this environment.
+      # The token is for this repository's contents only, and is revoked when
+      # the job ends.
+      - name: Sign in as the release app
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          permission-contents: write
+
+      # Before nuget.org: if GitHub refuses the tag, nothing has been published.
+      - name: Create the signed tag and the release branch
+        id: tag
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          TOKEN: ${{ steps.app.outputs.token }}
+          APP: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          git config user.name "$APP[bot]"
+          git config user.email "$APP[bot]@users.noreply.github.com"
+          scripts/release-tag.sh
 
       # Exchanges GitHub's OIDC token for a short-lived nuget.org API key - no
       # stored API key. Kept as the last step before the push so the key is
@@ -640,54 +594,177 @@ jobs:
       # repository signature to .signature.p7s, so the files can't be compared
       # whole, but every other entry must be the same. (--skip-duplicate would
       # pass over any package of that version, whoever had pushed it.)
+      # What happened to each package goes to the run's summary, even when the
+      # push stops part way.
       - name: Push the packages to nuget.org
-        shell: powershell
+        id: push
+        shell: pwsh
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $packages = @(Get-ChildItem -Path release-assets -Filter "*.$env:VERSION.nupkg" -File)
-          if ($packages.Count -eq 0) { throw "No .nupkg for version $env:VERSION in release-assets" }
-          Write-Host "Pushing $($packages.Count) package(s), version $env:VERSION"
-          Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-          # Each entry's SHA-256 but the signature's, which nuget.org countersigns.
-          # A name used twice, ignoring case, fails: the table keeps one hash
-          # per name (case-insensitively), while readers may take either entry.
-          function Get-EntryHashes([string] $Path) {
-            $zip = [IO.Compression.ZipFile]::OpenRead($Path)
-            try {
-              $hashes = @{}
-              foreach ($entry in $zip.Entries) {
-                if ($hashes.ContainsKey($entry.FullName)) { throw "$Path has more than one entry named $($entry.FullName) (ignoring case)." }
-                if ($entry.FullName -eq '.signature.p7s') { continue }
-                $stream = $entry.Open()
-                try { $hashes[$entry.FullName] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($stream)) }
-                finally { $stream.Dispose() }
+          $PSNativeCommandUseErrorActionPreference = $false # exit codes are checked here
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $ids = @((Get-HkdfGuardPackableProjects -RepoRoot (Get-Location).Path).BaseName)
+          $results = [ordered]@{}
+          foreach ($id in $ids) { $results[$id] = "not-pushed" }
+          Write-Host "Pushing $($ids.Count) package(s), version $env:VERSION"
+          try {
+            foreach ($id in $ids) {
+              $package = "release-assets/$id.$env:VERSION.nupkg"
+              $output = (dotnet nuget push $package --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY 2>&1) | Out-String
+              $code = $LASTEXITCODE
+              Write-Host $output
+              if ($code -eq 0) { $results[$id] = "pushed"; continue }
+              $results[$id] = "failed"
+              if ($output -notmatch '409|already exists') { throw "dotnet nuget push failed for $id (exit $code)" }
+              if (-not (Test-HkdfGuardPublishedPackage -Package $package -Id $id -Version $env:VERSION)) {
+                throw "nuget.org says it has $id $env:VERSION but doesn't serve it yet, so it can't be compared. Re-run this job in a few minutes."
               }
-              return $hashes
+              $results[$id] = "already-published-identical"
+              Write-Host "$id is already on nuget.org, the same but for nuget.org's signature: skipped."
             }
-            finally { $zip.Dispose() }
+          } finally {
+            "### nuget.org, $env:VERSION", "", "| Package | Result |", "|---|---|" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            $results.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" } | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
-          foreach ($package in $packages) {
-            # stderr is read as output here, not as an error that would stop the step.
-            $ErrorActionPreference = "Continue"
-            $output = (dotnet nuget push $package.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY 2>&1) | Out-String
-            $code = $LASTEXITCODE
-            $ErrorActionPreference = "Stop"
-            Write-Host $output
-            if ($code -eq 0) { continue }
-            if ($output -notmatch '409|already exists') { throw "dotnet nuget push failed for $($package.Name) (exit $code)" }
+          "results=$($results | ConvertTo-Json -Compress)" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-            $id = $package.Name.Substring(0, $package.Name.Length - ".$env:VERSION.nupkg".Length).ToLowerInvariant()
-            $version = $env:VERSION.ToLowerInvariant()
-            $published = Join-Path $env:RUNNER_TEMP "published-$id.$version.nupkg"
-            Invoke-WebRequest -UseBasicParsing -Uri "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.$version.nupkg" -OutFile $published
-            $ours = Get-EntryHashes $package.FullName
-            $theirs = Get-EntryHashes $published
-            $differ = @($ours.Keys + $theirs.Keys | Sort-Object -Unique | Where-Object { $ours[$_] -ne $theirs[$_] })
-            if ($differ.Count -gt 0) {
-              throw "$($package.Name) is already on nuget.org, but not as this release built it ($($differ -join ', ') differ). Unlist it and investigate."
-            }
-            Write-Host "$($package.Name) is already on nuget.org, the same but for nuget.org's signature: skipped."
+  # The tag exists, so this needs no more than the repository's own token.
+  github-release:
+    needs: [version, verify, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the GitHub Release
+      actions: read   # who approved this run, for the record
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # By id, then checked: these are the files that were pushed to nuget.org.
+      - name: Download the verified release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
+          merge-multiple: true
+          path: release-assets
+
+      - name: Check the release assets are what verify checked
+        shell: pwsh
+        env:
+          DIGEST: ${{ needs.verify.outputs.verified-release-assets-digest }}
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $root = (Get-Location).Path
+          $assets = Join-Path $root "release-assets"
+          Assert-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets) -Expected $env:DIGEST -What "verified-release-assets"
+          Assert-HkdfGuardReleaseManifest -Assets $assets -Version $env:VERSION -Repository $env:GITHUB_REPOSITORY -Commit $env:COMMIT -RunId $env:GITHUB_RUN_ID -PackageIds @((Get-HkdfGuardPackableProjects -RepoRoot $root).BaseName)
+
+      - name: Write the release record
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+          TAG_OBJECT: ${{ needs.publish.outputs.tag-object }}
+          BRANCH: ${{ needs.publish.outputs.branch }}
+          NUGET_RESULTS: ${{ needs.publish.outputs.nuget }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $approvals = (gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/approvals") | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't read this run's approvals (exit $LASTEXITCODE)" }
+          New-HkdfGuardReleaseRecord -Assets release-assets -Version $env:VERSION -Repository $env:GITHUB_REPOSITORY -Commit $env:COMMIT `
+            -RunId $env:GITHUB_RUN_ID -TagObject $env:TAG_OBJECT -Branch $env:BRANCH -NuGetResults $env:NUGET_RESULTS -Approvals $approvals `
+            -PackageIds @((Get-HkdfGuardPackableProjects -RepoRoot (Get-Location).Path).BaseName)
+          Get-Content release-assets/release-record.json
+
+      # gh uploads every file to a draft and only then publishes it, as an
+      # immutable release needs. A failed attempt can leave that draft behind,
+      # so a re-run deletes it; a published release is never touched.
+      # A 0.x or suffixed version is pre-release testing: published as a
+      # GitHub pre-release, so it is never shown as "Latest".
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            [[ "$draft" == true ]] || { echo "::error::$TAG already has a published GitHub Release."; exit 1; }
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          extra=()
+          if [[ "$PRERELEASE" == true ]]; then extra+=(--prerelease); fi
+          gh release create "$TAG" release-assets/* --verify-tag --title "$TAG" --generate-notes "${extra[@]}" --repo "$GITHUB_REPOSITORY"
+
+  # nuget.org takes a while to check and index what was pushed. A failure here
+  # undoes nothing; it says what nuget.org serves isn't, or isn't yet, what was
+  # built.
+  verify-published:
+    needs: [version, verify, publish, github-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # By id, then checked: what nuget.org serves is compared with these.
+      - name: Download the verified release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.verified-release-assets-id }}
+          merge-multiple: true
+          path: release-assets
+
+      - name: Check the release assets are what verify checked
+        shell: pwsh
+        env:
+          DIGEST: ${{ needs.verify.outputs.verified-release-assets-digest }}
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $root = (Get-Location).Path
+          $assets = Join-Path $root "release-assets"
+          Assert-HkdfGuardFilesDigest -Root $assets -Files (Get-HkdfGuardTreeFiles -Path $assets) -Expected $env:DIGEST -What "verified-release-assets"
+          Assert-HkdfGuardReleaseManifest -Assets $assets -Version $env:VERSION -Repository $env:GITHUB_REPOSITORY -Commit $env:COMMIT -RunId $env:GITHUB_RUN_ID -PackageIds @((Get-HkdfGuardPackableProjects -RepoRoot $root).BaseName)
+
+      - name: Compare with what nuget.org serves
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          . ./scripts/HkdfGuardPackaging.ps1
+          . ./scripts/HkdfGuardRelease.ps1
+          $waiting = @((Get-HkdfGuardPackableProjects -RepoRoot (Get-Location).Path).BaseName)
+          $deadline = (Get-Date).AddMinutes(60)
+          while ($true) {
+            $waiting = @($waiting | Where-Object {
+              $there = Test-HkdfGuardPublishedPackage -Package "release-assets/$_.$env:VERSION.nupkg" -Id $_ -Version $env:VERSION
+              if ($there) { Write-Host "$_ $env:VERSION is on nuget.org, as built here." }
+              -not $there
+            })
+            if ($waiting.Count -eq 0) { break }
+            if ((Get-Date) -gt $deadline) { throw "nuget.org still doesn't serve $($waiting -join ', '). Check their status there, then re-run this job." }
+            Write-Host "Waiting for $($waiting.Count) package(s)..."
+            Start-Sleep -Seconds 60
           }

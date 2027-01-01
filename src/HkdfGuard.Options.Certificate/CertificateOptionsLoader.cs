@@ -121,6 +121,9 @@ public sealed class CertificateOptionsLoader
         try
         {
             var length = passwords.Decrypt(passwordName, password.AsSpan());
+            // An empty secret is a missing password, never the empty one: a key under that is unprotected.
+            if (length == 0)
+                throw MissingPassword(passwordName);
             return Block(OpenAsync(options, password, length, CancellationToken.None));
         }
         finally
@@ -156,6 +159,8 @@ public sealed class CertificateOptionsLoader
         try
         {
             var length = await passwords.DecryptAsync(passwordName, password.AsMemory(), cancellationToken).ConfigureAwait(false);
+            if (length == 0)
+                throw MissingPassword(passwordName);
             return await OpenAsync(options, password, length, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -182,7 +187,7 @@ public sealed class CertificateOptionsLoader
             "The certificate's key file has a password, but the loader was given no password source to read it from.");
 
     private static KeyNotFoundException MissingPassword(string passwordName)
-        => new($"The password source holds no secret named '{passwordName}'.");
+        => new($"The password source holds no secret named '{passwordName}', or it is empty.");
 
     // Load is synchronous by contract: the files it reads are local, and it blocks on them.
     private static X509Certificate2 Block(ValueTask<X509Certificate2> opening) => opening.AsTask().GetAwaiter().GetResult();
@@ -258,11 +263,19 @@ public sealed class CertificateOptionsLoader
             return await TrustedFile.ReadAsync(file.Path!, _fileTrust, MaxFileBytes,
                 data =>
                 {
-                    // Without a MAC, or with a key in a plain keyBag, the password protects nothing.
-                    if (!file.AllowUnprotectedPrivateKey && Pkcs12Protection.Unprotected(data) is { } reason)
+                    // Without a MAC, or with a key in a plain keyBag, the password protects nothing: never
+                    // accepted where one is named, as naming it says the file is protected by it.
+                    if ((file.PasswordSecretName is not null || !file.AllowUnprotectedPrivateKey) && Pkcs12Protection.Unprotected(data) is { } reason)
                         throw new CryptographicException(
-                            $"File.Path isn't protected by its password: {reason}. Set File.AllowUnprotectedPrivateKey to accept it, for development only.");
-                    return X509CertificateLoader.LoadPkcs12(data, Password(password, passwordLength), KeyStorage);
+                            $"File.Path isn't protected by its password: {reason}. Export it again with a password, or leave File.PasswordSecretName unset and set File.AllowUnprotectedPrivateKey to accept it, for development only.");
+                    var loaded = X509CertificateLoader.LoadPkcs12(data, Password(password, passwordLength), KeyStorage);
+                    if (file.PasswordSecretName is not null || file.AllowUnprotectedPrivateKey || !loaded.HasPrivateKey)
+                        return loaded;
+
+                    // Read for its certificate alone (validation requires one or the other when the key is
+                    // needed), a file that opens with no password protects its key with nothing: left behind.
+                    using (loaded)
+                        return X509CertificateLoader.LoadCertificate(loaded.RawData);
                 },
                 cancellationToken).ConfigureAwait(false);
         }

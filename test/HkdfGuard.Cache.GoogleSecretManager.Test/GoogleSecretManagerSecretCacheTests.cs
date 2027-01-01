@@ -250,13 +250,25 @@ public class GoogleSecretManagerSecretCacheTests
     }
 
     [Fact]
-    public async Task APayloadWithoutAChecksum_IsAccepted()
+    public async Task APayloadWithoutAChecksum_IsRefused_AndZeroed()
     {
         var (cache, google) = await CreateAsync();
         google.Set("item", "value");
         google.Tamper = response => response.Payload.ClearDataCrc32C();
 
-        Assert.Equal("value", DecryptString(cache, "item"));
+        Assert.Throws<CryptographicException>(() => cache.Decrypt("item", new byte[16]));
+        Assert.All(Assert.Single(google.Payloads).ToByteArray(), b => Assert.Equal(0, b));
+        Assert.All(Assert.Single(google.ReceiveBuffers), b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public async Task AnEmptyPayloadWithoutAChecksum_IsReportedMissing()
+    {
+        var (cache, google) = await CreateAsync();
+        google.Set("empty", []);
+        google.Tamper = response => response.Payload.ClearDataCrc32C();
+
+        Assert.Equal(0, cache.Decrypt("empty", new byte[16]));
     }
 
     [Fact]

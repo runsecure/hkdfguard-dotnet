@@ -126,6 +126,22 @@ public sealed class AzureKeyVaultSecretPipelineWriterTests : SecretPipelineWrite
         Assert.Empty(writer.ProtectedSecrets);
     }
 
+    [Theory]
+    [InlineData("<html><body><h1>404 Not Found</h1></body></html>")]
+    [InlineData("")]
+    [InlineData("""{"error":{"code":"ResourceNotFound","message":"No such host."}}""")]
+    [InlineData("""{"message":"SecretNotFound"}""")]
+    public async Task A404ThatIsNotKeyVaults_IsAFailure_NotAMissingSecret(string body)
+    {
+        _vault.RawStatus = HttpStatusCode.NotFound;
+        _vault.RawBody = body;
+        using var writer = Create(Protector, ["Item"]);
+
+        var e = await Assert.ThrowsAsync<RequestFailedException>(() => writer.PullSecretsAsync());
+
+        Assert.Equal(404, e.Status);
+    }
+
     [Fact]
     public async Task AResponseWithoutAStringValue_HoldsNothing()
     {

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using HkdfGuard.Integration.HashiCorpVault.Test.TestHelpers;
+using HkdfGuard.SecureFile.Test.TestHelpers;
 
 namespace HkdfGuard.Integration.HashiCorpVault.Test;
 
@@ -104,7 +105,8 @@ public class VaultClientOptionsTests
     [Fact]
     public async Task AUnixAddress_ReachesVaultThroughTheSocket()
     {
-        var socketPath = Path.Combine(Path.GetTempPath(), $"hkdfguard-{Guid.NewGuid():N}.sock");
+        using var folder = new SocketFolder();
+        var socketPath = Path.Combine(folder.Path, "vault.sock");
         using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream,
             System.Net.Sockets.ProtocolType.Unspecified);
         listener.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(socketPath));
@@ -122,7 +124,18 @@ public class VaultClientOptionsTests
 
         try
         {
-            using var client = new VaultClient(await ProtectorAsync(), new VaultClientOptions { Address = new Uri("unix://" + socketPath.Replace('\\', '/')) });
+            var options = new VaultClientOptions { Address = new Uri("unix://" + socketPath.Replace('\\', '/')), Retry = { RetryMax = 0 } };
+            if (!TrustedTempDirectory.RunningAsRoot)
+            {
+                // This user's socket is no administrator's: whoever made it would be sent the token.
+                using var untrusting = new VaultClient(await ProtectorAsync(), options);
+                var refused = await Assert.ThrowsAsync<HttpRequestException>(() => untrusting.ReadAsync("sys/health"));
+                Assert.IsType<UnauthorizedAccessException>(refused.InnerException);
+                Assert.False(server.IsCompleted);
+            }
+
+            options.SocketTrust = folder.Trust;
+            using var client = new VaultClient(await ProtectorAsync(), options);
             var response = await client.ReadAsync("sys/health");
 
             Assert.Equal("socket", response!.Data!["via"].GetString());
@@ -174,7 +187,21 @@ public class VaultClientOptionsTests
     [InlineData("false", false)]
     [InlineData("False", false)]
     public void FromEnvironment_ReadsBooleansAsGoDoes(string value, bool expected)
-        => Assert.Equal(expected, VaultClientOptions.FromEnvironment(n => n == "VAULT_SKIP_VERIFY" ? value : null, null).Tls.InsecureSkipVerify);
+        => Assert.Equal(expected, VaultClientOptions.FromEnvironment(n => n == "VAULT_SKIP_VERIFY" ? value : null, null, allowInsecureFromEnvironment: true).Tls.InsecureSkipVerify);
+
+    [Fact]
+    public void FromEnvironment_TurnsVerificationOff_OnlyWhenTheCallerAllowsIt()
+    {
+        static string? True(string name) => name == "VAULT_SKIP_VERIFY" ? "true" : null;
+        static string? False(string name) => name == "VAULT_SKIP_VERIFY" ? "false" : null;
+
+        var refused = Assert.Throws<FormatException>(() => VaultClientOptions.FromEnvironment(True, null));
+
+        Assert.Contains("VAULT_SKIP_VERIFY", refused.Message);
+        Assert.Contains("allowInsecureFromEnvironment", refused.Message);
+        Assert.True(VaultClientOptions.FromEnvironment(True, null, allowInsecureFromEnvironment: true).Tls.InsecureSkipVerify);
+        Assert.False(VaultClientOptions.FromEnvironment(False, null).Tls.InsecureSkipVerify);
+    }
 
     [Fact]
     public void AnIntermediateVaultSendsAlong_ChainsToTheTrustedCa()
@@ -196,6 +223,31 @@ public class VaultClientOptionsTests
     }
 
     [Fact]
+    public async Task AUnixAddress_TakesAHandlerFromCreateHandler_ButReplacesNoOtherConnectCallback()
+    {
+        var protector = await ProtectorAsync();
+        using var handler = VaultHttp.CreateHandler();
+        var options = new VaultClientOptions
+        {
+            Address = new Uri("unix:///nonexistent/hkdfguard-test.sock"),
+            HttpMessageHandler = handler,
+            Retry = { RetryMax = 0 },
+        };
+
+        using var client = new VaultClient(protector, options);
+        // The client's own callback now, which another client doesn't replace.
+        var refused = Assert.Throws<ArgumentException>(() => new VaultClient(protector, options));
+        Assert.Contains("a connect callback", refused.Message);
+
+        var e = await Assert.ThrowsAsync<HttpRequestException>(() => client.ReadAsync("sys/health"));
+        Assert.IsType<FileNotFoundException>(e.InnerException); // the socket was looked for
+
+        using var custom = VaultHttp.CreateHandler();
+        custom.ConnectCallback = (_, _) => throw new IOException("the application's own");
+        Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions { Address = options.Address, HttpMessageHandler = custom }));
+    }
+
+    [Fact]
     public async Task AUnixAddress_ConnectsThroughTheSocket()
     {
         var protector = await ProtectorAsync();
@@ -209,7 +261,7 @@ public class VaultClientOptionsTests
 
         Assert.NotNull(handler.ConnectCallback);
         var e = await Assert.ThrowsAsync<HttpRequestException>(() => client.ReadAsync("sys/health"));
-        Assert.IsAssignableFrom<System.Net.Sockets.SocketException>(e.InnerException);
+        Assert.IsType<FileNotFoundException>(e.InnerException); // looked at before it is connected to
     }
 
     [Fact]
@@ -355,7 +407,7 @@ public class VaultClientOptionsTests
             ["VAULT_MAX_RETRIES"] = "-1",
         };
 
-        var options = VaultClientOptions.FromEnvironment(name => variables.GetValueOrDefault(name), null);
+        var options = VaultClientOptions.FromEnvironment(name => variables.GetValueOrDefault(name), null, allowInsecureFromEnvironment: true, allowCaFromEnvironment: true);
 
         Assert.Equal(new Uri("https://from-agent:8200"), options.Address);
         Assert.Equal(TimeSpan.FromSeconds(90), options.RequestTimeout);
@@ -491,4 +543,126 @@ public class VaultClientOptionsTests
     }
 
     private sealed class PassThrough : DelegatingHandler;
+
+    // A folder only this user can change, whose path is short enough for a socket's (104 bytes on
+    // macOS), which one beside the test assembly isn't.
+    private sealed class SocketFolder : IDisposable
+    {
+        private readonly TrustedTempDirectory _trusted = new();
+
+        public SocketFolder()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                Path = _trusted.Path;
+                return;
+            }
+
+            Path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), $".hkdfguard-{Guid.NewGuid().ToString("N")[..8]}");
+            Directory.CreateDirectory(Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        public string Path { get; }
+
+        public HkdfGuard.SecureFile.KeyFileTrust Trust => _trusted.Trust;
+
+        public void Dispose()
+        {
+            if (!OperatingSystem.IsWindows())
+                Directory.Delete(Path, recursive: true);
+            _trusted.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("VAULT_CACERT")]
+    [InlineData("VAULT_CACERT_BYTES")]
+    [InlineData("VAULT_CAPATH")]
+    public void FromEnvironment_TakesCaCertificates_OnlyWhenTheCallerAllowsIt(string variable)
+    {
+        string? Set(string name) => name == variable ? "/ca.pem" : null;
+
+        var refused = Assert.Throws<FormatException>(() => VaultClientOptions.FromEnvironment(Set, null));
+
+        Assert.StartsWith(variable + " ", refused.Message);
+        Assert.Contains("allowCaFromEnvironment", refused.Message);
+        Assert.Equal(variable, VaultClientOptions.FromEnvironment(Set, null, allowCaFromEnvironment: true).Tls.CertificateAuthoritiesFrom);
+    }
+
+    [Fact]
+    public void CaCertificatesFromTheEnvironment_AreLogged_AndThoseSetInCodeAreNot()
+    {
+        using var root = CreateCa("Root CA");
+        var pem = root.ExportCertificatePem();
+        var fromEnvironment = VaultClientOptions.FromEnvironment(n => n == "VAULT_CACERT_BYTES" ? pem : null, null, allowCaFromEnvironment: true).Tls;
+
+        Assert.Contains("VAULT_CACERT_BYTES", Assert.Single(Logged(fromEnvironment)));
+        Assert.Empty(Logged(new VaultTlsOptions { ServerCertificatePem = Encoding.UTF8.GetBytes(pem) }));
+
+        static List<string> Logged(VaultTlsOptions tls)
+        {
+            var log = new ListLogger();
+            using var handler = new SocketsHttpHandler();
+            tls.ApplyTo(handler, supplied: false, log);
+            return log.Messages;
+        }
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
+    }
+
+    [Fact]
+    public void WithRevocationChecked_ACertificateWhoseStatusIsUnknown_IsRefused()
+    {
+        using var root = CreateCa("Root CA");
+        using var leaf = CreateLeaf(root, "vault.test");
+        var pem = Encoding.UTF8.GetBytes(root.ExportCertificatePem());
+
+        bool IsAccepted(X509RevocationMode mode)
+        {
+            using var handler = Apply(new VaultTlsOptions { ServerCertificatePem = pem, RevocationMode = mode });
+            using var sent = new X509Chain();
+            sent.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            sent.Build(leaf);
+            return handler.SslOptions.RemoteCertificateValidationCallback!(this, leaf, sent, SslPolicyErrors.RemoteCertificateChainErrors);
+        }
+
+        Assert.True(IsAccepted(X509RevocationMode.NoCheck));
+        Assert.False(IsAccepted(X509RevocationMode.Offline));
+    }
+
+    [Fact]
+    public void WithoutCaCertificates_RevocationIsTheSystemChainsToCheck()
+    {
+        using var handler = Apply(new VaultTlsOptions { RevocationMode = X509RevocationMode.Online });
+
+        Assert.Equal(X509RevocationMode.Online, handler.SslOptions.CertificateRevocationCheckMode);
+        Assert.False(new VaultTlsOptions { RevocationMode = X509RevocationMode.Online }.IsEmpty);
+        Assert.Throws<ArgumentException>(() => Apply(new VaultTlsOptions { RevocationMode = (X509RevocationMode)9 }));
+
+        // The supplied handler's own chain policy would silently win.
+        using var supplied = new SocketsHttpHandler { SslOptions = { CertificateChainPolicy = new X509ChainPolicy() } };
+        Assert.Throws<ArgumentException>(() => new VaultTlsOptions { RevocationMode = X509RevocationMode.Online }.ApplyTo(supplied, supplied: true));
+    }
+
+    [Fact]
+    public async Task RequireHttps_RefusesLoopbackHttpToo_ButNotAUnixSocket()
+    {
+        var protector = await ProtectorAsync();
+
+        Assert.Throws<ArgumentException>(() => new VaultClient(protector, new VaultClientOptions { Address = new Uri("http://127.0.0.1:8200"), RequireHttps = true }));
+        Assert.Throws<ArgumentException>(() => new VaultClient(protector,
+            new VaultClientOptions { Address = new Uri("https://vault.test"), RequireHttps = true, AllowUnencryptedHttp = true }));
+        using var https = new VaultClient(protector, new VaultClientOptions { Address = new Uri("https://vault.test"), RequireHttps = true });
+        using var unix = new VaultClient(protector, new VaultClientOptions { Address = new Uri("unix:///var/run/vault.sock"), RequireHttps = true });
+    }
 }
