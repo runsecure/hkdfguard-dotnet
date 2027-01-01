@@ -445,6 +445,16 @@ public class TrustedFileTests
             await TrustedFile.ReadAsync($"/hkdfguard-missing-{Guid.NewGuid():N}.enc", KeyFileTrust.AdministratorsOnly, Limit));
     }
 
+    [Theory]
+    [InlineData("missing.sock")]
+    [InlineData("missing/vault.sock")]
+    public void VerifySocket_AMissingSocket_OrFolder_IsNotFound(string name)
+    {
+        using var folder = new TrustedTempDirectory();
+
+        Assert.Throws<FileNotFoundException>(() => TrustedFile.VerifySocket(Path.Combine(folder.Path, name), folder.Trust));
+    }
+
     // A stream's own buffer would keep a copy of the file, which nothing zeroes.
     [Fact]
     public void TheStream_HasNoBufferOfItsOwn()

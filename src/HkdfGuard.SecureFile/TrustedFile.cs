@@ -179,7 +179,18 @@ public static class TrustedFile
             WindowsKeyFileChecks.VerifyNotRemote(path, Environment.CurrentDirectory);
             var fullPath = Path.GetFullPath(path);
             WindowsKeyFileChecks.VerifyPathForm(fullPath, new DriveInfo(Path.GetPathRoot(fullPath)!).DriveType);
-            VerifyWindowsFolders(fullPath, WindowsKeyFileChecks.TrustedPrincipals(trust));
+            var trusted = WindowsKeyFileChecks.TrustedPrincipals(trust);
+            try
+            {
+                VerifyWindowsFolders(fullPath, trusted);
+                _ = File.GetAttributes(fullPath); // throws if nothing is there
+            }
+            catch (DirectoryNotFoundException e)
+            {
+                // A missing folder is a missing socket, as it is on Linux and macOS.
+                throw new FileNotFoundException($"'{fullPath}' was not found.", fullPath, e);
+            }
+
             return fullPath;
         }
 
