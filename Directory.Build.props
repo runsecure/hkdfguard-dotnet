@@ -16,7 +16,7 @@
        prepared: release.yml releases only this version, and only once docs/release-notes.md has a
        heading for it. -->
   <PropertyGroup>
-    <Version>0.9.4</Version>
+    <Version>0.9.5</Version>
   </PropertyGroup>
 
   <!-- Supply chain. Every project records its full resolved dependency graph, content hashes

@@ -1,5 +1,135 @@
 # Release notes
 
+## 0.9.5 (pre-release)
+
+A Linux pipeline can now keep its data encryption key (DEK) out of .NET altogether, with the new
+package `HkdfGuard.CryptoProvider.PipelineAgent`. This release also tightens what the native
+loaders, trusted files, Vault connections and pipeline writers accept, and keeps secret names out
+of logs.
+
+### Host requirements
+
+- **The native library 0.9.4 or later** on every host: Linux, macOS and Windows. The loaders
+  refuse anything older. On Linux the version is the one the library states itself, which it does
+  from 0.9.5 on. For 0.9.4 it is the installed dpkg or RPM package's, so a 0.9.4 library copied from
+  the container overlay image or the tarball is refused; 0.9.5's loads.
+
+### Packages
+
+| Package | What it does |
+|---|---|
+| `HkdfGuard.CryptoProvider.PipelineAgent` | `PipelineAgent`, for a Linux pipeline whose DEK never enters .NET |
+
+### Features
+
+- **A pipeline's DEK can stay out of .NET.** The new package `HkdfGuard.CryptoProvider.PipelineAgent`
+  drives the native library's `hkdfguard-pipeline` (0.9.5 or later, Linux only): its agent process
+  generates the DEK, encrypts each value, and seals the DEK to each host. The pipeline writers'
+  constructors now take an `IPipelineValueEncryptor`, which its `PipelineAgent` and every
+  `IPipelineDataProtector` are, so code that calls them needs only recompiling. See
+  [Keep the DEK out of the pipeline's process](how-to/deliver-a-dek.md#keep-the-dek-out-of-the-pipelines-process-linux).
+- **`RemoteSecretCache.MissLifetime`** now defaults to 5 seconds (was 30), as in every port, so a
+  secret created after a lookup missed it appears sooner. Set it to keep a longer one.
+
+### Fixes
+
+- **A Linux provider key can't bypass `TrustedFile`.** OpenSSL's own providers (`default`, `base`,
+  `legacy`, `fips`, `null`) are refused. A `KeyUri` that is a file path is accepted only for
+  `tpm2`, and the file is read through `TrustedFile` first and must be a TPM key blob. Any other
+  must use the provider's own URI scheme: `handle:` for `tpm2`, `pkcs11:` or the provider's name for
+  the rest. A `file:` URI is refused, and so is a `pkcs11:` URI holding `pin-value` anywhere.
+
+- **A PKCS#12 file its password doesn't protect is refused.** .NET opens a file with no MAC, or
+  with its key in a plain keyBag, whatever password it is given. Such a file now needs
+  `AllowUnprotectedPrivateKey` with no `PasswordSecretName` (Options.Certificate): where a password is
+  named, the file must be protected by it. It is always refused as a Vault key store.
+- **An unprotected private key loads only with `AllowUnprotectedPrivateKey`.** An empty password secret
+  now throws `KeyNotFoundException`, as a missing one does, instead of opening the file with the empty
+  password. A PKCS#12 file that opens with no password, read with `RequirePrivateKey` false, now gives
+  its certificate without the key.
+
+- **macOS: the native loader no longer trusts a folder administrators can rearrange.** `/`, `/Library`,
+  `/Library/Application Support` and `/Users` could be writable by `wheel` or `admin`, so a process
+  of an administrator's could, with no password, rename the install's folder aside between its
+  verification and its loading. **Group write is now accepted there only if the folder is also
+  sticky, and an extended ACL entry for a group is refused on every folder.** The folders macOS
+  27.3 ships pass as they are. If one is refused, run `sudo chmod g-w` on it, or `chmod -a` for an
+  ACL entry.
+
+- **`SecureFileSystem.VerifyPrivateFolder` refuses a path holding `..`** on Linux and macOS, with an `ArgumentException`. It checked the
+  path with `..` removed as text, but the system resolves `..` after following symbolic links, so a
+  caller that then wrote to the path it had passed could write to a folder that wasn't checked. Pass
+  `Path.GetFullPath`'s result, and write to that same path. The pipeline writers already did.
+
+- **Windows: the pipeline writers check who can change the output folder.** `SecureFileSystem.VerifyPrivateFolder`
+  looked only for a link or junction there. It now also reads the owner and access control list of the
+  folder and of every folder above it, as it already did on Linux and macOS, and refuses one that
+  anyone but the account writing and administrators could change, or swap for another. That includes
+  most folders made directly under a drive's root, and a folder whose permissions let anyone else
+  change only the files created in it. See
+  [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets).
+
+- **Lookups can't cache one value once per spelling of its name.** `ResolvingProtectedCacheCollection`
+  kept an entry for each spelling looked up, without limit. It now keeps at most eight
+  (`MaxCachedSpellings`) that differ only in ASCII case, forgetting the oldest.
+- **`Invalidate` on a resolving collection forgets every case spelling.** `Invalidate("conn")` left
+  `Conn` holding the value resolved before a rotation.
+
+- **A per-user macOS install needs an opt-in.** It is loaded only after
+  `HkdfGuardNative.AllowMacUserInstall()`, since anything running as the user can replace it.
+
+- **An incomplete pull isn't written.** After `PullSecretsAsync` reports missing secrets, a pipeline
+  writer refuses to write unless `AllowPartial` is set. It also checks the folder above the output
+  before creating anything, so a link planted there can't have folders made elsewhere.
+
+- **Vault connections are held to more.** Plain `http` to `localhost` connects only to loopback
+  addresses, and `RequireHttps` refuses it altogether. A unix socket is checked as a trusted file is
+  (`SocketTrust`). CA certificates named by environment variables need `allowCaFromEnvironment`.
+  `Tls.RevocationMode` turns on revocation checks. HTTP tracing no longer sees the token. A completed
+  write is no longer reported as failed when the token provider fails afterwards.
+
+- **A Vault path that could reach Vault's own APIs is refused.** A mount path with a `sys`, `auth` or
+  `identity` segment throws `ArgumentException`, and so does such a secret path for KV version 1: in
+  `VaultClient`, the secret cache and the pipeline writer. If an engine really is mounted there, set
+  `AllowReservedMountSegments`; the mount path's first segment is refused even so. A cache lookup of such
+  a name throws rather than reporting the secret missing, so a collection doesn't go on to a later source.
+
+- **Secrets Manager over plain `http` is refused**, except on this machine.
+
+- **Text with half a surrogate pair is refused** rather than encrypted as U+FFFD.
+
+- **More network filesystems and Windows groups are never trusted**: BeeGFS, OCFS2, GFS2, OrangeFS,
+  PanFS, StorNext, ACFS, Ibrix and Parallels shared folders; and shared accounts and groups such as
+  LOCAL SERVICE, NETWORK SERVICE, IIS_IUSRS and Power Users.
+
+- **A value provider's `ArgumentException` propagates** from `ResolvingProtectedCacheCollection`. It was
+  taken for a buffer that was too small, and the value was asked for again and again.
+
+- **A template that can't be read never puts its text in an error.** `ResolvingProtectedCacheCollection`
+  passed the template library's own exceptions on. It now throws an `InvalidDataException` that names the
+  template and the kind of failure, whatever a later version of that library reports.
+  `ConfigurationKeyException` is still passed on: its message gives only the item's position.
+
+### Telemetry and logging
+
+- **Failures no longer name secrets while sensitive logging is off.** In a failure that is logged or
+  recorded on an activity, each secret or key name it could quote is replaced with `[redacted]`, in
+  any ASCII case and as URLs and JSON escape it. Such an entry's exception is a stand-in with the
+  original's type and text but no `InnerException`: a log filter that tests the exception's type
+  needs `EnableSensitiveLogging`, or the text. On an activity, `exception.type` is still the
+  original's. Exceptions thrown to callers are unchanged. New on `ComponentTelemetry`:
+  `LoggedException`, `RecordFailure`, `NoteQuotedNames` and `RedactedName`.
+- **`VaultClient` logs paths only while sensitive logging is on.** A KV path ends in the secret's name,
+  and events 1 (`Retrying`) and 2 (`FollowingRedirect`) logged it. With sensitive logging off they show
+  `[redacted]` in its place, and a redirect's scheme, host and port alone.
+- **Decrypts are counted.** `hkdfguard.cache.operations` now also counts each decrypt of a
+  `ProtectedCache` or a remote secret cache, as operation `hkdfguard.cache.decrypt` with result
+  `success`, `not_found` or `error`, so its total rises. A cached value that can't be decrypted is
+  also logged as event 2. A cache derived from `ProtectedCacheBase` can log it by overriding
+  `OnDecryptFailed`, and leave its lookups uncounted by overriding `CountsDecrypts`.
+- **"Completed" is logged only once the operation has.** Event 1 was logged before the operation
+  ran, so it also appeared for one that then failed.
+
 ## 0.9.4 (pre-release)
 
 The native HkdfGuard libraries now do the encryption and decryption. On a host, every data
@@ -11,9 +141,8 @@ ChaCha20-Poly1305.
 ### Host requirements
 
 - **The native library 0.9.4 or later** on every host: Linux, macOS and Windows. The loaders
-  refuse anything older. On Linux the version is the one the library states itself, which it does
-  from 0.9.5 on. For 0.9.4 it is the installed dpkg or RPM package's, so a 0.9.4 library copied from
-  the container overlay image or the tarball is refused; 0.9.5's loads.
+  refuse anything older on Windows and macOS. On Linux, an older library lacks the functions this
+  release calls, so it fails with `PlatformNotSupportedException`.
 - **Key files wrapped by 0.9.4.** Its wrapped payload records when the DEK was created. A key file
   or protected-secret file written by an earlier build fails with `InvalidDataException` (status
   -35, "must be wrapped again"). Deliver the DEK to `hkdfguard wrap` again, or redeploy.
@@ -31,7 +160,6 @@ ChaCha20-Poly1305.
 | `HkdfGuard.Native.Interop` | Loads the native library, with its load protections, and binds its C API |
 | `HkdfGuard.Native` | `NativeCryptoProviderFactory` (key files and native ephemeral keys) and `NativeSecretSource` |
 | `HkdfGuard.CryptoProvider.Managed` | In-memory keys, for managed ephemeral keys and the pipeline's `PipelineDataProtector` |
-| `HkdfGuard.CryptoProvider.PipelineAgent` | `PipelineAgent`, for a Linux pipeline whose DEK never enters .NET |
 
 DEKs from a store's pipeline are delivered to the host and wrapped there. See
 [Deliver a DEK from a pipeline to a host](how-to/deliver-a-dek.md). For certificate passwords,
@@ -89,19 +217,11 @@ non-zero unused bits) with `FormatException`, as the native library does.
 - **Native ephemeral keys** (`EphemeralKeyStorage.Native`): the library generates and wraps the
   DEK, and the ring holds only the wrapped payload. They count against the policy's
   `max_wrapped_sessions` (16 by default).
-- **`RemoteSecretCache.MissLifetime`** now defaults to 5 seconds (was 30), as in every port, so a
-  secret created after a lookup missed it appears sooner. Set it to keep a longer one.
 - **Early rotation.** When the current ephemeral key can no longer encrypt, the ring rotates at
   once instead of waiting for its schedule.
 - **Signed DEK delivery.** `PipelineDataProtector.WriteDekAsync` feeds `hkdfguard seal-dek`. The
   host's `hkdfguard wrap --dek-envelope-file` accepts the envelope only from a signer its policy
   pins.
-- **A pipeline's DEK can stay out of .NET.** The new package `HkdfGuard.CryptoProvider.PipelineAgent`
-  drives the native library's `hkdfguard-pipeline` (0.9.5 or later, Linux only): its agent process
-  generates the DEK, encrypts each value, and seals the DEK to each host. The pipeline writers'
-  constructors now take an `IPipelineValueEncryptor`, which its `PipelineAgent` and every
-  `IPipelineDataProtector` are, so code that calls them needs only recompiling. See
-  [Keep the DEK out of the pipeline's process](how-to/deliver-a-dek.md#keep-the-dek-out-of-the-pipelines-process-linux).
 - **`NativeSecretSource`** for certificate passwords, on Linux only (macOS and Windows keep the
   certificate in the keychain or certificate store, which needs no password). Secret names
   are 1-64 lowercase `[a-z0-9._-]`.
@@ -200,9 +320,8 @@ non-zero unused bits) with `FormatException`, as the native library does.
 
 - **A Linux provider key can't bypass `TrustedFile`.** OpenSSL's own providers (`default`, `base`,
   `legacy`, `fips`, `null`) are refused. A `KeyUri` that is a file path is accepted only for
-  `tpm2`, and the file is read through `TrustedFile` first and must be a TPM key blob. Any other
-  must use the provider's own URI scheme: `handle:` for `tpm2`, `pkcs11:` or the provider's name for
-  the rest. A `file:` URI is refused, and so is a `pkcs11:` URI holding `pin-value` anywhere.
+  `tpm2`, and the file is read through `TrustedFile` first and must be a TPM key blob. A `file:`
+  URI is refused, and so is a `pkcs11:` URI holding `pin-value` anywhere.
 
 - **A disposed `NativeCryptoProvider` refuses new calls at once.** It admitted any call while
   another was in flight, so steady traffic kept a disposed key working.
@@ -240,12 +359,7 @@ non-zero unused bits) with `FormatException`, as the native library does.
   `FollowRedirects`.
 - **A PKCS#12 file its password doesn't protect is refused.** .NET opens a file with no MAC, or
   with its key in a plain keyBag, whatever password it is given. Such a file now needs
-  `AllowUnprotectedPrivateKey` with no `PasswordSecretName` (Options.Certificate): where a password is
-  named, the file must be protected by it. It is always refused as a Vault key store.
-- **An unprotected private key loads only with `AllowUnprotectedPrivateKey`.** An empty password secret
-  now throws `KeyNotFoundException`, as a missing one does, instead of opening the file with the empty
-  password. A PKCS#12 file that opens with no password, read with `RequirePrivateKey` false, now gives
-  its certificate without the key.
+  `AllowUnprotectedPrivateKey` (Options.Certificate) and is always refused as a Vault key store.
 - **Windows: an explicitly distrusted signer refuses the native library**, as a revoked one does.
 - **Windows: more is guarded on a trusted file's path.** Write-attributes rights, and four more
   broad groups (Terminal Server Users, NTLM Authentication, asserted identities, All Services), now
@@ -289,27 +403,6 @@ non-zero unused bits) with `FormatException`, as the native library does.
   compiles, but gets no re-encryption until it implements it. The re-encryption is recorded as
   the `hkdfguard.cache.re_encrypt` activity and operation.
 
-- **macOS: the native loader no longer trusts a folder administrators can rearrange.** `/`, `/Library`,
-  `/Library/Application Support` and `/Users` could be writable by `wheel` or `admin`, so a process
-  of an administrator's could, with no password, rename the install's folder aside between its
-  verification and its loading. **Group write is now accepted there only if the folder is also
-  sticky, and an extended ACL entry for a group is refused on every folder.** The folders macOS
-  27.3 ships pass as they are. If one is refused, run `sudo chmod g-w` on it, or `chmod -a` for an
-  ACL entry.
-
-- **`SecureFileSystem.VerifyPrivateFolder` refuses a path holding `..`** on Linux and macOS, with an `ArgumentException`. It checked the
-  path with `..` removed as text, but the system resolves `..` after following symbolic links, so a
-  caller that then wrote to the path it had passed could write to a folder that wasn't checked. Pass
-  `Path.GetFullPath`'s result, and write to that same path. The pipeline writers already did.
-
-- **Windows: the pipeline writers check who can change the output folder.** `SecureFileSystem.VerifyPrivateFolder`
-  looked only for a link or junction there. It now also reads the owner and access control list of the
-  folder and of every folder above it, as it already did on Linux and macOS, and refuses one that
-  anyone but the account writing and administrators could change, or swap for another. That includes
-  most folders made directly under a drive's root, and a folder whose permissions let anyone else
-  change only the files created in it. See
-  [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets).
-
 - **Pipeline secret names can no longer make the same file name.** A pipeline file name is the
   secret name with each `/` and `#` replaced by `__`, so `a/b`, `a#b` and `a__b` all wrote
   `a__b`, and runs sharing a folder could replace each other's values. `SecretPipelineWriter` now
@@ -321,69 +414,12 @@ non-zero unused bits) with `FormatException`, as the native library does.
   gains the parameter, defaulting to `true`, as before. See
   [Name the secrets](how-to/deliver-a-dek.md#name-the-secrets).
 
-- **Lookups can't cache one value once per spelling of its name.** `ResolvingProtectedCacheCollection`
-  kept an entry for each spelling looked up, without limit. It now keeps at most eight
-  (`MaxCachedSpellings`) that differ only in ASCII case, forgetting the oldest.
-- **`Invalidate` on a resolving collection forgets every case spelling.** `Invalidate("conn")` left
-  `Conn` holding the value resolved before a rotation.
 - **An escaped item in a template now always reads as literal text.** In a template source,
   `$${name}` reads as `${name}`. A value whose only items were escaped was returned with the `$$`
   still in it, because it wasn't run through the resolver; now it is.
 
-- **A per-user macOS install needs an opt-in.** It is loaded only after
-  `HkdfGuardNative.AllowMacUserInstall()`, since anything running as the user can replace it.
-
-- **An incomplete pull isn't written.** After `PullSecretsAsync` reports missing secrets, a pipeline
-  writer refuses to write unless `AllowPartial` is set. It also checks the folder above the output
-  before creating anything, so a link planted there can't have folders made elsewhere.
-
-- **Vault connections are held to more.** Plain `http` to `localhost` connects only to loopback
-  addresses, and `RequireHttps` refuses it altogether. A unix socket is checked as a trusted file is
-  (`SocketTrust`). CA certificates named by environment variables need `allowCaFromEnvironment`.
-  `Tls.RevocationMode` turns on revocation checks. HTTP tracing no longer sees the token. A completed
-  write is no longer reported as failed when the token provider fails afterwards.
-
-- **A Vault path that could reach Vault's own APIs is refused.** A mount path with a `sys`, `auth` or
-  `identity` segment throws `ArgumentException`, and so does such a secret path for KV version 1: in
-  `VaultClient`, the secret cache and the pipeline writer. If an engine really is mounted there, set
-  `AllowReservedMountSegments`; the mount path's first segment is refused even so. A cache lookup of such
-  a name throws rather than reporting the secret missing, so a collection doesn't go on to a later source.
-
-- **Secrets Manager over plain `http` is refused**, except on this machine.
-
-- **Text with half a surrogate pair is refused** rather than encrypted as U+FFFD.
-
-- **More network filesystems and Windows groups are never trusted**: BeeGFS, OCFS2, GFS2, OrangeFS,
-  PanFS, StorNext, ACFS, Ibrix and Parallels shared folders; and shared accounts and groups such as
-  LOCAL SERVICE, NETWORK SERVICE, IIS_IUSRS and Power Users.
-
-- **A value provider's `ArgumentException` propagates** from `ResolvingProtectedCacheCollection`. It was
-  taken for a buffer that was too small, and the value was asked for again and again.
-
-- **A template that can't be read never puts its text in an error.** `ResolvingProtectedCacheCollection`
-  passed the template library's own exceptions on. It now throws an `InvalidDataException` that names the
-  template and the kind of failure, whatever a later version of that library reports.
-  `ConfigurationKeyException` is still passed on: its message gives only the item's position.
-
 ### Telemetry and logging
 
-- **Failures no longer name secrets while sensitive logging is off.** In a failure that is logged or
-  recorded on an activity, each secret or key name it could quote is replaced with `[redacted]`, in
-  any ASCII case and as URLs and JSON escape it. Such an entry's exception is a stand-in with the
-  original's type and text but no `InnerException`: a log filter that tests the exception's type
-  needs `EnableSensitiveLogging`, or the text. On an activity, `exception.type` is still the
-  original's. Exceptions thrown to callers are unchanged. New on `ComponentTelemetry`:
-  `LoggedException`, `RecordFailure`, `NoteQuotedNames` and `RedactedName`.
-- **`VaultClient` logs paths only while sensitive logging is on.** A KV path ends in the secret's name,
-  and events 1 (`Retrying`) and 2 (`FollowingRedirect`) logged it. With sensitive logging off they show
-  `[redacted]` in its place, and a redirect's scheme, host and port alone.
-- **Decrypts are counted.** `hkdfguard.cache.operations` now also counts each decrypt of a
-  `ProtectedCache` or a remote secret cache, as operation `hkdfguard.cache.decrypt` with result
-  `success`, `not_found` or `error`, so its total rises. A cached value that can't be decrypted is
-  also logged as event 2. A cache derived from `ProtectedCacheBase` can log it by overriding
-  `OnDecryptFailed`, and leave its lookups uncounted by overriding `CountsDecrypts`.
-- **"Completed" is logged only once the operation has.** Event 1 was logged before the operation
-  ran, so it also appeared for one that then failed.
 - The managed provider's activity source is `HkdfGuard.CryptoProvider.Managed`
   (`HkdfGuardTelemetry.CryptoProviderManaged`), with activities
   `hkdfguard.crypto_provider_managed.encrypt` and `.decrypt`.

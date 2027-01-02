@@ -96,30 +96,30 @@
       "hkdfguard.abstractions": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Diagnostics": "[0.9.4, )"
+          "HkdfGuard.Diagnostics": "[0.9.5, )"
         }
       },
       "hkdfguard.cache": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.4, )",
-          "HkdfGuard.Diagnostics": "[0.9.4, )",
-          "HkdfGuard.SecureFile": "[0.9.4, )"
+          "HkdfGuard.Abstractions": "[0.9.5, )",
+          "HkdfGuard.Diagnostics": "[0.9.5, )",
+          "HkdfGuard.SecureFile": "[0.9.5, )"
         }
       },
       "hkdfguard.cryptoprovider.pipelineagent": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.4, )",
-          "HkdfGuard.DataEncryptionKey": "[0.9.4, )",
-          "HkdfGuard.Diagnostics": "[0.9.4, )"
+          "HkdfGuard.Abstractions": "[0.9.5, )",
+          "HkdfGuard.DataEncryptionKey": "[0.9.5, )",
+          "HkdfGuard.Diagnostics": "[0.9.5, )"
         }
       },
       "hkdfguard.dataencryptionkey": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.4, )",
-          "HkdfGuard.Diagnostics": "[0.9.4, )"
+          "HkdfGuard.Abstractions": "[0.9.5, )",
+          "HkdfGuard.Diagnostics": "[0.9.5, )"
         }
       },
       "hkdfguard.diagnostics": {
@@ -131,14 +131,14 @@
       "hkdfguard.pipeline": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.4, )",
-          "HkdfGuard.Cache": "[0.9.4, )"
+          "HkdfGuard.Abstractions": "[0.9.5, )",
+          "HkdfGuard.Cache": "[0.9.5, )"
         }
       },
       "hkdfguard.securefile": {
         "type": "Project",
         "dependencies": {
-          "HkdfGuard.Abstractions": "[0.9.4, )"
+          "HkdfGuard.Abstractions": "[0.9.5, )"
         }
       },
       "Microsoft.Extensions.DependencyInjection.Abstractions": {

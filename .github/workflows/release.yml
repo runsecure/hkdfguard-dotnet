@@ -6,7 +6,7 @@
 # sets <Version> in Directory.Build.props and adds its heading to
 # docs/release-notes.md, then:
 #
-#   gh workflow run release.yml --ref main -f version=0.9.4
+#   gh workflow run release.yml --ref main -f version=0.9.5
 #
 # A pushed tag would run the tagged commit's own copy of this file, so whoever
 # pushed it would control every check here. Instead, the "release" and "nuget"
@@ -65,7 +65,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "The version to release, without the v: 0.9.4, or 1.2.0-rc.1"
+        description: "The version to release, without the v: 0.9.5, or 1.2.0-rc.1"
         required: true
         type: string
 

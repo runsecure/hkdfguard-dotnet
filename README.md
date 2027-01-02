@@ -1415,7 +1415,7 @@ from strong naming, which these assemblies don't use.
 2. Start the **Release** workflow from `main`, on GitHub (Actions > Release > Run workflow) or with:
 
    ```bash
-   gh workflow run release.yml --ref main -f version=0.9.4
+   gh workflow run release.yml --ref main -f version=0.9.5
    ```
 
 3. Approve the `release` environment when asked, to sign the assemblies.
